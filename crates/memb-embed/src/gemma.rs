@@ -109,6 +109,18 @@ fn model_identity(directory: &Path) -> Result<String, String> {
     }
     Ok(format!("gemma-sha256-{:x}", hash.finalize()))
 }
+/// Whether ONNX Runtime keeps its CPU memory arena (`MEMB_EMBED_CPU_ARENA=1`). The arena
+/// is off by default: it grows to the largest input ever seen and never gives memory back
+/// (691 MiB after a few long documents, none returned when the model was unloaded), and
+/// the memory-pattern cache that goes with it only helps fixed shapes (T037).
+pub fn cpu_arena() -> bool {
+    arena_enabled(std::env::var("MEMB_EMBED_CPU_ARENA").ok().as_deref())
+}
+
+fn arena_enabled(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
 struct Model {
     tokenizer: Tokenizer,
     session: Session,
@@ -160,6 +172,10 @@ impl GemmaEmbedder {
             .with_inter_threads(1)
             .map_err(|e| e.to_string())?
             .with_optimization_level(GraphOptimizationLevel::Level3)
+            .map_err(|e| e.to_string())?
+            .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(cpu_arena()).build()])
+            .map_err(|e| e.to_string())?
+            .with_memory_pattern(cpu_arena())
             .map_err(|e| e.to_string())?
             .commit_from_file(self.directory.join(files(&self.directory)[1]))
             .map_err(|e| format!("cannot load ONNX model: {e}"))?;
@@ -265,6 +281,14 @@ impl GemmaEmbedder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_cpu_arena_is_off_unless_asked_for() {
+        assert!(!arena_enabled(None));
+        assert!(!arena_enabled(Some("0")));
+        assert!(!arena_enabled(Some("true")));
+        assert!(arena_enabled(Some("1")));
+    }
+
     #[test]
     fn query_truncation_preserves_head_and_tail() {
         let values: Vec<u32> = (0..1000).collect();

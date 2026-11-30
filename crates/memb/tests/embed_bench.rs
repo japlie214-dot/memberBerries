@@ -230,9 +230,57 @@ fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
     let t = Instant::now();
     let dropped = memb_rag::trim_caches();
     line!("- trim (memory governor / idle unload): dropped {dropped} model(s) in {:.0} ms; memory after: {} MiB", t.elapsed().as_secs_f64() * 1000.0, mib());
+    // `trim_caches` drops the models of memb-rag; the benchmark's own model is a separate instance.
+    model.unload();
+    line!("- after unloading the benchmark's own model as well: {} MiB", mib());
     let _ = tag;
     drop(store);
     let _ = std::fs::remove_dir_all(&root);
+    if let Some(out) = std::env::var_os("MEMB_BENCH_OUT") {
+        std::fs::write(out, report).unwrap();
+    }
+}
+
+/// T037: the ONNX Runtime CPU arena on and off in one process, interleaved so machine noise
+/// hits both alike: latency of short and long texts, memory after long inputs and after
+/// unloading the model.
+#[test]
+#[ignore = "needs MEMB_BENCH_GEMMA_DIR with an installed model"]
+fn embedding_memory_cpu_arena_on_and_off() {
+    let dir = PathBuf::from(std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR"));
+    let model = GemmaEmbedder::new(dir);
+    let mut report = String::from("# CPU arena on and off (T037), 3 interleaved rounds
+
+| arena | round | short query p50 ms | paragraph p50 ms | page p50 ms | 2 long docs ms | MiB loaded | MiB after long inputs | MiB after unload |
+|---|---|---|---|---|---|---|---|---|
+");
+    let time = |text: &str, query: bool, runs: usize| -> f64 {
+        let mut ms = Vec::new();
+        for _ in 0..runs {
+            let t = Instant::now();
+            model.embed_tagged(text, query).unwrap();
+            ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        pct(&mut ms, 0.5)
+    };
+    for round in 1..=3 {
+        for arena in [true, false] {
+            std::env::set_var("MEMB_EMBED_CPU_ARENA", if arena { "1" } else { "0" });
+            model.unload();
+            model.embed_tagged("warm up", true).unwrap();
+            let loaded = mib();
+            let short = time(&words(8), true, 30);
+            let paragraph = time(&words(90), false, 15);
+            let page = time(&words(400), false, 8);
+            let long = time(&words(1500), false, 2) * 2.0;
+            let after_long = mib();
+            model.unload();
+            let after_unload = mib();
+            let line = format!("| {} | {round} | {short:.0} | {paragraph:.0} | {page:.0} | {long:.0} | {loaded} | {after_long} | {after_unload} |", if arena { "on" } else { "off" });
+            println!("{line}");
+            let _ = writeln!(report, "{line}");
+        }
+    }
     if let Some(out) = std::env::var_os("MEMB_BENCH_OUT") {
         std::fs::write(out, report).unwrap();
     }

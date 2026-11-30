@@ -5,6 +5,11 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.17.1 (2026-11-30)
+
+- **Fix (T037):** the in-process embedding model no longer grows to about 700 MiB after a few long documents. ONNX Runtime's CPU memory arena grew to the largest input it had seen and never gave the memory back; it is now switched off (with the memory-pattern cache that only helps fixed shapes): 165 to 188 MiB after the same inputs, at the same speed within measurement noise (medians within 5% in an interleaved comparison). `MEMB_EMBED_CPU_ARENA=1` restores the old behaviour. Unloading the model returns nearly all of its memory (about 25 MiB remain); the earlier "692 MiB after trim" came from a benchmark whose own model instance was never unloaded by the trim, now fixed. `evidence/t037-embedding-memory.md`.
+- **Proved (T040):** a prompt-submit hook never loads the model in its own process (the shared embedding service has done the work since 0.13.0): with the model installed a hook took 0.23 s with no service, 2.25 s while the service was loading (the 2 s deadline) and 0.37 to 0.39 s after, and always returned the lexical hit. New opt-in test `hook_latency.rs`. `evidence/t040-hook-latency.md`.
+
 ## 0.17.0 (2026-11-30)
 
 - **Fix (T039):** hybrid search no longer ranks below vector search alone. Reciprocal rank fusion gave the top keyword hit as much weight as the top vector hit however weak it was, so on paraphrased questions hybrid fell far below vectors (measured on a 138-note graph corpus: recall@1 0.08 against 0.48; on the 30-note corpus 0.67 against 0.77). The two lists are now combined by score: a vector counts by how far its cosine is above the backend floor, a keyword hit by its score between 0 and 1 (times 0.6, and only from 0.5 up). Result with the local model: recall@1 0.80 (30 notes) and 0.48 (graph corpus), equal to or above vectors alone, and a question that quotes a note's rare words still finds it (recall@1 1.00 against 0.56 for vectors on the two-rare-words set).
