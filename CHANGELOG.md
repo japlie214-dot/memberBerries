@@ -5,6 +5,10 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.17.2 (2026-11-30)
+
+- **Fix (T047):** two tests in `memb-rag` no longer fail now and then on a busy machine. The fake embedding server of `server_indexes_all_notes_and_invalidates_durable_cache` handled one connection at a time and panicked on any dropped or slow client (the real client gives up after 2 s), which would silently stop the vector build; it now serves each connection on its own thread and ignores a broken one. `a_search_never_waits_for_the_vector_index_and_the_background_build_completes_it` checked the build's in-progress flag an instant before the build thread cleared it (the finished set is saved first); it now waits for the build to end. No product code changed. The original failure was never reproduced (30 runs under 40 busy processes, 20 whole-suite runs under 16), so the server-death cause is a hypothesis; the second test failed twice in 20 plain suite runs before the fix and 0 of 20 after. `evidence/t047-flaky-test.md`.
+
 ## 0.17.1 (2026-11-30)
 
 - **Fix (T037):** the in-process embedding model no longer grows to about 700 MiB after a few long documents. ONNX Runtime's CPU memory arena grew to the largest input it had seen and never gave the memory back; it is now switched off (with the memory-pattern cache that only helps fixed shapes): 165 to 188 MiB after the same inputs, at the same speed within measurement noise (medians within 5% in an interleaved comparison). `MEMB_EMBED_CPU_ARENA=1` restores the old behaviour. Unloading the model returns nearly all of its memory (about 25 MiB remain); the earlier "692 MiB after trim" came from a benchmark whose own model instance was never unloaded by the trim, now fixed. `evidence/t037-embedding-memory.md`.

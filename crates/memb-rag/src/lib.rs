@@ -1096,6 +1096,9 @@ mod tests {
         };
         assert_eq!(complete.0.len(), 41);
         assert_eq!(count.load(Ordering::SeqCst), 41, "every note was embedded exactly once, by one build");
+        // The set is saved before the build thread's in-progress flag is cleared, so a search can
+        // see the complete set an instant before the flag drops: wait for the thread to end.
+        wait_for_builds();
         assert!(!build_in_progress(store.root(), tag));
         set_background_build(false);
     }
@@ -1673,7 +1676,11 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let count = Arc::new(AtomicUsize::new(0));
         let (stopped, calls) = (stop.clone(), count.clone());
+        // One thread per connection, and a dropped or slow client only ends its own
+        // connection: under heavy load a client may give up after its 2 s timeout, and a
+        // server that panicked on that (it once did) silently stopped embedding the notes.
         let server = std::thread::spawn(move || {
+            let mut handlers = Vec::new();
             while !stopped.load(Ordering::Relaxed) {
                 let (mut stream, _) = match listener.accept() {
                     Ok(s) => s,
@@ -1681,42 +1688,48 @@ mod tests {
                         std::thread::sleep(std::time::Duration::from_millis(1));
                         continue;
                     }
-                    Err(e) => panic!("{e}"),
+                    Err(_) => continue,
                 };
-                stream.set_nonblocking(false).unwrap();
-                let mut bytes = Vec::new();
-                let mut chunk = [0; 4096];
-                loop {
-                    let n = stream.read(&mut chunk).unwrap();
-                    assert!(n > 0);
-                    bytes.extend_from_slice(&chunk[..n]);
-                    if let Some(pos) = bytes.windows(4).position(|x| x == b"\r\n\r\n") {
-                        let headers = String::from_utf8_lossy(&bytes[..pos]);
-                        let len: usize = headers
-                            .lines()
-                            .find_map(|line| line.strip_prefix("Content-Length: "))
-                            .unwrap()
-                            .parse()
-                            .unwrap();
-                        if bytes.len() >= pos + 4 + len {
-                            break;
+                let calls = calls.clone();
+                handlers.push(std::thread::spawn(move || {
+                    let _ = stream.set_nonblocking(false);
+                    let mut bytes = Vec::new();
+                    let mut chunk = [0; 4096];
+                    loop {
+                        let n = match stream.read(&mut chunk) {
+                            Ok(n) if n > 0 => n,
+                            _ => return,
+                        };
+                        bytes.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = bytes.windows(4).position(|x| x == b"\r\n\r\n") {
+                            let headers = String::from_utf8_lossy(&bytes[..pos]);
+                            let len: usize = headers
+                                .lines()
+                                .find_map(|line| line.strip_prefix("Content-Length: "))
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(0);
+                            if bytes.len() >= pos + 4 + len {
+                                break;
+                            }
                         }
                     }
-                }
-                calls.fetch_add(1, Ordering::Relaxed);
-                let text = String::from_utf8(bytes).unwrap();
-                let body = if text.contains("semanticquery") || text.contains("Target vector") {
-                    r#"{"embedding":[1.0,0.0]}"#
-                } else {
-                    r#"{"embedding":[0.0,1.0]}"#
-                };
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                )
-                .unwrap();
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    let text = String::from_utf8_lossy(&bytes);
+                    let body = if text.contains("semanticquery") || text.contains("Target vector") {
+                        r#"{"embedding":[1.0,0.0]}"#
+                    } else {
+                        r#"{"embedding":[0.0,1.0]}"#
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                }));
+            }
+            for h in handlers {
+                let _ = h.join();
             }
         });
         let dir = std::env::temp_dir().join(format!(
