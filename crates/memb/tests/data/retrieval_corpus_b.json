@@ -1,0 +1,1772 @@
+{
+ "notes": [
+  {
+   "id": "t1",
+   "kind": "topic",
+   "title": "Deployment and release",
+   "desc": "How code moves from merge to production, including cutovers, flags, cadence and image handling.",
+   "parents": []
+  },
+  {
+   "id": "t2",
+   "kind": "topic",
+   "title": "Relational database operations",
+   "desc": "Running the PostgreSQL fleet: connections, indexes, migrations, replicas and recovery.",
+   "parents": []
+  },
+  {
+   "id": "t3",
+   "kind": "topic",
+   "title": "Incident learnings",
+   "desc": "Lessons captured from past outages and the process changes that followed them.",
+   "parents": []
+  },
+  {
+   "id": "t4",
+   "kind": "topic",
+   "title": "Build tooling and CI",
+   "desc": "Compilation, caching, dependency management and the continuous integration pipeline.",
+   "parents": []
+  },
+  {
+   "id": "t5",
+   "kind": "topic",
+   "title": "Code conventions",
+   "desc": "Team agreements on error handling, logging, naming, reviews and public interfaces.",
+   "parents": []
+  },
+  {
+   "id": "t6",
+   "kind": "topic",
+   "title": "Data platform pipelines",
+   "desc": "Batch and streaming ingestion, quality checks, schemas and warehouse spending.",
+   "parents": []
+  },
+  {
+   "id": "t7",
+   "kind": "topic",
+   "title": "Observability",
+   "desc": "Metrics, alerts, traces, dashboards and log retention for running services.",
+   "parents": []
+  },
+  {
+   "id": "t8",
+   "kind": "topic",
+   "title": "Infrastructure and security",
+   "desc": "Secrets, network layout, capacity scaling and cloud resource accounting.",
+   "parents": []
+  },
+  {
+   "id": "k1",
+   "kind": "knowledge",
+   "title": "Blue-green cutover",
+   "desc": "Production releases bring up a second identical environment, run smoke checks against it, and then flip the load balancer so users move over in one step.",
+   "parents": [
+    "t1"
+   ]
+  },
+  {
+   "id": "c1",
+   "kind": "claim",
+   "title": "Cutover drain window",
+   "desc": "After the flip the old environment keeps serving in-flight requests for ten minutes before it is shut down.",
+   "parents": [
+    "k1"
+   ]
+  },
+  {
+   "id": "c2",
+   "kind": "claim",
+   "title": "Smoke suite scope",
+   "desc": "The pre-flip smoke checks hit login, checkout and one write path, and must all return success within ninety seconds.",
+   "parents": [
+    "k1"
+   ]
+  },
+  {
+   "id": "c3",
+   "kind": "claim",
+   "title": "Rollback by re-flip",
+   "desc": "Reverting a bad release is just flipping the balancer back to the old environment, which stays warm until the drain window ends.",
+   "parents": [
+    "k1"
+   ]
+  },
+  {
+   "id": "k2",
+   "kind": "knowledge",
+   "title": "Feature flag rollout",
+   "desc": "New behaviour ships dark behind a flag and is enabled for a growing percentage of accounts, so risky changes are exposed gradually instead of all at once.",
+   "parents": [
+    "t1"
+   ]
+  },
+  {
+   "id": "c4",
+   "kind": "claim",
+   "title": "Flag expiry",
+   "desc": "Every flag carries an owner and a removal date, and flags older than ninety days without a decision are reported in the weekly review.",
+   "parents": [
+    "k2"
+   ]
+  },
+  {
+   "id": "c5",
+   "kind": "claim",
+   "title": "Ramp steps",
+   "desc": "Percentages increase through one, five, twenty-five and one hundred, pausing at least a day at each step unless metrics look unhealthy.",
+   "parents": [
+    "k2"
+   ]
+  },
+  {
+   "id": "c6",
+   "kind": "claim",
+   "title": "Kill default",
+   "desc": "If the flag service is unreachable, evaluation falls back to the compiled-in default, which is always the safe off value.",
+   "parents": [
+    "k2"
+   ]
+  },
+  {
+   "id": "k3",
+   "kind": "knowledge",
+   "title": "Release train cadence",
+   "desc": "Regular releases are cut every second Tuesday from the main branch; anything not merged by Monday noon waits for the next train.",
+   "parents": [
+    "t1"
+   ]
+  },
+  {
+   "id": "c7",
+   "kind": "claim",
+   "title": "Hotfix lane",
+   "desc": "Urgent fixes skip the train through a branch off the last tag, need one reviewer, and are announced in the ops channel.",
+   "parents": [
+    "k3"
+   ]
+  },
+  {
+   "id": "c8",
+   "kind": "claim",
+   "title": "Freeze exceptions",
+   "desc": "During the holiday freeze only security patches and data-loss fixes may ship, and each needs sign-off from the on-call lead.",
+   "parents": [
+    "k3"
+   ]
+  },
+  {
+   "id": "c9",
+   "kind": "claim",
+   "title": "Train cut time",
+   "desc": "The release branch is cut at noon Monday by an automated job, and the train number is posted in the ops channel.",
+   "parents": [
+    "k3"
+   ]
+  },
+  {
+   "id": "k4",
+   "kind": "knowledge",
+   "title": "Container image tagging",
+   "desc": "Images are tagged with the git commit hash and never with a floating label, so any running container can be traced to exact source.",
+   "parents": [
+    "t1"
+   ]
+  },
+  {
+   "id": "c10",
+   "kind": "claim",
+   "title": "Latest tag banned",
+   "desc": "The registry rejects pushes named latest, because a moving label made two environments run different code under the same name.",
+   "parents": [
+    "k4"
+   ]
+  },
+  {
+   "id": "c11",
+   "kind": "claim",
+   "title": "Image retention",
+   "desc": "Untagged layers are purged weekly and tagged images older than 180 days that are not deployed anywhere are deleted.",
+   "parents": [
+    "k4"
+   ]
+  },
+  {
+   "id": "c12",
+   "kind": "claim",
+   "title": "Admission signing",
+   "desc": "Images are signed at build time and the cluster admission controller refuses any that lack a valid signature.",
+   "parents": [
+    "k4"
+   ]
+  },
+  {
+   "id": "k5",
+   "kind": "knowledge",
+   "title": "Deploy approvals",
+   "desc": "Production deploys need a green pipeline and one approval from a person who did not write the change; staging deploys are automatic after merge.",
+   "parents": [
+    "t1"
+   ]
+  },
+  {
+   "id": "k6",
+   "kind": "knowledge",
+   "title": "Connection pooling",
+   "desc": "Applications reach the database through a transaction-mode pooler that multiplexes many short client sessions onto a small fixed set of server connections.",
+   "parents": [
+    "t2"
+   ]
+  },
+  {
+   "id": "c13",
+   "kind": "claim",
+   "title": "Pool size rule",
+   "desc": "Server connections per service are capped at roughly twice the CPU cores of the database host, since more only adds context switching.",
+   "parents": [
+    "k6"
+   ]
+  },
+  {
+   "id": "c14",
+   "kind": "claim",
+   "title": "Session state caveat",
+   "desc": "Because the pooler reassigns connections between transactions, session-level settings, advisory locks and temp tables are unreliable and must be avoided.",
+   "parents": [
+    "k6"
+   ]
+  },
+  {
+   "id": "c15",
+   "kind": "claim",
+   "title": "Idle client timeout",
+   "desc": "Clients that sit idle for fifteen minutes are disconnected by the pooler, so long-lived workers must reconnect lazily.",
+   "parents": [
+    "k6"
+   ]
+  },
+  {
+   "id": "k7",
+   "kind": "knowledge",
+   "title": "Index maintenance",
+   "desc": "Indexes are created concurrently, reviewed quarterly for lack of use, and rebuilt online when bloat grows, to avoid blocking writers.",
+   "parents": [
+    "t2"
+   ]
+  },
+  {
+   "id": "c16",
+   "kind": "claim",
+   "title": "Unused index report",
+   "desc": "A scheduled query lists indexes with zero scans in ninety days; owners decide whether to drop them.",
+   "parents": [
+    "k7"
+   ]
+  },
+  {
+   "id": "c17",
+   "kind": "claim",
+   "title": "Partial indexes",
+   "desc": "For soft-deleted rows we index only live records using a partial predicate, shrinking the index by roughly eighty percent.",
+   "parents": [
+    "k7"
+   ]
+  },
+  {
+   "id": "c18",
+   "kind": "claim",
+   "title": "Bloat threshold",
+   "desc": "Online rebuilds start when estimated waste in an index exceeds thirty percent, and run during the quietest traffic hour.",
+   "parents": [
+    "k7"
+   ]
+  },
+  {
+   "id": "k8",
+   "kind": "knowledge",
+   "title": "Schema migrations",
+   "desc": "Schema changes ship as forward-only numbered scripts applied by the pipeline before the new code starts, never edited by hand on a server.",
+   "parents": [
+    "t2"
+   ]
+  },
+  {
+   "id": "c19",
+   "kind": "claim",
+   "title": "Expand then contract",
+   "desc": "Breaking changes are split into an additive step, a code rollout, and a later cleanup step, so old and new code can coexist.",
+   "parents": [
+    "k8"
+   ]
+  },
+  {
+   "id": "c20",
+   "kind": "claim",
+   "title": "Lock timeout guard",
+   "desc": "Every migration sets a two-second lock timeout and retries, so a waiting DDL statement cannot queue all other queries behind it.",
+   "parents": [
+    "k8"
+   ]
+  },
+  {
+   "id": "c21",
+   "kind": "claim",
+   "title": "Backfill batching",
+   "desc": "Large data backfills run in batches of ten thousand rows with a short sleep between them, outside the migration transaction.",
+   "parents": [
+    "k8"
+   ]
+  },
+  {
+   "id": "k9",
+   "kind": "knowledge",
+   "title": "Read replicas",
+   "desc": "Reporting and search traffic is sent to asynchronous copies of the primary, which trade a little freshness for relieving the writer.",
+   "parents": [
+    "t2"
+   ]
+  },
+  {
+   "id": "c22",
+   "kind": "claim",
+   "title": "Replica lag budget",
+   "desc": "Readers that need data fresher than five seconds must use the primary; the replica lag alarm fires beyond thirty seconds.",
+   "parents": [
+    "k9"
+   ]
+  },
+  {
+   "id": "c23",
+   "kind": "claim",
+   "title": "Read-your-writes",
+   "desc": "After a user saves something, their next request is pinned to the primary for ten seconds so they see their own change.",
+   "parents": [
+    "k9"
+   ]
+  },
+  {
+   "id": "c24",
+   "kind": "claim",
+   "title": "Replica promotion",
+   "desc": "If the writer dies, the most caught-up copy is promoted automatically after a thirty-second quorum check.",
+   "parents": [
+    "k9"
+   ]
+  },
+  {
+   "id": "k10",
+   "kind": "knowledge",
+   "title": "Backups and restore drills",
+   "desc": "Nightly base backups plus continuous log archiving allow restoring to any second in the last fourteen days, and a restore is rehearsed monthly.",
+   "parents": [
+    "t2"
+   ]
+  },
+  {
+   "id": "c25",
+   "kind": "claim",
+   "title": "Restore drill timing",
+   "desc": "The monthly rehearsal restores into a scratch instance and must finish within two hours, otherwise a ticket is opened.",
+   "parents": [
+    "k10"
+   ]
+  },
+  {
+   "id": "c26",
+   "kind": "claim",
+   "title": "Backup encryption",
+   "desc": "Archives are encrypted with a key held in the secrets vault, and the key is rotated yearly with old keys kept for decryption.",
+   "parents": [
+    "k10"
+   ]
+  },
+  {
+   "id": "c27",
+   "kind": "claim",
+   "title": "Cross-region copy",
+   "desc": "A second copy of every archive is replicated to a different region within an hour to survive a regional outage.",
+   "parents": [
+    "k10"
+   ]
+  },
+  {
+   "id": "k11",
+   "kind": "knowledge",
+   "title": "Disk-full outage learning",
+   "desc": "A log volume filling up stopped a primary node, so free space is now alarmed at eighty percent and rotated aggressively on every host.",
+   "parents": [
+    "t3"
+   ]
+  },
+  {
+   "id": "c28",
+   "kind": "claim",
+   "title": "Log rotation size",
+   "desc": "Application logs rotate at one gigabyte and keep only seven compressed files, which bounded usage on all hosts.",
+   "parents": [
+    "k11"
+   ]
+  },
+  {
+   "id": "c29",
+   "kind": "claim",
+   "title": "Emergency space reclaim",
+   "desc": "The runbook's first action is truncating the oldest rotated archive, not deleting live files, since deleted-but-open files keep holding blocks.",
+   "parents": [
+    "k11"
+   ]
+  },
+  {
+   "id": "c30",
+   "kind": "claim",
+   "title": "Disk alert thresholds",
+   "desc": "The warning fires at eighty percent and the page at ninety-two percent, leaving about an hour at typical growth.",
+   "parents": [
+    "k11"
+   ]
+  },
+  {
+   "id": "k12",
+   "kind": "knowledge",
+   "title": "Retry storm learning",
+   "desc": "A downstream blip made clients repeat calls in lockstep and multiply load tenfold, so retries now use jittered exponential delays and a shared budget.",
+   "parents": [
+    "t3"
+   ]
+  },
+  {
+   "id": "c31",
+   "kind": "claim",
+   "title": "Retry budget",
+   "desc": "Each service may spend at most ten percent of its request volume on retries; beyond that, failures are returned immediately.",
+   "parents": [
+    "k12"
+   ]
+  },
+  {
+   "id": "c32",
+   "kind": "claim",
+   "title": "Jitter spreads retries",
+   "desc": "Delay grows exponentially with random jitter and is capped at thirty seconds, so clients stop retrying in sync.",
+   "parents": [
+    "k12"
+   ]
+  },
+  {
+   "id": "c33",
+   "kind": "claim",
+   "title": "Circuit breaker",
+   "desc": "After fifty percent failures over twenty calls a breaker opens for thirty seconds and fails fast instead of waiting on timeouts.",
+   "parents": [
+    "k12"
+   ]
+  },
+  {
+   "id": "k13",
+   "kind": "knowledge",
+   "title": "Idempotent request rules",
+   "desc": "Only calls marked safe to repeat are retried automatically; writes carry an idempotency key so a repeated submission is applied once.",
+   "parents": [
+    "t3"
+   ]
+  },
+  {
+   "id": "c34",
+   "kind": "claim",
+   "title": "Idempotency key lifetime",
+   "desc": "Keys are remembered for twenty-four hours; a repeat inside that window returns the stored original response.",
+   "parents": [
+    "k13"
+   ]
+  },
+  {
+   "id": "c35",
+   "kind": "claim",
+   "title": "Retryable status codes",
+   "desc": "Only 429, 502, 503 and 504 responses and connection resets trigger a repeat; other client errors fail at once.",
+   "parents": [
+    "k13"
+   ]
+  },
+  {
+   "id": "k14",
+   "kind": "knowledge",
+   "title": "Expired certificate outage",
+   "desc": "An internal certificate lapsed unnoticed and broke service-to-service calls, so expiry is now monitored and renewal is automated.",
+   "parents": [
+    "t3"
+   ]
+  },
+  {
+   "id": "c36",
+   "kind": "claim",
+   "title": "Expiry alert lead",
+   "desc": "Certificate expiry alerts start thirty days ahead and escalate weekly, then daily in the last week.",
+   "parents": [
+    "k14"
+   ]
+  },
+  {
+   "id": "c37",
+   "kind": "claim",
+   "title": "Auto-renew cutoff",
+   "desc": "Renewal runs when sixty percent of the lifetime has elapsed, giving ample time to retry if the authority is down.",
+   "parents": [
+    "k14"
+   ]
+  },
+  {
+   "id": "c38",
+   "kind": "claim",
+   "title": "Internal CA root",
+   "desc": "The internal authority's root key lives offline in a hardware module and signs intermediates valid for one year.",
+   "parents": [
+    "k14"
+   ]
+  },
+  {
+   "id": "k15",
+   "kind": "knowledge",
+   "title": "Bad config push learning",
+   "desc": "A malformed config pushed to every region at once caused a global outage, so configuration now rolls out region by region with validation first.",
+   "parents": [
+    "t3"
+   ]
+  },
+  {
+   "id": "c39",
+   "kind": "claim",
+   "title": "Config linting",
+   "desc": "A schema check and a dry-run load in a sandbox must pass before a config change is eligible for rollout.",
+   "parents": [
+    "k15"
+   ]
+  },
+  {
+   "id": "c40",
+   "kind": "claim",
+   "title": "Bake time",
+   "desc": "Each region receives the change only after the previous one has run clean for thirty minutes.",
+   "parents": [
+    "k15"
+   ]
+  },
+  {
+   "id": "c41",
+   "kind": "claim",
+   "title": "Emergency rollback",
+   "desc": "A one-command revert restores the last known good configuration in every region in under two minutes.",
+   "parents": [
+    "k15"
+   ]
+  },
+  {
+   "id": "k16",
+   "kind": "knowledge",
+   "title": "Postmortem process",
+   "desc": "Every customer-visible incident gets a blameless written review within five working days, with action items tracked to completion.",
+   "parents": [
+    "t3"
+   ]
+  },
+  {
+   "id": "k17",
+   "kind": "knowledge",
+   "title": "Build caching",
+   "desc": "Compilation outputs are cached by content hash on a shared remote store so unchanged modules are fetched instead of rebuilt.",
+   "parents": [
+    "t4"
+   ]
+  },
+  {
+   "id": "c42",
+   "kind": "claim",
+   "title": "Cache key inputs",
+   "desc": "The key hashes source files, the compiler version and relevant environment variables, so toolchain upgrades invalidate stale outputs.",
+   "parents": [
+    "k17"
+   ]
+  },
+  {
+   "id": "c43",
+   "kind": "claim",
+   "title": "Cache poisoning guard",
+   "desc": "Only the main-branch pipeline may write to the shared cache; pull request builds read it but upload nothing.",
+   "parents": [
+    "k17"
+   ]
+  },
+  {
+   "id": "c44",
+   "kind": "claim",
+   "title": "Cache size cap",
+   "desc": "The remote store evicts least recently used entries once it reaches five hundred gigabytes, so the cache never grows without bound on the build farm.",
+   "parents": [
+    "k17"
+   ]
+  },
+  {
+   "id": "k18",
+   "kind": "knowledge",
+   "title": "Dependency pinning",
+   "desc": "Every third-party package is locked to an exact version with a checksum, and upgrades arrive only through reviewed automated pull requests.",
+   "parents": [
+    "t4"
+   ]
+  },
+  {
+   "id": "c45",
+   "kind": "claim",
+   "title": "Update bot cadence",
+   "desc": "The upgrade bot opens grouped patch updates on Mondays and one pull request per major version, limited to five open at once.",
+   "parents": [
+    "k18"
+   ]
+  },
+  {
+   "id": "c46",
+   "kind": "claim",
+   "title": "Vulnerability fast track",
+   "desc": "Advisories rated high or critical bypass the weekly schedule and open an immediate update with a priority label.",
+   "parents": [
+    "k18"
+   ]
+  },
+  {
+   "id": "c47",
+   "kind": "claim",
+   "title": "Private mirror",
+   "desc": "Packages are fetched from an internal mirror, which keeps builds working when the public registry is down.",
+   "parents": [
+    "k18"
+   ]
+  },
+  {
+   "id": "k19",
+   "kind": "knowledge",
+   "title": "Flaky test handling",
+   "desc": "Tests that fail intermittently are quarantined automatically after three random failures and tracked in a dashboard until fixed.",
+   "parents": [
+    "t4"
+   ]
+  },
+  {
+   "id": "c48",
+   "kind": "claim",
+   "title": "Quarantine expiry",
+   "desc": "A quarantined test must be repaired or deleted within fourteen days, or its owning team's build is marked unhealthy.",
+   "parents": [
+    "k19"
+   ]
+  },
+  {
+   "id": "c49",
+   "kind": "claim",
+   "title": "Rerun policy",
+   "desc": "The pipeline reruns a failed test once; a pass on rerun is recorded as a flake signal but does not block merging.",
+   "parents": [
+    "k19"
+   ]
+  },
+  {
+   "id": "k20",
+   "kind": "knowledge",
+   "title": "CI pipeline stages",
+   "desc": "Pipelines run linting, unit tests, then integration tests in parallel shards, and finish with an image build only when everything earlier is green.",
+   "parents": [
+    "t4"
+   ]
+  },
+  {
+   "id": "c50",
+   "kind": "claim",
+   "title": "Shard count",
+   "desc": "Integration tests are split across eight shards balanced by historical duration so the slowest shard defines wall time.",
+   "parents": [
+    "k20"
+   ]
+  },
+  {
+   "id": "c51",
+   "kind": "claim",
+   "title": "Pipeline timeout",
+   "desc": "Any job still running after twenty-five minutes is killed and reported as a timeout rather than a failure.",
+   "parents": [
+    "k20"
+   ]
+  },
+  {
+   "id": "c52",
+   "kind": "claim",
+   "title": "Artifact hand-off",
+   "desc": "The image built at the end is the same one promoted through staging and production, never rebuilt.",
+   "parents": [
+    "k20"
+   ]
+  },
+  {
+   "id": "k21",
+   "kind": "knowledge",
+   "title": "Monorepo ownership",
+   "desc": "A code owners file maps each directory to a team, and a change touching several directories needs approval from each owning team.",
+   "parents": [
+    "t4"
+   ]
+  },
+  {
+   "id": "k22",
+   "kind": "knowledge",
+   "title": "Error handling style",
+   "desc": "Library code returns typed errors with context attached at each layer; only the outermost entry point decides whether to print, log or exit.",
+   "parents": [
+    "t5"
+   ]
+  },
+  {
+   "id": "c53",
+   "kind": "claim",
+   "title": "No unwrap in libraries",
+   "desc": "Panicking shortcuts such as unwrap are forbidden outside tests and startup code, enforced by a lint at deny level.",
+   "parents": [
+    "k22"
+   ]
+  },
+  {
+   "id": "c54",
+   "kind": "claim",
+   "title": "Context message format",
+   "desc": "Added context is a short lowercase phrase describing the attempted action, never repeating the underlying cause text.",
+   "parents": [
+    "k22"
+   ]
+  },
+  {
+   "id": "k23",
+   "kind": "knowledge",
+   "title": "Logging conventions",
+   "desc": "Logs are single-line structured key-value records at a named level, and personal data or secrets are never included.",
+   "parents": [
+    "t5"
+   ]
+  },
+  {
+   "id": "c55",
+   "kind": "claim",
+   "title": "Level meaning",
+   "desc": "Error means a human must act, warn means degraded but self-healing, info marks lifecycle events, and debug is off in production.",
+   "parents": [
+    "k23"
+   ]
+  },
+  {
+   "id": "c56",
+   "kind": "claim",
+   "title": "Correlation id",
+   "desc": "Every request gets a correlation identifier at the edge and each log line carries it, so one call can be followed across services.",
+   "parents": [
+    "k23"
+   ]
+  },
+  {
+   "id": "c57",
+   "kind": "claim",
+   "title": "Repeated line collapsing",
+   "desc": "Repeated identical lines are collapsed to one per ten seconds with a counter, protecting storage.",
+   "parents": [
+    "k23"
+   ]
+  },
+  {
+   "id": "k24",
+   "kind": "knowledge",
+   "title": "Naming and module layout",
+   "desc": "Modules are named for the domain concept they hold, not their technical role, and a folder never holds more than about a dozen files.",
+   "parents": [
+    "t5"
+   ]
+  },
+  {
+   "id": "c58",
+   "kind": "claim",
+   "title": "Avoid util",
+   "desc": "Generic buckets called utils or helpers are rejected in review; the function moves next to the code that uses it.",
+   "parents": [
+    "k24"
+   ]
+  },
+  {
+   "id": "k25",
+   "kind": "knowledge",
+   "title": "Code review norms",
+   "desc": "Reviews are done within one working day, kept to changes under four hundred lines, and comments are labelled as blocking or optional.",
+   "parents": [
+    "t5"
+   ]
+  },
+  {
+   "id": "c59",
+   "kind": "claim",
+   "title": "Review size limit",
+   "desc": "Authors split pull requests larger than four hundred changed lines, unless it is a mechanical rename or generated code.",
+   "parents": [
+    "k25"
+   ]
+  },
+  {
+   "id": "c60",
+   "kind": "claim",
+   "title": "Nit prefix",
+   "desc": "Optional style remarks start with the word nit so authors know they may ignore them without a reply.",
+   "parents": [
+    "k25"
+   ]
+  },
+  {
+   "id": "k26",
+   "kind": "knowledge",
+   "title": "API versioning",
+   "desc": "Public endpoints carry a version in the path; breaking changes create a new version and the old one lives for at least twelve months.",
+   "parents": [
+    "t5"
+   ]
+  },
+  {
+   "id": "c61",
+   "kind": "claim",
+   "title": "Deprecation header",
+   "desc": "Deprecated endpoints return a sunset header with the retirement date and log each caller so owners can be contacted.",
+   "parents": [
+    "k26"
+   ]
+  },
+  {
+   "id": "c62",
+   "kind": "claim",
+   "title": "Additive changes",
+   "desc": "Adding optional response fields or new endpoints is not breaking and does not bump the version; removing or retyping fields is.",
+   "parents": [
+    "k26"
+   ]
+  },
+  {
+   "id": "k27",
+   "kind": "knowledge",
+   "title": "Batch ingestion",
+   "desc": "Source systems are extracted incrementally each night into a raw landing area, keeping an untouched copy before any transformation.",
+   "parents": [
+    "t6"
+   ]
+  },
+  {
+   "id": "c63",
+   "kind": "claim",
+   "title": "Watermark column",
+   "desc": "Incremental pulls filter on an updated-at column and remember the highest value seen, with a five-minute overlap to catch late commits.",
+   "parents": [
+    "k27"
+   ]
+  },
+  {
+   "id": "c64",
+   "kind": "claim",
+   "title": "Raw retention",
+   "desc": "Landing files are kept for ninety days in their original form so any downstream table can be rebuilt from scratch.",
+   "parents": [
+    "k27"
+   ]
+  },
+  {
+   "id": "c65",
+   "kind": "claim",
+   "title": "Extract file format",
+   "desc": "Extracts are written as compressed columnar files partitioned by load date, never as CSV, which keeps scans cheap and preserves column types.",
+   "parents": [
+    "k27"
+   ]
+  },
+  {
+   "id": "k28",
+   "kind": "knowledge",
+   "title": "Streaming events",
+   "desc": "Application events flow through a partitioned log and are consumed by independent processors, each tracking its own position.",
+   "parents": [
+    "t6"
+   ]
+  },
+  {
+   "id": "c66",
+   "kind": "claim",
+   "title": "Partition key",
+   "desc": "Events are keyed by account id so all activity for one customer is ordered within a single partition.",
+   "parents": [
+    "k28"
+   ]
+  },
+  {
+   "id": "c67",
+   "kind": "claim",
+   "title": "Consumer lag alert",
+   "desc": "A consumer group more than five minutes behind the head raises a warning and ten minutes pages the owner.",
+   "parents": [
+    "k28"
+   ]
+  },
+  {
+   "id": "c68",
+   "kind": "claim",
+   "title": "Dead letter topic",
+   "desc": "Messages that fail processing three times are moved to a separate topic with the error attached for manual inspection.",
+   "parents": [
+    "k28"
+   ]
+  },
+  {
+   "id": "k29",
+   "kind": "knowledge",
+   "title": "Data quality checks",
+   "desc": "Each published table declares assertions on freshness, uniqueness and null rates, and a failure blocks downstream jobs from consuming it.",
+   "parents": [
+    "t6"
+   ]
+  },
+  {
+   "id": "c69",
+   "kind": "claim",
+   "title": "Freshness SLA",
+   "desc": "Core tables must be updated by seven in the morning local time; later arrival is flagged as an SLA breach.",
+   "parents": [
+    "k29"
+   ]
+  },
+  {
+   "id": "c70",
+   "kind": "claim",
+   "title": "Null threshold",
+   "desc": "A column marked required may have at most half a percent missing values before the check fails.",
+   "parents": [
+    "k29"
+   ]
+  },
+  {
+   "id": "c71",
+   "kind": "claim",
+   "title": "Volume anomaly",
+   "desc": "Row counts are compared to the trailing four-week same-weekday average and deviations over thirty percent raise a warning.",
+   "parents": [
+    "k29"
+   ]
+  },
+  {
+   "id": "k30",
+   "kind": "knowledge",
+   "title": "Warehouse cost control",
+   "desc": "Compute clusters auto-suspend when idle and queries over a scan limit are cancelled, keeping the monthly bill predictable.",
+   "parents": [
+    "t6"
+   ]
+  },
+  {
+   "id": "c72",
+   "kind": "claim",
+   "title": "Auto-suspend delay",
+   "desc": "Warehouses pause after sixty seconds without queries and resume on demand within a couple of seconds.",
+   "parents": [
+    "k30"
+   ]
+  },
+  {
+   "id": "c73",
+   "kind": "claim",
+   "title": "Per-team budgets",
+   "desc": "Each team has a monthly credit quota with notifications at seventy-five and ninety-five percent of usage.",
+   "parents": [
+    "k30"
+   ]
+  },
+  {
+   "id": "k31",
+   "kind": "knowledge",
+   "title": "Event schema evolution",
+   "desc": "Event payloads are described by registered schemas, and only backward-compatible changes are accepted by the registry.",
+   "parents": [
+    "t6"
+   ]
+  },
+  {
+   "id": "k32",
+   "kind": "knowledge",
+   "title": "Metrics naming",
+   "desc": "Metrics use a unit suffix and low-cardinality labels; identifiers like user or request id are never attached as labels.",
+   "parents": [
+    "t7"
+   ]
+  },
+  {
+   "id": "c74",
+   "kind": "claim",
+   "title": "Cardinality limit",
+   "desc": "A single metric may not exceed ten thousand distinct label combinations; the exporter drops the excess and counts the drops.",
+   "parents": [
+    "k32"
+   ]
+  },
+  {
+   "id": "c75",
+   "kind": "claim",
+   "title": "Unit suffix",
+   "desc": "Durations end in seconds and sizes in bytes, never milliseconds or megabytes, so dashboards need no conversion.",
+   "parents": [
+    "k32"
+   ]
+  },
+  {
+   "id": "k33",
+   "kind": "knowledge",
+   "title": "Alerting philosophy",
+   "desc": "Pages fire on user-visible symptoms such as error rate and latency, while causes like high CPU generate only tickets.",
+   "parents": [
+    "t7"
+   ]
+  },
+  {
+   "id": "c76",
+   "kind": "claim",
+   "title": "Burn rate alerts",
+   "desc": "Paging uses multi-window error budget burn: fast at fourteen times over one hour and slow at six times over six hours.",
+   "parents": [
+    "k33"
+   ]
+  },
+  {
+   "id": "c77",
+   "kind": "claim",
+   "title": "Runbook link",
+   "desc": "Every paging alert must link a runbook entry in its annotation, and alerts without one fail the rule linter.",
+   "parents": [
+    "k33"
+   ]
+  },
+  {
+   "id": "c78",
+   "kind": "claim",
+   "title": "Alert ownership",
+   "desc": "Each alert names a single owning team in its labels; unowned alerts route to a platform triage queue.",
+   "parents": [
+    "k33"
+   ]
+  },
+  {
+   "id": "k34",
+   "kind": "knowledge",
+   "title": "Distributed tracing",
+   "desc": "Requests are traced with sampled spans propagated through headers, helping find which hop adds latency.",
+   "parents": [
+    "t7"
+   ]
+  },
+  {
+   "id": "c79",
+   "kind": "claim",
+   "title": "Sampling rates",
+   "desc": "Normal traffic is sampled at one percent, while errors and requests slower than two seconds are always kept.",
+   "parents": [
+    "k34"
+   ]
+  },
+  {
+   "id": "c80",
+   "kind": "claim",
+   "title": "Span attributes",
+   "desc": "Spans carry route, status and tenant tier but never payload bodies or authorization headers, because recorded timing data is visible to far more people than production logs.",
+   "parents": [
+    "k34"
+   ]
+  },
+  {
+   "id": "k35",
+   "kind": "knowledge",
+   "title": "Service dashboards",
+   "desc": "Each service owns one overview board showing the four golden signals at the top, and drill-down boards link from it.",
+   "parents": [
+    "t7"
+   ]
+  },
+  {
+   "id": "k36",
+   "kind": "knowledge",
+   "title": "Log retention",
+   "desc": "Hot searchable logs are kept for fourteen days, then archived to cold object storage for a year before deletion.",
+   "parents": [
+    "t7"
+   ]
+  },
+  {
+   "id": "c81",
+   "kind": "claim",
+   "title": "Audit log exception",
+   "desc": "Security and access audit trails are retained for seven years in write-once storage, regardless of the standard period.",
+   "parents": [
+    "k36"
+   ]
+  },
+  {
+   "id": "c82",
+   "kind": "claim",
+   "title": "Archive rehydrate",
+   "desc": "Archived records can be reloaded into the search cluster on request, which takes roughly four hours per day of data.",
+   "parents": [
+    "k36"
+   ]
+  },
+  {
+   "id": "k37",
+   "kind": "knowledge",
+   "title": "Secrets management",
+   "desc": "Credentials live in a central vault and are injected at runtime; they never appear in source, images or environment dumps.",
+   "parents": [
+    "t8"
+   ]
+  },
+  {
+   "id": "c83",
+   "kind": "claim",
+   "title": "Rotation period",
+   "desc": "Database passwords rotate every thirty days automatically, and API keys for external vendors every ninety.",
+   "parents": [
+    "k37"
+   ]
+  },
+  {
+   "id": "c84",
+   "kind": "claim",
+   "title": "Leak response",
+   "desc": "A secret found in a repository is treated as compromised: revoke first, then rewrite history and open an incident.",
+   "parents": [
+    "k37"
+   ]
+  },
+  {
+   "id": "c85",
+   "kind": "claim",
+   "title": "Pre-push leak scanner",
+   "desc": "A pre-commit and server-side scanner blocks pushes that match known credential patterns, and the rule set is updated whenever a new vendor key format appears.",
+   "parents": [
+    "k37"
+   ]
+  },
+  {
+   "id": "k38",
+   "kind": "knowledge",
+   "title": "Network segmentation",
+   "desc": "Databases sit in private subnets reachable only from application tiers; engineers connect through a bastion with short-lived access.",
+   "parents": [
+    "t8"
+   ]
+  },
+  {
+   "id": "c86",
+   "kind": "claim",
+   "title": "Bastion session limit",
+   "desc": "Bastion sessions expire after four hours and every command typed during the session is recorded for later audit by the security team.",
+   "parents": [
+    "k38"
+   ]
+  },
+  {
+   "id": "c87",
+   "kind": "claim",
+   "title": "Egress allowlist",
+   "desc": "Outbound traffic from application subnets is denied by default, with explicit allowances per destination domain.",
+   "parents": [
+    "k38"
+   ]
+  },
+  {
+   "id": "k39",
+   "kind": "knowledge",
+   "title": "Autoscaling",
+   "desc": "Stateless services add or remove instances based on request concurrency, with a floor of two and a ceiling set per service.",
+   "parents": [
+    "t8"
+   ]
+  },
+  {
+   "id": "c88",
+   "kind": "claim",
+   "title": "Scale-in cooldown",
+   "desc": "Instances are removed only after ten minutes of sustained low load, to avoid flapping when traffic oscillates.",
+   "parents": [
+    "k39"
+   ]
+  },
+  {
+   "id": "c89",
+   "kind": "claim",
+   "title": "Warm pool",
+   "desc": "Pre-initialised spare instances shorten startup from three minutes to under thirty seconds during sudden surges.",
+   "parents": [
+    "k39"
+   ]
+  },
+  {
+   "id": "k40",
+   "kind": "knowledge",
+   "title": "Cost tagging",
+   "desc": "All cloud resources must carry team and environment tags, and untagged ones are reported weekly then shut down after two reports.",
+   "parents": [
+    "t8"
+   ]
+  },
+  {
+   "id": "c90",
+   "kind": "claim",
+   "title": "Tag enforcement",
+   "desc": "A policy denies creation of resources lacking the mandatory tags, so most gaps are caught at provisioning time.",
+   "parents": [
+    "k40"
+   ]
+  }
+ ],
+ "queries": [
+  {
+   "q": "what is the way that we do a switch of customers to a new version without any downtime?",
+   "gold": "k1"
+  },
+  {
+   "q": "for how long is the previous stack left alive once traffic has moved?",
+   "gold": "c1"
+  },
+  {
+   "q": "what do we verify on the standby copy before opening the doors?",
+   "gold": "c2"
+  },
+  {
+   "q": "if the new build misbehaves, what is the fastest way back?",
+   "gold": "c3"
+  },
+  {
+   "q": "what is the way that we show unfinished functionality to just a small slice of the customers?",
+   "gold": "k2"
+  },
+  {
+   "q": "who gets nagged about toggles that nobody cleaned up?",
+   "gold": "c4"
+  },
+  {
+   "q": "what are the stages when gradually opening a switch to everybody?",
+   "gold": "c5"
+  },
+  {
+   "q": "what happens to the switches when the config service goes dark?",
+   "gold": "c6"
+  },
+  {
+   "q": "when is the next scheduled shipment and what is the merge deadline?",
+   "gold": "k3"
+  },
+  {
+   "q": "how can a critical patch go out between scheduled drops?",
+   "gold": "c7"
+  },
+  {
+   "q": "which changes are still allowed over the end-of-year lockdown?",
+   "gold": "c8"
+  },
+  {
+   "q": "how can I trace a live workload back to the exact revision it was built from?",
+   "gold": "k4"
+  },
+  {
+   "q": "why can't we push an image under a rolling alias?",
+   "gold": "c10"
+  },
+  {
+   "q": "how long do unused old builds stay in the registry?",
+   "gold": "c11"
+  },
+  {
+   "q": "what verifies that the artifacts we run really came from our pipeline?",
+   "gold": "c12"
+  },
+  {
+   "q": "who has to sign off before something reaches live systems?",
+   "gold": "k5"
+  },
+  {
+   "q": "what is it that we do so that thousands of callers do not use up all of the slots?",
+   "gold": "k6"
+  },
+  {
+   "q": "what is the number of backend links that we are allowed to give to one of our services?",
+   "gold": "c13"
+  },
+  {
+   "q": "why did my variable set for the link vanish across two statements?",
+   "gold": "c14"
+  },
+  {
+   "q": "what happens to a worker that does nothing for a while?",
+   "gold": "c15"
+  },
+  {
+   "q": "how do we add a lookup structure to a busy table without locking it?",
+   "gold": "k7"
+  },
+  {
+   "q": "how do we find lookup structures that nobody reads from?",
+   "gold": "c16"
+  },
+  {
+   "q": "can we avoid indexing entries that were logically removed but still stored?",
+   "gold": "c17"
+  },
+  {
+   "q": "when does an inflated lookup structure get refreshed?",
+   "gold": "c18"
+  },
+  {
+   "q": "what is the way that we do changes to the structure of the tables in all of the environments?",
+   "gold": "k8"
+  },
+  {
+   "q": "how do we rename a field without breaking running instances?",
+   "gold": "c19"
+  },
+  {
+   "q": "what stops an alteration from blocking everyone while it waits?",
+   "gold": "c20"
+  },
+  {
+   "q": "how should we populate a new column for millions of existing records?",
+   "gold": "c21"
+  },
+  {
+   "q": "where should heavy analytical lookups run so the main node stays responsive?",
+   "gold": "k9"
+  },
+  {
+   "q": "how old can the data on a follower get before it is that a person gets paged?",
+   "gold": "c22"
+  },
+  {
+   "q": "how do we keep someone from seeing old data right after submitting a form?",
+   "gold": "c23"
+  },
+  {
+   "q": "what happens to the follower nodes if the main database crashes?",
+   "gold": "c24"
+  },
+  {
+   "q": "is there a way that we can get the data store back to an exact moment from the last week?",
+   "gold": "k10"
+  },
+  {
+   "q": "how fast is it that a practice recovery has to finish for it to be counted as passing?",
+   "gold": "c25"
+  },
+  {
+   "q": "how are stored copies protected from being read if the bucket leaks?",
+   "gold": "c26"
+  },
+  {
+   "q": "do we keep dumps anywhere besides the main site?",
+   "gold": "c27"
+  },
+  {
+   "q": "what is it that we changed after one of the servers ran out of storage and went down?",
+   "gold": "k11"
+  },
+  {
+   "q": "how big is it that a single diagnostic output can get before it is rolled over to a new one?",
+   "gold": "c28"
+  },
+  {
+   "q": "what is the safe first move when a volume is completely full?",
+   "gold": "c29"
+  },
+  {
+   "q": "when are people warned about running low on room?",
+   "gold": "c30"
+  },
+  {
+   "q": "why did a brief upstream hiccup snowball into a total overload?",
+   "gold": "k12"
+  },
+  {
+   "q": "what is the fraction of the traffic that is allowed to be repeat attempts at all?",
+   "gold": "c31"
+  },
+  {
+   "q": "how are waits between repeated attempts randomised to avoid synchronized bursts?",
+   "gold": "c32"
+  },
+  {
+   "q": "how do we stop hammering a dependency that is clearly down?",
+   "gold": "c33"
+  },
+  {
+   "q": "which kinds of calls may be safely sent a second time?",
+   "gold": "k13"
+  },
+  {
+   "q": "for how long is it that the server remembers the token that is used to detect a duplicate?",
+   "gold": "c34"
+  },
+  {
+   "q": "which HTTP failures justify trying the call again?",
+   "gold": "c35"
+  },
+  {
+   "q": "what caused a sudden wave of handshake failures among our backend components?",
+   "gold": "k14"
+  },
+  {
+   "q": "how early do we get warned about credentials about to lapse?",
+   "gold": "c36"
+  },
+  {
+   "q": "where is the ultimate trust anchor for our private certificates kept?",
+   "gold": "c38"
+  },
+  {
+   "q": "what happened when an invalid settings file reached all datacenters simultaneously?",
+   "gold": "k15"
+  },
+  {
+   "q": "what automated gate is applied to a settings modification prior to shipping?",
+   "gold": "c39"
+  },
+  {
+   "q": "how do we quickly undo a faulty settings push?",
+   "gold": "c41"
+  },
+  {
+   "q": "what is the follow-up routine after an outage that users noticed?",
+   "gold": "k16"
+  },
+  {
+   "q": "what is the way that we avoid compiling the parts of the code that nobody has touched?",
+   "gold": "k17"
+  },
+  {
+   "q": "what determines whether a stored artifact can be reused?",
+   "gold": "c42"
+  },
+  {
+   "q": "is it the case that a contributor's feature job can overwrite the common compiled outputs?",
+   "gold": "c43"
+  },
+  {
+   "q": "how do we stop an outside library update from silently changing our behaviour?",
+   "gold": "k18"
+  },
+  {
+   "q": "how often is it that proposals for bumping a library are created for us by the bot?",
+   "gold": "c45"
+  },
+  {
+   "q": "what happens when a security hole is announced in a package we use?",
+   "gold": "c46"
+  },
+  {
+   "q": "what lets compilation continue when the outside package site has an outage?",
+   "gold": "c47"
+  },
+  {
+   "q": "what do we do with checks that sometimes pass and sometimes fail for no reason?",
+   "gold": "k19"
+  },
+  {
+   "q": "how long can a muted unreliable spec stay muted?",
+   "gold": "c48"
+  },
+  {
+   "q": "does one red run followed by a green one block a pull request?",
+   "gold": "c49"
+  },
+  {
+   "q": "in what order do the automated checks execute on a submitted branch?",
+   "gold": "k20"
+  },
+  {
+   "q": "what is the maximum runtime for an automation job?",
+   "gold": "c51"
+  },
+  {
+   "q": "do we compile again for each environment or reuse one output?",
+   "gold": "c52"
+  },
+  {
+   "q": "who must review a patch that spans multiple areas of the repository?",
+   "gold": "k21"
+  },
+  {
+   "q": "where is it in the program that a failure should be reported to the user in the end?",
+   "gold": "k22"
+  },
+  {
+   "q": "are crash-on-failure shortcuts permitted in reusable crates or shared packages?",
+   "gold": "c53"
+  },
+  {
+   "q": "what shape and format should our diagnostic output take for each line?",
+   "gold": "k23"
+  },
+  {
+   "q": "when should something be emitted as a high-severity entry rather than a mild one?",
+   "gold": "c55"
+  },
+  {
+   "q": "how can I follow a single user call through many microservices in the output?",
+   "gold": "c56"
+  },
+  {
+   "q": "how do we keep a chatty loop from flooding our records?",
+   "gold": "c57"
+  },
+  {
+   "q": "how do we decide what to call a new source folder?",
+   "gold": "k24"
+  },
+  {
+   "q": "why are catch-all grab-bag modules disallowed during peer review?",
+   "gold": "c58"
+  },
+  {
+   "q": "what is it that we are expected to do when asked to look over a patch from a teammate?",
+   "gold": "k25"
+  },
+  {
+   "q": "when is it that a big patch has to be broken up into smaller ones by the author?",
+   "gold": "c59"
+  },
+  {
+   "q": "how do reviewers signal that a remark is merely a preference?",
+   "gold": "c60"
+  },
+  {
+   "q": "how do we evolve an external interface without hurting existing integrators?",
+   "gold": "k26"
+  },
+  {
+   "q": "how do clients learn that an endpoint is going away?",
+   "gold": "c61"
+  },
+  {
+   "q": "which modifications to an interface are safe without a new number?",
+   "gold": "c62"
+  },
+  {
+   "q": "what is the way that the data from the operational systems first gets into the warehouse?",
+   "gold": "k27"
+  },
+  {
+   "q": "how does the loader know which rows are new since the last run?",
+   "gold": "c63"
+  },
+  {
+   "q": "how long can we replay the original extracts?",
+   "gold": "c64"
+  },
+  {
+   "q": "in what shape is the pulled data stored before it is modelled?",
+   "gold": "c65"
+  },
+  {
+   "q": "how do real-time messages get delivered to several downstream consumers?",
+   "gold": "k28"
+  },
+  {
+   "q": "what is the way that we make sure that the handling is in order for each one of the tenants?",
+   "gold": "c66"
+  },
+  {
+   "q": "when does lagging on the message stream trigger a notification to someone?",
+   "gold": "c67"
+  },
+  {
+   "q": "where do unprocessable records end up after they keep failing?",
+   "gold": "c68"
+  },
+  {
+   "q": "how do we prevent bad numbers from reaching dashboards?",
+   "gold": "k29"
+  },
+  {
+   "q": "by what hour is it that the key datasets have to be loaded in the morning of each day?",
+   "gold": "c69"
+  },
+  {
+   "q": "how many blanks are tolerated in a mandatory field?",
+   "gold": "c70"
+  },
+  {
+   "q": "how would we notice if a feed silently delivered far fewer records?",
+   "gold": "c71"
+  },
+  {
+   "q": "what keeps analytics spending from running away at the end of the month?",
+   "gold": "k30"
+  },
+  {
+   "q": "how quickly is it that the idle compute shuts itself off when there is nothing to do?",
+   "gold": "c72"
+  },
+  {
+   "q": "who is warned when a department's allowance is nearly consumed?",
+   "gold": "c73"
+  },
+  {
+   "q": "how do producers change message formats without breaking readers?",
+   "gold": "k31"
+  },
+  {
+   "q": "which dimensions are safe to attach to time series?",
+   "gold": "k32"
+  },
+  {
+   "q": "what happens when a time series has too many label permutations?",
+   "gold": "c74"
+  },
+  {
+   "q": "what is it that should wake up a person at night, and what is it that should not?",
+   "gold": "k33"
+  },
+  {
+   "q": "how are service objective violations detected quickly without noise?",
+   "gold": "c76"
+  },
+  {
+   "q": "what documentation must accompany a notification that wakes someone?",
+   "gold": "c77"
+  },
+  {
+   "q": "who receives a notification when nobody claimed it?",
+   "gold": "c78"
+  },
+  {
+   "q": "how can I see which downstream call made a request slow?",
+   "gold": "k34"
+  },
+  {
+   "q": "which fraction of calls gets recorded end to end?",
+   "gold": "c79"
+  },
+  {
+   "q": "what should the landing page for a service's health look like?",
+   "gold": "k35"
+  },
+  {
+   "q": "how long can we dig back through historic diagnostic records?",
+   "gold": "k36"
+  },
+  {
+   "q": "which records must be kept far longer because of compliance?",
+   "gold": "c81"
+  },
+  {
+   "q": "can I look at really old entries, and what is the catch?",
+   "gold": "c82"
+  },
+  {
+   "q": "where is it that we should keep the passwords for the services of other companies?",
+   "gold": "k37"
+  },
+  {
+   "q": "how frequently do access secrets get replaced on the various systems?",
+   "gold": "c83"
+  },
+  {
+   "q": "what do we do first when someone commits a key by accident?",
+   "gold": "c84"
+  },
+  {
+   "q": "what stops tokens and keys from entering version control by accident?",
+   "gold": "c85"
+  },
+  {
+   "q": "how do developers reach the production data stores for debugging?",
+   "gold": "k38"
+  },
+  {
+   "q": "how long is it that a login to the jump host stays valid for?",
+   "gold": "c86"
+  },
+  {
+   "q": "what is the way that the capacity of the fleet follows the traffic when there is a sudden spike?",
+   "gold": "k39"
+  },
+  {
+   "q": "why does the fleet not shrink immediately when demand drops?",
+   "gold": "c88"
+  },
+  {
+   "q": "how do we cut boot delay when a burst arrives?",
+   "gold": "c89"
+  },
+  {
+   "q": "how do we attribute infrastructure spending to owners?",
+   "gold": "k40"
+  },
+  {
+   "q": "what is a good substitute for buttermilk when I am making pancakes at home",
+   "gold": null
+  },
+  {
+   "q": "who won the football championship last season and by what score",
+   "gold": null
+  },
+  {
+   "q": "what is the best time of year to visit Lisbon for good weather",
+   "gold": null
+  },
+  {
+   "q": "how long should I boil an egg if I want a runny yolk",
+   "gold": null
+  },
+  {
+   "q": "which running shoes are best for someone with very flat feet",
+   "gold": null
+  },
+  {
+   "q": "can you recommend a science fiction novel about colonising other planets",
+   "gold": null
+  },
+  {
+   "q": "how many calories are there in a medium sized banana",
+   "gold": null
+  },
+  {
+   "q": "what kind of visa do I need to travel to Japan for tourism",
+   "gold": null
+  },
+  {
+   "q": "how do I repot an overgrown houseplant without killing it",
+   "gold": null
+  },
+  {
+   "q": "any tips for learning to play the ukulele as a complete beginner",
+   "gold": null
+  },
+  {
+   "q": "what is the offside rule in ice hockey explained simply",
+   "gold": null
+  },
+  {
+   "q": "how do I get red wine out of a light carpet",
+   "gold": null
+  },
+  {
+   "q": "find me cheap flights from Berlin to Rome in March",
+   "gold": null
+  },
+  {
+   "q": "what year did the Berlin wall come down and why",
+   "gold": null
+  },
+  {
+   "q": "how do I knit a simple scarf as a total beginner",
+   "gold": null
+  }
+ ]
+}

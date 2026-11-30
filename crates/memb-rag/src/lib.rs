@@ -1,5 +1,5 @@
 use memb_core::Note;
-use memb_embed::{reciprocal_rank_fusion, QuantizedVec};
+use memb_embed::QuantizedVec;
 use memb_store::Store;
 
 /// Embeddings are opt-in. Set MEMB_EMBED_PORT for a loopback server and
@@ -680,7 +680,7 @@ fn search_with_server(
     search_with_index(store, query, &query_vec, Backend::Loopback, hot_set_nowait(store, &tag, embed)?)
 }
 
-/// Hybrid retrieval combining lexical ranking + quantized vector scan + RRF (k=60) + 1-hop graph expansion.
+/// Hybrid retrieval combining lexical ranking + quantized vector scan by weighted score (`FusionParams`) + 1-hop graph expansion.
 /// Gracefully degrades to pure lexical search when `query_vec` is None (e.g. llama-server unavailable).
 /// `hot_index` may hold notes that are no longer active; they are filtered out here.
 pub fn hybrid_search(
@@ -775,6 +775,65 @@ fn fuse(
     fuse_with(store, query, query_vec, hot_index, index_is_active, top_k, floor)
 }
 
+/// How the lexical list, the vector list and the graph edges are combined into one ranking.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FusionParams {
+    /// Weight of the vector list: a vector match counts by how far its cosine is above the floor.
+    pub vec_weight: f64,
+    /// Weight of the lexical list: a keyword match counts by its score between 0 and 1.
+    pub lex_weight: f64,
+    /// A lexical hit scoring below this is ignored (weak keyword overlap is noise next to a
+    /// vector match; a question quoting a note's own words scores high).
+    pub min_lex_score: f64,
+    /// Fraction of a candidate's score passed to each note one edge away (a claim's parent
+    /// knowledge note, a knowledge note's claims); 0 turns the graph off.
+    pub graph_weight: f64,
+    /// Whether a note that is not a candidate itself may enter the ranking through the graph.
+    pub graph_adds_notes: bool,
+}
+
+impl Default for FusionParams {
+    fn default() -> Self {
+        FusionParams { vec_weight: 1.0, lex_weight: 0.6, min_lex_score: 0.5, graph_weight: 0.0, graph_adds_notes: false }
+    }
+}
+
+/// Combines a scored lexical list (scores 0..1) and a scored vector list (cosines above the
+/// floor), both best first, into one score per candidate.
+pub fn fuse_scores(lexical: &[(u64, f64)], vectors: &[(u64, f32)], floor: f32, p: &FusionParams) -> std::collections::BTreeMap<u64, f64> {
+    let mut scores: std::collections::BTreeMap<u64, f64> = std::collections::BTreeMap::new();
+    for (id, score) in lexical.iter().filter(|(_, s)| *s >= p.min_lex_score) {
+        *scores.entry(*id).or_default() += p.lex_weight * score;
+    }
+    for (id, cosine) in vectors {
+        *scores.entry(*id).or_default() += p.vec_weight * f64::from((cosine - floor).max(0.0)) / f64::from((1.0 - floor).max(0.05));
+    }
+    scores
+}
+
+/// Passes `graph_weight` of each candidate's score to its neighbours, so a note whose claims
+/// (or whose knowledge note) also matched ranks above one that matched alone. Best first,
+/// ties by id.
+pub fn apply_graph(
+    base: &std::collections::BTreeMap<u64, f64>,
+    neighbors: &std::collections::BTreeMap<u64, Vec<u64>>,
+    p: &FusionParams,
+) -> Vec<(u64, f64)> {
+    let mut total = base.clone();
+    if p.graph_weight > 0.0 {
+        for (id, score) in base {
+            for near in neighbors.get(id).into_iter().flatten() {
+                if p.graph_adds_notes || base.contains_key(near) {
+                    *total.entry(*near).or_default() += p.graph_weight * score;
+                }
+            }
+        }
+    }
+    let mut ranked: Vec<(u64, f64)> = total.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ranked
+}
+
 fn fuse_with(
     store: &Store,
     query: &str,
@@ -784,8 +843,36 @@ fn fuse_with(
     top_k: usize,
     floor: f32,
 ) -> Result<Vec<Note>, String> {
-    let lexical_ids = store.search_lexical_ids(query, 10)?;
-    let fused_seeds = if let Some(qv) = query_vec {
+    fuse_with_params(store, query, query_vec, hot_index, index_is_active, top_k, floor, &FusionParams::default())
+}
+
+/// `hybrid_search` with every knob given: the seeds are the `top_k` best notes by
+/// `FusionParams`, then one-hop expansion adds their context. For benchmarks and tuning.
+pub fn hybrid_search_with(
+    store: &Store,
+    query: &str,
+    query_vec: Option<&QuantizedVec>,
+    hot_index: &[(u64, QuantizedVec)],
+    top_k: usize,
+    floor: f32,
+    params: &FusionParams,
+) -> Result<Vec<Note>, String> {
+    fuse_with_params(store, query, query_vec, hot_index, false, top_k, floor, params)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fuse_with_params(
+    store: &Store,
+    query: &str,
+    query_vec: Option<&QuantizedVec>,
+    hot_index: &[(u64, QuantizedVec)],
+    index_is_active: bool,
+    top_k: usize,
+    floor: f32,
+    params: &FusionParams,
+) -> Result<Vec<Note>, String> {
+    let lexical = store.search_lexical_scored(query, 10)?;
+    let fused_seeds: Vec<u64> = if let Some(qv) = query_vec {
         let all = if index_is_active { None } else { Some(store.load_all_notes()?) };
         let mut vec_scored: Vec<(f32, u64)> = hot_index
             .iter()
@@ -798,12 +885,21 @@ fn fuse_with(
             .filter(|(s, _)| *s > floor)
             .collect();
         vec_scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        let vector_ids: Vec<u64> = vec_scored.into_iter().take(10).map(|(_, id)| id).collect();
+        vec_scored.truncate(10);
         // A note retracted after the hot set was built must not take a seed slot.
-        let vector_ids = if index_is_active { store.filter_active(&vector_ids)? } else { vector_ids };
-        reciprocal_rank_fusion(&lexical_ids, &vector_ids, top_k)
+        let vectors: Vec<(u64, f32)> = if index_is_active {
+            let ids: Vec<u64> = vec_scored.iter().map(|(_, id)| *id).collect();
+            let active: std::collections::BTreeSet<u64> = store.filter_active(&ids)?.into_iter().collect();
+            vec_scored.into_iter().filter(|(_, id)| active.contains(id)).map(|(s, id)| (id, s)).collect()
+        } else {
+            vec_scored.into_iter().map(|(s, id)| (id, s)).collect()
+        };
+        let base = fuse_scores(&lexical, &vectors, floor, params);
+        let ids: Vec<u64> = base.keys().copied().collect();
+        let neighbors = if params.graph_weight > 0.0 { store.graph_neighbors(&ids)? } else { Default::default() };
+        apply_graph(&base, &neighbors, params).into_iter().take(top_k).map(|(id, _)| id).collect()
     } else {
-        lexical_ids.into_iter().take(top_k).collect()
+        lexical.into_iter().take(top_k).map(|(id, _)| id).collect()
     };
     store.expand_one_hop(&fused_seeds, 8.max(top_k))
 }
@@ -813,6 +909,39 @@ mod tests {
     use super::*;
     use memb_core::{Draft, Kind};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_weak_keyword_hit_cannot_outvote_a_confident_vector_match_but_a_strong_one_can() {
+        let p = FusionParams::default();
+        let floor = 0.60;
+        let vectors = [(1u64, 0.85f32), (2, 0.66)];
+        // Weak lexical overlap (below the gate) on note 3 is ignored; a strong one lifts note 3
+        // above the weaker vector match but not above the confident one.
+        let weak = fuse_scores(&[(3, 0.3)], &vectors, floor, &p);
+        assert!(!weak.contains_key(&3), "below the gate: ignored");
+        let strong = fuse_scores(&[(3, 0.9)], &vectors, floor, &p);
+        assert!(strong[&3] > strong[&2] && strong[&3] < strong[&1], "{strong:?}");
+        // With no vectors (no backend) a lexical hit above the gate still ranks.
+        assert!(fuse_scores(&[(3, 0.9)], &[], floor, &p).contains_key(&3));
+        // A vector at or below the floor contributes nothing.
+        assert_eq!(fuse_scores(&[], &[(4, 0.55)], floor, &p)[&4], 0.0);
+    }
+
+    #[test]
+    fn graph_scoring_is_off_by_default_and_only_adds_notes_when_asked() {
+        use std::collections::BTreeMap;
+        let base: BTreeMap<u64, f64> = [(1, 0.5), (2, 0.4)].into_iter().collect();
+        let near: BTreeMap<u64, Vec<u64>> = [(1, vec![2, 9])].into_iter().collect();
+        let off = FusionParams::default();
+        assert_eq!(off.graph_weight, 0.0, "measured: graph scoring lowered recall@1 (evidence/t039-hybrid-fusion.md)");
+        assert_eq!(apply_graph(&base, &near, &off).iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![1, 2]);
+        let candidates_only = FusionParams { graph_weight: 0.5, ..off };
+        let ranked = apply_graph(&base, &near, &candidates_only);
+        assert_eq!(ranked.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![2, 1], "9 is not a candidate; note 2 passed note 1");
+        assert!((ranked[0].1 - 0.65).abs() < 1e-9, "note 2 got half of note 1's score: {ranked:?}");
+        let adds = FusionParams { graph_adds_notes: true, ..candidates_only };
+        assert!(apply_graph(&base, &near, &adds).iter().any(|(id, _)| *id == 9));
+    }
 
     #[test]
     fn a_hook_gives_up_on_a_slow_service_far_sooner_than_the_hook_timeout() {

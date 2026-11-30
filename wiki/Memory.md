@@ -13,7 +13,7 @@ A `topic` has no parents. A `knowledge` note has one to eight topic parents, and
 | Tool | Arguments | Result |
 |---|---|---|
 | `remember` | `title`, `desc`, `kind`, `parents`, optional `properties`, `confirmed: true` | The saved note with its assigned ID. Preview and approve first. |
-| `search` | `query` (max 512 bytes) | Ranked notes: lexical, plus vector ranking fused by RRF when an embedding backend is configured; lexical alone otherwise. |
+| `search` | `query` (max 512 bytes) | Ranked notes: lexical, plus vector ranking combined by score when an embedding backend is configured; lexical alone otherwise. |
 | `inspect` | positive integer `id` | The exact note (any status) or null. |
 | `update` | `id`, any of `title`, `desc`, `parents`, `properties`, `confirmed: true` | The updated note. `properties` merge; a null value removes a key. Each change records a revision. |
 | `supersede` | `id`, a full new note, `confirmed: true` | The new note; the old one becomes `superseded`. |

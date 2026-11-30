@@ -951,25 +951,108 @@ impl Store {
     }
 
     pub fn search_lexical_ids(&self, query: &str, limit: usize) -> Result<Vec<u64>, String> {
-        let all = self.load_all_notes()?;
-        Self::lexical_ids(&all, query, limit)
+        Ok(self.search_lexical_scored(query, limit)?.into_iter().map(|(id, _)| id).collect())
     }
 
-    fn lexical_ids(all: &BTreeMap<u64, Note>, query: &str, limit: usize) -> Result<Vec<u64>, String> {
+    /// Lexical matches with their scores, best first. A term counts for more the fewer active
+    /// notes contain it (IDF), and filler words ("what", "the", "how") count for nothing unless
+    /// the question consists of nothing else. The score is between 0 and 1 and measures how
+    /// telling the shared words are: each question word found in the note has a strength between
+    /// 0 and 1 that grows with its rarity (a word only one note contains is about 0.9, a word in
+    /// a fifth of the notes about 0.4; found in the title it counts fully, only in the description
+    /// three quarters), and the strengths combine as independent evidence, 1 - product of (1 - strength).
+    /// One rare shared word therefore scores high on its own, and a few common ones do not. The
+    /// result is scaled by the square root of the share of the question's words the note contains,
+    /// so an incidental overlap with a long paraphrased question stays low.
+    pub fn search_lexical_scored(&self, query: &str, limit: usize) -> Result<Vec<(u64, f64)>, String> {
+        let all = self.load_all_notes()?;
+        Self::lexical_scored(&all, query, limit)
+    }
+
+    fn lexical_scored(all: &BTreeMap<u64, Note>, query: &str, limit: usize) -> Result<Vec<(u64, f64)>, String> {
         let q = validate_query(query).map_err(|e| e.to_string())?;
-        let terms = tokenize(&q);
-        let mut scored: Vec<(usize, u64)> = all
+        let all_terms = tokenize(&q);
+        let content: BTreeSet<String> = all_terms.iter().filter(|t| !is_stop_word(t)).cloned().collect();
+        let terms = if content.is_empty() { all_terms } else { content };
+        let active: Vec<(&Note, BTreeSet<String>, BTreeSet<String>)> = all
             .values()
             .filter(|n| n.status == NoteStatus::Active)
-            .filter_map(|n| {
-                let title_hits = terms.intersection(&tokenize(&n.title)).count();
-                let desc_hits = terms.intersection(&tokenize(&n.desc)).count();
-                let score = 3 * title_hits + desc_hits;
-                (score > 0).then_some((score, n.id))
+            .map(|n| (n, tokenize(&n.title), tokenize(&n.desc)))
+            .collect();
+        let n_notes = active.len() as f64;
+        let idf: BTreeMap<&String, f64> = terms
+            .iter()
+            .map(|t| {
+                let df = active.iter().filter(|(_, title, desc)| title.contains(t) || desc.contains(t)).count() as f64;
+                (t, (1.0 + n_notes / (1.0 + df)).ln())
             })
             .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        Ok(scored.into_iter().take(limit).map(|(_, id)| id).collect())
+        let rarest = (1.0 + n_notes).ln();
+        let mut scored: Vec<(u64, f64)> = active
+            .iter()
+            .filter_map(|(n, title, desc)| {
+                let strengths: Vec<f64> = terms
+                    .iter()
+                    .map(|t| idf[t] / rarest * if title.contains(t) { 1.0 } else if desc.contains(t) { 0.75 } else { 0.0 })
+                    .collect();
+                let matched = strengths.iter().filter(|s| **s > 0.0).count() as f64;
+                let miss: f64 = strengths.iter().map(|s| 1.0 - s.min(1.0)).product();
+                // A long question that shares one word with a note is mostly about something
+                // else; a short one that is all in the note is quoting it.
+                let score = (1.0 - miss) * (matched / terms.len() as f64).sqrt();
+                (score > 0.0).then_some((n.id, score))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        scored.truncate(limit);
+        Ok(scored)
+    }
+
+    /// For each given note id that is active: the active notes one edge away that are used to
+    /// score a search (a claim's parent knowledge note; a knowledge note's claims, at most
+    /// `CLAIMS_PER_KNOWLEDGE`). Point reads through the adjacency index, no full scan.
+    pub fn graph_neighbors(&self, ids: &[u64]) -> Result<BTreeMap<u64, Vec<u64>>, String> {
+        let _lock = acquire_os_lock(&self.root)?;
+        let db = self.open_db()?;
+        Self::ensure_adjacency(&db)?;
+        let r = db.begin_read().map_err(|e| e.to_string())?;
+        let notes = r.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+        let adj = r.open_table(ADJACENCY_TABLE).map_err(|e| e.to_string())?;
+        let get = |id: u64| -> Result<Option<Note>, String> {
+            Ok(match notes.get(id).map_err(|e| e.to_string())? {
+                Some(v) => Some(serde_json::from_slice::<Note>(v.value()).map_err(|e| e.to_string())?),
+                None => None,
+            }
+            .filter(|n| n.status == NoteStatus::Active))
+        };
+        let mut out = BTreeMap::new();
+        for &id in ids {
+            let Some(n) = get(id)? else { continue };
+            let mut near = Vec::new();
+            match n.kind {
+                Kind::Claim => {
+                    for &pid in &n.parents {
+                        if get(pid)?.is_some_and(|p| p.kind == Kind::Knowledge) {
+                            near.push(pid);
+                        }
+                    }
+                }
+                Kind::Knowledge => {
+                    let kids: Vec<u64> = match adj.get(id).map_err(|e| e.to_string())? {
+                        Some(v) => serde_json::from_slice(v.value()).map_err(|e| e.to_string())?,
+                        None => Vec::new(),
+                    };
+                    for cid in kids.into_iter().take(CLAIMS_PER_KNOWLEDGE) {
+                        if get(cid)?.is_some() {
+                            near.push(cid);
+                        }
+                    }
+                }
+                Kind::Topic => {}
+            }
+            out.insert(id, near);
+        }
+        Ok(out)
     }
 
     /// The knowledge base version (`project_kb_version`): it changes with every note change
@@ -1217,7 +1300,7 @@ impl Store {
 
     pub fn search(&self, query: &str) -> Result<Vec<Note>, String> {
         let all = self.load_all_notes()?;
-        let direct = Self::lexical_ids(&all, query, 5)?;
+        let direct: Vec<u64> = Self::lexical_scored(&all, query, 5)?.into_iter().map(|(id, _)| id).collect();
         Ok(Self::expand_from(&all, &direct, 8))
     }
 
@@ -1284,6 +1367,17 @@ fn count_notes(list: &[&Note]) -> Counts {
     c
 }
 
+/// Filler words that say nothing about which note a question is after.
+fn is_stop_word(w: &str) -> bool {
+    const STOP: [&str; 62] = [
+        "a", "an", "the", "is", "are", "was", "were", "be", "been", "do", "does", "did", "i", "we", "you", "it", "my",
+        "our", "your", "of", "to", "in", "on", "at", "for", "with", "by", "from", "as", "and", "or", "but", "if", "so",
+        "that", "this", "these", "those", "there", "what", "which", "who", "whom", "when", "where", "why", "how", "can",
+        "could", "should", "would", "will", "way", "any", "about", "into", "than", "then", "up", "out", "not", "no",
+    ];
+    STOP.contains(&w)
+}
+
 fn tokenize(s: &str) -> BTreeSet<String> {
     s.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -1305,6 +1399,49 @@ mod tests {
                 Err(e) => panic!("cannot create test directory: {e}"),
             }
         }
+    }
+
+    fn topic(store: &Store, title: &str, desc: &str) -> u64 {
+        store.remember(Draft { title: title.into(), desc: desc.into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id
+    }
+
+    #[test]
+    fn lexical_scores_say_how_telling_the_shared_words_are() {
+        let dir = temp_dir("lexscore");
+        let store = Store::open(&dir).unwrap();
+        let rare = topic(&store, "Quorum fencing", "Writers hold a lease before touching the shared volume.");
+        let mut common = Vec::new();
+        for i in 0..9 {
+            common.push(topic(&store, &format!("Release step {i}"), "The release build runs the tests and then the deploy."));
+        }
+        // A question made of one rare word and filler finds its note, and scores high.
+        let hits = store.search_lexical_scored("what is the way that we handle quorum", 5).unwrap();
+        assert_eq!(hits[0].0, rare);
+        assert!(hits[0].1 > 0.5 && hits[0].1 <= 1.0, "one rare shared word scores high: {}", hits[0].1);
+        // A long question that only shares a common word with many notes scores low everywhere.
+        let hits = store.search_lexical_scored("how do I get my changes onto the servers once somebody approved the release", 20).unwrap();
+        assert!(!hits.is_empty() && hits.iter().all(|(_, s)| *s < 0.5), "incidental overlap stays low: {hits:?}");
+        // A question made only of filler words still searches (nothing else to go on) and a miss returns nothing.
+        store.search_lexical_scored("what is the", 5).unwrap();
+        assert!(store.search_lexical_scored("zzzzqqq", 5).unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn graph_neighbors_link_a_claim_to_its_knowledge_note_and_back() {
+        let dir = temp_dir("neighbors");
+        let store = Store::open(&dir).unwrap();
+        let topic_id = topic(&store, "Topic", "root");
+        let draft = |title: &str, kind, parents| Draft { title: title.into(), desc: "d".into(), kind, parents, properties: BTreeMap::new() };
+        let k = store.remember(draft("K", Kind::Knowledge, vec![topic_id])).unwrap().id;
+        let c1 = store.remember(draft("C1", Kind::Claim, vec![k])).unwrap().id;
+        let c2 = store.remember(draft("C2", Kind::Claim, vec![k])).unwrap().id;
+        let near = store.graph_neighbors(&[c1, k, topic_id, 9999]).unwrap();
+        assert_eq!(near[&c1], vec![k]);
+        assert_eq!(near[&k], vec![c1, c2]);
+        assert!(near[&topic_id].is_empty(), "topics are not graph-scored");
+        assert!(!near.contains_key(&9999), "an unknown id is skipped");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// Child half of the cross-process version tests. `MEMB_TEST_NO_PUBLISH` makes it behave
