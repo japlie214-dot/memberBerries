@@ -196,7 +196,7 @@ pub fn write_obsidian_mirror(notes: &BTreeMap<u64, Note>, dir: &Path) -> Result<
     }
     let mut count = 0;
     for note in notes.values().filter(|n| n.status == NoteStatus::Active) {
-        let kind = match note.kind { Kind::Topic => "topic", Kind::Knowledge => "knowledge", Kind::Claim => "claim" };
+        let kind = match note.kind { Kind::Topic => "topic", Kind::Fact => "fact", Kind::Claim => "claim" };
         let path = dir.join(format!("{kind}-{}.md", note.id));
         let properties = serde_json::to_string(&note.properties).map_err(|e| e.to_string())?;
         // JSON values are valid YAML scalars/collections and escape newlines.
@@ -212,7 +212,7 @@ pub fn write_obsidian_mirror(notes: &BTreeMap<u64, Note>, dir: &Path) -> Result<
             text.push_str("\n## Parents\n");
             for parent in &note.parents {
                 if let Some(p) = notes.get(parent).filter(|p| p.status == NoteStatus::Active) {
-                    let k = match p.kind { Kind::Topic => "topic", Kind::Knowledge => "knowledge", Kind::Claim => "claim" };
+                    let k = match p.kind { Kind::Topic => "topic", Kind::Fact => "fact", Kind::Claim => "claim" };
                     text.push_str(&format!("- [[{k}-{}]]\n", p.id));
                 }
             }
@@ -224,7 +224,7 @@ pub fn write_obsidian_mirror(notes: &BTreeMap<u64, Note>, dir: &Path) -> Result<
         if !children.is_empty() {
             text.push_str("\n## Children\n");
             for c in children {
-                let k = match c.kind { Kind::Topic => "topic", Kind::Knowledge => "knowledge", Kind::Claim => "claim" };
+                let k = match c.kind { Kind::Topic => "topic", Kind::Fact => "fact", Kind::Claim => "claim" };
                 text.push_str(&format!("- [[{k}-{}]]\n", c.id));
             }
         }
@@ -398,17 +398,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("memb-ops-mirror-links-{}-{unique}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let mut knowledge = note(2);
-        knowledge.kind = Kind::Knowledge;
+        knowledge.kind = Kind::Fact;
         knowledge.parents = vec![1];
         knowledge.properties.insert("source_chunks".into(), serde_json::json!([{"session_id": "s", "chunk_id": "c1"}]));
         let notes = BTreeMap::from([(1, note(1)), (2, knowledge)]);
         assert_eq!(write_obsidian_mirror(&notes, &dir).unwrap(), 2);
-        let child = std::fs::read_to_string(dir.join("knowledge-2.md")).unwrap();
+        let child = std::fs::read_to_string(dir.join("fact-2.md")).unwrap();
         let (front, _) = child.split_once("\n---\n").unwrap();
         assert!(front.contains("source_chunks: [{\"chunk_id\":\"c1\",\"session_id\":\"s\"}]"), "{front}");
         assert!(child.contains("## Parents\n- [[topic-1]]"), "{child}");
         let parent = std::fs::read_to_string(dir.join("topic-1.md")).unwrap();
-        assert!(parent.contains("## Children\n- [[knowledge-2]]"), "{parent}");
+        assert!(parent.contains("## Children\n- [[fact-2]]"), "{parent}");
         assert!(!parent.contains("source_chunks:"), "a note without provenance has no such key");
         // A retracted child is not linked.
         let mut gone = notes.clone();

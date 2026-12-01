@@ -51,7 +51,8 @@ pub struct Revision {
 pub struct Counts {
     pub total: usize,
     pub topics: usize,
-    pub knowledge: usize,
+    #[serde(alias = "knowledge")]
+    pub facts: usize,
     pub claims: usize,
 }
 
@@ -393,8 +394,8 @@ impl Store {
     ) -> Result<(), String> {
         let required = match kind {
             Kind::Topic => return Ok(()),
-            Kind::Knowledge => Kind::Topic,
-            Kind::Claim => Kind::Knowledge,
+            Kind::Fact => Kind::Topic,
+            Kind::Claim => Kind::Fact,
         };
         for &pid in parents {
             let parent = all
@@ -826,7 +827,7 @@ impl Store {
                 updated.updated_at_ms = ts;
                 mutated.push((target, updated));
             }
-            Kind::Knowledge => {
+            Kind::Fact => {
                 let mut updated = target.clone();
                 updated.status = NoteStatus::Retracted;
                 updated.updated_at_ms = ts;
@@ -849,7 +850,7 @@ impl Store {
                     .values()
                     .filter(|n| {
                         n.status == NoteStatus::Active
-                            && n.kind == Kind::Knowledge
+                            && n.kind == Kind::Fact
                             && n.parents == vec![id]
                     })
                     .cloned()
@@ -857,7 +858,7 @@ impl Store {
 
                 if !sole_children.is_empty() && migrate_to_topic_id.is_none() && !force_cascade {
                     return Err(format!(
-                        "topic {id} has {} sole-linked knowledge note(s); pass migrate_to_topic_id or force_cascade=true",
+                        "topic {id} has {} sole-linked fact note(s); pass migrate_to_topic_id or force_cascade=true",
                         sole_children.len()
                     ));
                 }
@@ -870,7 +871,7 @@ impl Store {
                         return Err("migrate_to_topic_id must reference a different active topic".into());
                     }
                     for child in all.values().filter(|n| {
-                        n.status == NoteStatus::Active && n.kind == Kind::Knowledge && n.parents.contains(&id)
+                        n.status == NoteStatus::Active && n.kind == Kind::Fact && n.parents.contains(&id)
                     }) {
                         let mut next = child.clone();
                         next.parents.retain(|&p| p != id);
@@ -883,7 +884,7 @@ impl Store {
                 } else {
                     let mut retracted_k = BTreeSet::new();
                     for child in all.values().filter(|n| {
-                        n.status == NoteStatus::Active && n.kind == Kind::Knowledge && n.parents.contains(&id)
+                        n.status == NoteStatus::Active && n.kind == Kind::Fact && n.parents.contains(&id)
                     }) {
                         let mut next = child.clone();
                         next.parents.retain(|&p| p != id);
@@ -1032,12 +1033,12 @@ impl Store {
             match n.kind {
                 Kind::Claim => {
                     for &pid in &n.parents {
-                        if get(pid)?.is_some_and(|p| p.kind == Kind::Knowledge) {
+                        if get(pid)?.is_some_and(|p| p.kind == Kind::Fact) {
                             near.push(pid);
                         }
                     }
                 }
-                Kind::Knowledge => {
+                Kind::Fact => {
                     let kids: Vec<u64> = match adj.get(id).map_err(|e| e.to_string())? {
                         Some(v) => serde_json::from_slice(v.value()).map_err(|e| e.to_string())?,
                         None => Vec::new(),
@@ -1152,7 +1153,7 @@ impl Store {
         let mut claims: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for c in all.values().filter(|c| c.status == NoteStatus::Active && c.kind == Kind::Claim) {
             for &pid in &c.parents {
-                if all.get(&pid).is_some_and(|p| p.status == NoteStatus::Active && p.kind == Kind::Knowledge) {
+                if all.get(&pid).is_some_and(|p| p.status == NoteStatus::Active && p.kind == Kind::Fact) {
                     claims.entry(pid).or_default().push(c.id);
                 }
             }
@@ -1235,7 +1236,7 @@ impl Store {
                         }
                     }
                 }
-                Kind::Knowledge => {
+                Kind::Fact => {
                     let kids: Vec<u64> = match adj.get(id).map_err(|e| e.to_string())? {
                         Some(v) => serde_json::from_slice(v.value()).map_err(|e| e.to_string())?,
                         None => Vec::new(),
@@ -1281,7 +1282,7 @@ impl Store {
                             if all.get(&pid).is_some_and(|p| p.status == NoteStatus::Active) && !selected.contains(&pid) { selected.push(pid); }
                         }
                     }
-                    Kind::Knowledge => {
+                    Kind::Fact => {
                         for c in all.values().filter(|c| {
                             c.status == NoteStatus::Active
                                 && c.kind == Kind::Claim
@@ -1356,11 +1357,11 @@ impl Store {
 }
 
 fn count_notes(list: &[&Note]) -> Counts {
-    let mut c = Counts { total: list.len(), topics: 0, knowledge: 0, claims: 0 };
+    let mut c = Counts { total: list.len(), topics: 0, facts: 0, claims: 0 };
     for n in list {
         match n.kind {
             Kind::Topic => c.topics += 1,
-            Kind::Knowledge => c.knowledge += 1,
+            Kind::Fact => c.facts += 1,
             Kind::Claim => c.claims += 1,
         }
     }
@@ -1433,7 +1434,7 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         let topic_id = topic(&store, "Topic", "root");
         let draft = |title: &str, kind, parents| Draft { title: title.into(), desc: "d".into(), kind, parents, properties: BTreeMap::new() };
-        let k = store.remember(draft("K", Kind::Knowledge, vec![topic_id])).unwrap().id;
+        let k = store.remember(draft("K", Kind::Fact, vec![topic_id])).unwrap().id;
         let c1 = store.remember(draft("C1", Kind::Claim, vec![k])).unwrap().id;
         let c2 = store.remember(draft("C2", Kind::Claim, vec![k])).unwrap().id;
         let near = store.graph_neighbors(&[c1, k, topic_id, 9999]).unwrap();
@@ -1640,8 +1641,8 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         let note = |title: &str, kind: Kind, parents: Vec<u64>| Draft { title: title.into(), desc: "text".into(), kind, parents, properties: BTreeMap::new() };
         let topic = store.remember(note("T", Kind::Topic, vec![])).unwrap();
-        let k = store.remember(note("K", Kind::Knowledge, vec![topic.id])).unwrap();
-        let other = store.remember(note("K2", Kind::Knowledge, vec![topic.id])).unwrap();
+        let k = store.remember(note("K", Kind::Fact, vec![topic.id])).unwrap();
+        let other = store.remember(note("K2", Kind::Fact, vec![topic.id])).unwrap();
         let claims: Vec<u64> = (0..6)
             .map(|i| store.remember(note(&format!("c{i}"), Kind::Claim, vec![k.id])).unwrap().id)
             .collect();
@@ -1682,7 +1683,7 @@ mod tests {
         let topic = |title: &str| Draft { title: title.into(), desc: "text".into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() };
         let a = store.remember(topic("A")).unwrap(); // revision 1
         let b = store.remember(topic("B")).unwrap(); // revision 2
-        let k = store.remember(Draft { title: "K".into(), desc: "text".into(), kind: Kind::Knowledge, parents: vec![a.id], properties: BTreeMap::new() }).unwrap(); // 3
+        let k = store.remember(Draft { title: "K".into(), desc: "text".into(), kind: Kind::Fact, parents: vec![a.id], properties: BTreeMap::new() }).unwrap(); // 3
         let updated = store.update(k.id, NotePatch { parents: Some(vec![b.id]), ..Default::default() }).unwrap(); // 4
         let preview = store.revision(4).unwrap().unwrap();
         assert_eq!(preview.before.as_ref().unwrap().parents, vec![a.id]);
@@ -1714,7 +1715,7 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         let d = |title: &str, kind: Kind, parents: Vec<u64>| Draft { title: title.into(), desc: "text".into(), kind, parents, properties: BTreeMap::new() };
         let t = store.remember(d("T", Kind::Topic, vec![])).unwrap();
-        let k = store.remember(d("K", Kind::Knowledge, vec![t.id])).unwrap();
+        let k = store.remember(d("K", Kind::Fact, vec![t.id])).unwrap();
         let c = store.remember(d("C", Kind::Claim, vec![k.id])).unwrap();
         let mark = store.latest_revision_id().unwrap();
         // One "curation edit": supersede the claim.
@@ -1734,7 +1735,7 @@ mod tests {
         assert_eq!(store.inspect(c.id).unwrap().unwrap().status, NoteStatus::Active);
         // A creation is undone, but not while something active hangs under it.
         let mark = store.latest_revision_id().unwrap();
-        let k2 = store.remember(d("K2", Kind::Knowledge, vec![t.id])).unwrap();
+        let k2 = store.remember(d("K2", Kind::Fact, vec![t.id])).unwrap();
         let kid = (mark + 1..=store.latest_revision_id().unwrap()).collect::<Vec<_>>();
         let child = store.remember(d("C3", Kind::Claim, vec![k2.id])).unwrap();
         assert!(store.rollback_revisions(&kid).is_err());
@@ -1785,12 +1786,57 @@ mod tests {
         let dir = temp_dir("active_search");
         let store = Store::open(&dir).unwrap();
         let topic = store.remember(Draft { title: "topic".into(), desc: "searchword".into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap();
-        let knowledge = store.remember(Draft { title: "knowledge".into(), desc: "searchword".into(), kind: Kind::Knowledge, parents: vec![topic.id], properties: BTreeMap::new() }).unwrap();
+        let knowledge = store.remember(Draft { title: "knowledge".into(), desc: "searchword".into(), kind: Kind::Fact, parents: vec![topic.id], properties: BTreeMap::new() }).unwrap();
         let claim = store.remember(Draft { title: "claim".into(), desc: "searchword".into(), kind: Kind::Claim, parents: vec![knowledge.id], properties: BTreeMap::new() }).unwrap();
         store.retract(claim.id, None, false).unwrap();
         assert!(store.expand_one_hop(&[claim.id], 8).unwrap().is_empty());
         assert!(store.expand_one_hop(&[topic.id, knowledge.id], 1).unwrap().len() == 1);
         assert!(store.search("searchword").unwrap().iter().all(|n| n.status == NoteStatus::Active));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_store_written_with_the_old_kind_name_still_opens_searches_and_rewrites_as_fact() {
+        let dir = temp_dir("old_kind_name");
+        {
+            let store = Store::open(&dir).unwrap();
+            let topic = store.remember(Draft { title: "Orchard".into(), desc: "oldname".into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap();
+            let fact = store.remember(Draft { title: "Care".into(), desc: "oldname".into(), kind: Kind::Fact, parents: vec![topic.id], properties: BTreeMap::new() }).unwrap();
+            store.remember(Draft { title: "Water".into(), desc: "oldname".into(), kind: Kind::Claim, parents: vec![fact.id], properties: BTreeMap::new() }).unwrap();
+            // Rewrite the stored fact the way a pre-0.19.0 build wrote it.
+            store.with_db(|db| {
+                let w = db.begin_write().map_err(|e| e.to_string())?;
+                {
+                    let mut t = w.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+                    let bytes = t.get(fact.id).map_err(|e| e.to_string())?.unwrap().value().to_vec();
+                    let text = String::from_utf8(bytes).unwrap();
+                    assert!(text.contains("\"kind\":\"fact\""), "{text}");
+                    let old = text.replace("\"kind\":\"fact\"", "\"kind\":\"knowledge\"");
+                    t.insert(fact.id, old.as_bytes()).map_err(|e| e.to_string())?;
+                }
+                w.commit().map_err(|e| e.to_string())
+            })
+            .unwrap();
+        }
+        let store = Store::open(&dir).unwrap();
+        let found = store.search("oldname").unwrap();
+        assert_eq!(found.len(), 3);
+        assert!(found.iter().any(|n| n.kind == Kind::Fact && n.title == "Care"));
+        let counts = count_notes(&found.iter().collect::<Vec<_>>());
+        assert_eq!((counts.topics, counts.facts, counts.claims), (1, 1, 1));
+        // The graph still links the fact to its claim, and an update writes the new name.
+        let fact_id = found.iter().find(|n| n.kind == Kind::Fact).unwrap().id;
+        assert_eq!(store.expand_one_hop(&[fact_id], 8).unwrap().len(), 2);
+        store.update(fact_id, NotePatch { title: Some("Care v2".into()), desc: None, parents: None, properties: None }).unwrap();
+        let raw = store
+            .with_db(|db| {
+                let r = db.begin_read().map_err(|e| e.to_string())?;
+                let t = r.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+                let v = t.get(fact_id).map_err(|e| e.to_string())?.unwrap().value().to_vec();
+                Ok(String::from_utf8(v).unwrap())
+            })
+            .unwrap();
+        assert!(raw.contains("\"kind\":\"fact\"") && !raw.contains("knowledge"), "{raw}");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1858,7 +1904,7 @@ mod tests {
         let store = Store::open(&dir).expect("migration must succeed");
         let all = store.load_all_notes().unwrap();
         assert_eq!(all.len(), 2);
-        let k = all.values().find(|n| n.kind == Kind::Knowledge).unwrap();
+        let k = all.values().find(|n| n.kind == Kind::Fact).unwrap();
         assert_eq!(k.desc, "Embedded KV store");
         assert_eq!(k.properties.get("legacy_project"), Some(&json!("alpha")));
         assert_eq!(k.parents.len(), 1);

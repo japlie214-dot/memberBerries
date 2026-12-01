@@ -66,10 +66,10 @@ fn corpus_b(model: &GemmaEmbedder) -> Corpus {
     let (mut ids, mut docs, mut texts) = (Vec::new(), Vec::new(), Vec::new());
     let mut notes: Vec<&serde_json::Value> = json["notes"].as_array().unwrap().iter().collect();
     // topics first, then knowledge, then claims, so a parent always exists before its children
-    let rank = |k: &str| match k { "topic" => 0, "knowledge" => 1, _ => 2 };
+    let rank = |k: &str| match k { "topic" => 0, "knowledge" | "fact" => 1, _ => 2 };
     notes.sort_by_key(|n| rank(n["kind"].as_str().unwrap()));
     for n in notes {
-        let kind = match n["kind"].as_str().unwrap() { "topic" => Kind::Topic, "knowledge" => Kind::Knowledge, _ => Kind::Claim };
+        let kind = match n["kind"].as_str().unwrap() { "topic" => Kind::Topic, "knowledge" | "fact" => Kind::Fact, _ => Kind::Claim };
         let parents: Vec<u64> = n["parents"].as_array().unwrap().iter().map(|p| ids[by_name[p.as_str().unwrap()]]).collect();
         let (title, desc) = (n["title"].as_str().unwrap(), n["desc"].as_str().unwrap());
         let id = store.remember(Draft { title: title.into(), desc: desc.into(), kind, parents, properties: BTreeMap::new() }).unwrap().id;

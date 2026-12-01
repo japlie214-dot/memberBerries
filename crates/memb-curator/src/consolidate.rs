@@ -101,7 +101,7 @@ pub fn find_merges(notes: &BTreeMap<u64, Note>, vectors: &[(u64, QuantizedVec)],
             break;
         }
         let (Some(a), Some(b)) = (notes.get(&lo), notes.get(&hi)) else { continue };
-        let mergeable = |n: &Note| n.status == NoteStatus::Active && matches!(n.kind, Kind::Knowledge | Kind::Claim);
+        let mergeable = |n: &Note| n.status == NoteStatus::Active && matches!(n.kind, Kind::Fact | Kind::Claim);
         if !mergeable(a) || !mergeable(b) || a.kind != b.kind || used.contains(&lo) || used.contains(&hi) {
             continue;
         }
@@ -175,9 +175,9 @@ mod tests {
     fn near_duplicates_of_the_same_kind_with_provenance_become_a_merge_plan() {
         let notes: BTreeMap<u64, Note> = [
             note(1, Kind::Topic, vec![], false),
-            note(2, Kind::Knowledge, vec![1], true),
-            note(3, Kind::Knowledge, vec![1], true),
-            note(4, Kind::Knowledge, vec![1], true), // different content
+            note(2, Kind::Fact, vec![1], true),
+            note(3, Kind::Fact, vec![1], true),
+            note(4, Kind::Fact, vec![1], true), // different content
             note(5, Kind::Claim, vec![2], true),     // a claim: other kind, even if the vector matches
         ]
         .into_iter()
@@ -208,10 +208,10 @@ mod tests {
     fn hand_written_notes_children_and_dissimilar_pairs_are_never_merged() {
         let mut notes: BTreeMap<u64, Note> = [
             note(1, Kind::Topic, vec![], false),
-            note(2, Kind::Knowledge, vec![1], true),
-            note(3, Kind::Knowledge, vec![1], false), // no provenance: written by hand
-            note(4, Kind::Knowledge, vec![1], true),
-            note(5, Kind::Knowledge, vec![1], true),
+            note(2, Kind::Fact, vec![1], true),
+            note(3, Kind::Fact, vec![1], false), // no provenance: written by hand
+            note(4, Kind::Fact, vec![1], true),
+            note(5, Kind::Fact, vec![1], true),
         ]
         .into_iter()
         .map(|n| (n.id, n))
@@ -233,8 +233,8 @@ mod tests {
         assert!(find_merges(&notes, &dup, 0).is_empty());
         // Only the newest MAX_SCAN notes are compared: a duplicate pair that starts before
         // that window is not seen, one inside it is.
-        notes.insert(8, note(8, Kind::Knowledge, vec![1], true));
-        notes.insert(9, note(9, Kind::Knowledge, vec![1], true));
+        notes.insert(8, note(8, Kind::Fact, vec![1], true));
+        notes.insert(9, note(9, Kind::Fact, vec![1], true));
         let pair = vec![(8, unit(1.0, 0.0)), (9, unit(1.0, 0.02))];
         let filler = |n: usize| (0..n).map(|i| (1000 + i as u64, unit(0.0, 1.0)));
         let inside: Vec<_> = pair.iter().cloned().chain(filler(MAX_SCAN - 2)).collect();

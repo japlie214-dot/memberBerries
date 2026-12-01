@@ -14,7 +14,10 @@ pub const MAX_QUERY_BYTES: usize = 512;
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Topic,
-    Knowledge,
+    /// Written as `fact`. The old name `knowledge` is still accepted when reading stored notes
+    /// and tool input (a store written before 0.19.0 keeps working); only `fact` is written.
+    #[serde(rename = "fact", alias = "knowledge")]
+    Fact,
     Claim,
 }
 
@@ -176,7 +179,7 @@ pub fn validate_parents_shape(kind: Kind, parents: &[u64]) -> Result<Vec<u64>, V
                 return Err(ValidationError("topic notes must not have parents".into()));
             }
         }
-        Kind::Knowledge | Kind::Claim => {
+        Kind::Fact | Kind::Claim => {
             if dedup.is_empty() || dedup.len() > MAX_PARENTS {
                 return Err(ValidationError(format!(
                     "{:?} notes require 1..={MAX_PARENTS} parents",
@@ -288,6 +291,19 @@ pub fn hygiene_warnings(desc: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kind_is_written_as_fact_and_the_old_name_is_still_read() {
+        assert_eq!(serde_json::to_string(&Kind::Fact).unwrap(), "\"fact\"");
+        assert_eq!(serde_json::from_str::<Kind>("\"fact\"").unwrap(), Kind::Fact);
+        assert_eq!(serde_json::from_str::<Kind>("\"knowledge\"").unwrap(), Kind::Fact);
+        assert!(serde_json::from_str::<Kind>("\"fakt\"").is_err());
+        // A stored note written before 0.19.0 reads back and is rewritten as `fact`.
+        let old = r#"{"id":2,"title":"t","desc":"d","kind":"knowledge","status":"active","parents":[1],"properties":{},"supersedes":null,"created_at_ms":1,"updated_at_ms":1}"#;
+        let note: Note = serde_json::from_str(old).unwrap();
+        assert_eq!(note.kind, Kind::Fact);
+        assert!(serde_json::to_string(&note).unwrap().contains("\"kind\":\"fact\""));
+    }
 
     #[test]
     fn normal_notes_get_no_hygiene_warning() {

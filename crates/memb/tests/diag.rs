@@ -200,3 +200,23 @@ fn doctor_reports_health_without_any_note_or_chat_text() {
     // Extra arguments are a usage error.
     assert_eq!(e.run(&["doctor", "--json"], &[]).status.code(), Some(2));
 }
+
+#[cfg(windows)]
+#[test]
+fn doctor_warns_about_an_app_package_data_folder_and_not_about_a_fixed_one() {
+    let e = Env::new("packaged");
+    // A fixed folder given by MEMB_DATA_DIR: no data folder warning.
+    let fixed = e.run(&["doctor"], &[]);
+    assert!(fixed.status.success(), "{}", out(&fixed));
+    assert!(!out(&fixed).contains("data dir location"), "{}", out(&fixed));
+    // A folder inside an app package (what the Claude desktop app sees): a warning with the fix,
+    // and still a success, because the store itself works.
+    let packaged = e.root.join("Packages").join("Claude_x").join("LocalCache").join("Local").join("memberBerries");
+    std::fs::create_dir_all(&packaged).unwrap();
+    let warned = e.run(&["doctor"], &[("MEMB_DATA_DIR", packaged.to_str().unwrap())]);
+    let text = out(&warned);
+    assert!(warned.status.success(), "{text}");
+    assert!(text.contains("warn data dir location:") && text.contains("inside an app package"), "{text}");
+    assert!(text.contains("SetEnvironmentVariable('MEMB_DATA_DIR'") && text.contains("restart every host"), "{text}");
+    assert!(text.contains("1 warning(s)"), "{text}");
+}

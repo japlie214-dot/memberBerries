@@ -6,7 +6,7 @@ A Windows-first, local memory graph shared across assistants. Save a reviewed no
 
 Use `memb.plugin` for Claude Cowork; no `.mcpb` is needed. Separate AGY and Codex archives remain available for those clients. Run `memb.exe web` for the local read-only [Memory Inspector](wiki/Inspector.md); the MCP App panel was dropped. See [installation and smoke tests](wiki/Install.md) for manual stdio setup and the verification status of each host. Native import is not implied by a working MCP runtime.
 
-Start with a user-approved topic note, then add knowledge linked to a topic and claims linked to knowledge. Search, inspect, update, supersede or retract notes in the one unified graph. See the [tool guide](wiki/Memory.md) for examples and privacy limits.
+Start with a user-approved topic note, then add facts linked to a topic and claims linked to facts. Search, inspect, update, supersede or retract notes in the one unified graph. See the [tool guide](wiki/Memory.md) for examples and privacy limits.
 
 ## Build on Windows
 

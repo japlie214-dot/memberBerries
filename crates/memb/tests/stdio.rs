@@ -592,3 +592,81 @@ fn hygiene_warnings_never_block_or_change_what_is_stored() {
     drop(client);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn fact_is_the_note_kind_the_old_name_still_works_and_validation_errors_say_what_is_wrong() {
+    let root = std::env::temp_dir().join(format!(
+        "memb-fact-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut client = Client::start(&root);
+
+    // The schema offers fact and still lists the old name; the description states the parent rules.
+    let tools = client.rpc("tools/list", json!({}));
+    let remember = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "remember").unwrap();
+    let kinds = remember["inputSchema"]["properties"]["kind"]["enum"].as_array().unwrap();
+    assert!(kinds.contains(&json!("fact")) && kinds.contains(&json!("knowledge")));
+    let description = remember["description"].as_str().unwrap();
+    assert!(description.contains("`fact`") && description.contains("topic note ids"));
+
+    let (error, topic) = client.tool("remember", json!({"title":"Orchard","desc":"Synthetic","kind":"topic","confirmed":true}));
+    assert!(!error);
+    let topic = topic["note"]["id"].as_u64().unwrap();
+
+    // A fact is stored and read back as `fact`.
+    let (error, fact) = client.tool("remember", json!({"title":"Care","desc":"Synthetic","kind":"fact","parents":[topic],"confirmed":true}));
+    assert!(!error);
+    assert_eq!(fact["note"]["kind"], "fact");
+    let fact = fact["note"]["id"].as_u64().unwrap();
+
+    // The old name is accepted as input, and what is stored and returned is `fact`.
+    let (error, old) = client.tool("remember", json!({"title":"Old name","desc":"Synthetic","kind":"knowledge","parents":[topic],"confirmed":true}));
+    assert!(!error);
+    assert_eq!(old["note"]["kind"], "fact");
+    let inspected = client.tool("inspect", json!({"id":old["note"]["id"]}));
+    assert_eq!(inspected.1["note"]["kind"], "fact");
+
+    // A claim under a fact works; the mistakes a model makes get the real reason, not the catch-all.
+    let (error, _) = client.tool("remember", json!({"title":"Water","desc":"Synthetic","kind":"claim","parents":[fact],"confirmed":true}));
+    assert!(!error);
+    let cases = [
+        (json!({"title":"No parent","desc":"Synthetic","kind":"fact","confirmed":true}), "a fact note needs 1 to 8 parent ids"),
+        (json!({"title":"No parent","desc":"Synthetic","kind":"claim","confirmed":true}), "a claim note needs 1 to 8 parent ids"),
+        (json!({"title":"Wrong parent","desc":"Synthetic","kind":"fact","parents":[fact],"confirmed":true}), "a fact's parents must be active topic notes"),
+        (json!({"title":"Wrong parent","desc":"Synthetic","kind":"claim","parents":[topic],"confirmed":true}), "a claim's parents must be active fact notes"),
+        (json!({"title":"Missing parent","desc":"Synthetic","kind":"fact","parents":[9999],"confirmed":true}), "a parent id does not refer to an existing note"),
+        (json!({"title":"Topic with parent","desc":"Synthetic","kind":"topic","parents":[topic],"confirmed":true}), "a topic note must not have parents"),
+    ];
+    for (args, expected) in cases {
+        let (error, message) = client.tool("remember", args);
+        assert!(error, "{expected}");
+        let message = message.as_str().unwrap();
+        assert!(message.contains(expected), "{message}");
+        assert!(!message.contains("local memory operation failed"), "{message}");
+    }
+
+    // A message never echoes what the caller sent: an oversized title is reported without the text.
+    let long_title = "X".repeat(400);
+    let (error, message) = client.tool("remember", json!({"title":long_title,"desc":"Synthetic","kind":"topic","confirmed":true}));
+    assert!(error);
+    let message = message.as_str().unwrap();
+    assert!(message.contains("title is too long") && !message.contains("XXXX"), "{message}");
+
+    let long_desc = "Y".repeat(5000);
+    let (error, message) = client.tool("remember", json!({"title":"Long","desc":long_desc,"kind":"topic","confirmed":true}));
+    assert!(error);
+    let message = message.as_str().unwrap();
+    assert!(message.contains("desc is too long") && !message.contains("YYYY"), "{message}");
+
+    // Oversized properties get their own message; the properties parser's errors can quote input, so they keep the catch-all.
+    let (error, message) = client.tool("remember", json!({"title":"Props","desc":"Synthetic","kind":"topic","properties":{"k":"v".repeat(5000)},"confirmed":true}));
+    assert!(error);
+    assert!(message.as_str().unwrap().contains("properties are too large"));
+
+    drop(client);
+    std::fs::remove_dir_all(root).unwrap();
+}

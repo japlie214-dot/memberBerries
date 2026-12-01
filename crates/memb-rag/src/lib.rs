@@ -346,7 +346,7 @@ pub fn note_vectors(store: &Store) -> Result<Option<(String, Vec<(u64, Quantized
         .values()
         .filter(|n| {
             n.status == memb_core::NoteStatus::Active
-                && matches!(n.kind, memb_core::Kind::Knowledge | memb_core::Kind::Claim)
+                && matches!(n.kind, memb_core::Kind::Fact | memb_core::Kind::Claim)
         })
         .collect();
     let keys: Vec<[u8; 32]> = wanted
@@ -1031,7 +1031,7 @@ mod tests {
         let topic = store.remember(draft("topic".into(), "root".into(), Kind::Topic, vec![])).unwrap();
         for i in 0..n {
             store
-                .remember(draft(format!("note {i}"), format!("description of note {i} about subject {}", i % 7), Kind::Knowledge, vec![topic.id]))
+                .remember(draft(format!("note {i}"), format!("description of note {i} about subject {}", i % 7), Kind::Fact, vec![topic.id]))
                 .unwrap();
         }
         store
@@ -1194,7 +1194,7 @@ mod tests {
         for i in 0..300 {
             ids.push(
                 store
-                    .remember(draft(format!("note {i}"), format!("description of note {i} about subject {}", i % 37), Kind::Knowledge, vec![topic.id]))
+                    .remember(draft(format!("note {i}"), format!("description of note {i} about subject {}", i % 37), Kind::Fact, vec![topic.id]))
                     .unwrap()
                     .id,
             );
@@ -1259,7 +1259,7 @@ mod tests {
         assert_eq!(embedded.get(), 302);
         // A new note with the same text as an existing one is a content-hash hit, whatever its id.
         let twin = store
-            .remember(draft("note 20".into(), "description of note 20 about subject 20".into(), Kind::Knowledge, vec![topic.id]))
+            .remember(draft("note 20".into(), "description of note 20 about subject 20".into(), Kind::Fact, vec![topic.id]))
             .unwrap();
         let (hot, source) = hot_set(&store, tag, embed).unwrap().unwrap();
         assert_eq!(source, HotSource::Rebuilt { embedded: 0 });
@@ -1273,7 +1273,7 @@ mod tests {
         let (_, source) = hot_set(&store, "other-model|768", embed).unwrap().unwrap();
         assert_eq!(source, HotSource::Rebuilt { embedded: 301 });
         // A note that cannot be embedded makes the whole set unavailable (the caller goes lexical).
-        store.remember(draft("fresh".into(), "unembeddable".into(), Kind::Knowledge, vec![topic.id])).unwrap();
+        store.remember(draft("fresh".into(), "unembeddable".into(), Kind::Fact, vec![topic.id])).unwrap();
         assert!(hot_set(&store, tag, |_| None).unwrap().is_none());
         // Ranking from the persisted set finds the note by its own vector.
         let (hot, _) = hot_set(&store, tag, embed).unwrap().unwrap();

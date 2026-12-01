@@ -71,7 +71,7 @@ fn a_hook_never_waits_for_the_model_and_still_returns_lexical_hits() {
             ("Invoice numbering", "Invoices are numbered per fiscal year and never reused."),
             ("Refund approvals", "Refunds above a limit need a second approver."),
         ] {
-            store.remember(Draft { title: title.into(), desc: desc.into(), kind: Kind::Knowledge, parents: vec![topic], properties: BTreeMap::new() }).unwrap();
+            store.remember(Draft { title: title.into(), desc: desc.into(), kind: Kind::Fact, parents: vec![topic], properties: BTreeMap::new() }).unwrap();
         }
     }
     let _ = memb(&data, &model).args(["embed-service", "stop"]).output();

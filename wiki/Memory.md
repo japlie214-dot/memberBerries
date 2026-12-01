@@ -8,7 +8,7 @@ When a note looks like one of those, `remember`, `supersede` and `update` still 
 
 Since v0.4 all notes live in one unified local graph. There is no project slug, no `project` argument and no `MEMB_PROJECT`; every client using the same data directory sees every note. Organize by structure instead. IDs are local to the store. If you upgrade from v0.3, the migration copies each legacy project into the unified graph and IDs may change; see [Inspector](Inspector.md) for the migration warning.
 
-A `topic` has no parents. A `knowledge` note has one to eight topic parents, and a `claim` has one to eight knowledge parents. Parents must already exist and are distinct. Put structured metadata (for example `confidence`, `source_chunks`, `repo`) in `properties` and keep `desc` short and readable.
+A `topic` has no parents. A `fact` note has one to eight topic parents, and a `claim` has one to eight fact parents. Before 0.19.0 a fact was called `knowledge`; the old name is still accepted when you save a note and when an old store is read, and only `fact` is written (a mirror folder from an older version should be emptied first, because the mirror refuses to overwrite files). Parents must already exist and are distinct. Put structured metadata (for example `confidence`, `source_chunks`, `repo`) in `properties` and keep `desc` short and readable.
 
 ## Tool reference
 
@@ -28,7 +28,7 @@ Titles are single-line, at most 160 UTF-8 bytes; `desc` at most 4096 bytes; `pro
 ## Worked graph
 
 1. Save a topic `Orchard`, with no parents. Suppose it receives ID 1.
-2. Save `Irrigation schedule` as knowledge with parents `[1]` (ID 2), then `Water on Fridays` as a claim with parents `[2]` (ID 3).
+2. Save `Irrigation schedule` as a fact with parents `[1]` (ID 2), then `Water on Fridays` as a claim with parents `[2]` (ID 3).
 3. Later the rule changes: `supersede` ID 3 with `Water on Mondays`. The old claim stays readable as `superseded`.
-4. To retire the tree, retract the claim, then the knowledge, then the topic. Retracting a note that has dependents fails unless you migrate or cascade explicitly.
+4. To retire the tree, retract the claim, then the fact, then the topic. Retracting a note that has dependents fails unless you migrate or cascade explicitly.
 5. To undo a mistaken `update` on one note, preview and confirm `memb.exe rollback --rev <id>`. Other revision kinds fail closed.

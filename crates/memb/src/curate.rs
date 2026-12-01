@@ -412,7 +412,7 @@ fn is_cascade(store: &Store, action: &CuratorAction) -> Result<bool, String> {
     let Some(target) = all.get(id) else { return Ok(false) };
     Ok(match target.kind {
         memb_core::Kind::Topic => true,
-        memb_core::Kind::Knowledge => all
+        memb_core::Kind::Fact => all
             .values()
             .any(|n| n.status == memb_core::NoteStatus::Active && n.parents.contains(id)),
         memb_core::Kind::Claim => false,
@@ -900,7 +900,7 @@ mod tests {
             .remember(memb_core::Draft {
                 title: title.into(),
                 desc: format!("{title} body"),
-                kind: memb_core::Kind::Knowledge,
+                kind: memb_core::Kind::Fact,
                 parents: vec![parent],
                 properties,
             })

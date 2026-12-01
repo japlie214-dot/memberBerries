@@ -392,7 +392,7 @@ fn linked_chunks_form_one_packet_that_is_judged_only_once() {
     // An existing knowledge note, and a second session's chunk (no directive in it).
     let store = dir.store();
     store
-        .remember(Draft { title: "Release gate".into(), desc: "The gate runs before tagging".into(), kind: Kind::Knowledge, parents: vec![topic], properties: Default::default() })
+        .remember(Draft { title: "Release gate".into(), desc: "The gate runs before tagging".into(), kind: Kind::Fact, parents: vec![topic], properties: Default::default() })
         .unwrap();
     let limits = ScrollLimits { max_messages: 10, retain_tail: 2, ..ScrollLimits::default() };
     for i in 0..10 {
@@ -481,7 +481,7 @@ fn the_kill_switch_and_cascade_rule_hold_back_automatic_edits() {
     let dir = Dir::new("rails", "auto_apply = true\n");
     let topic = dir.seed();
     let store = dir.store();
-    let know = store.remember(Draft { title: "Gate".into(), desc: "The gate".into(), kind: Kind::Knowledge, parents: vec![topic], properties: Default::default() }).unwrap();
+    let know = store.remember(Draft { title: "Gate".into(), desc: "The gate".into(), kind: Kind::Fact, parents: vec![topic], properties: Default::default() }).unwrap();
     let claim = store.remember(Draft { title: "Gate is strict".into(), desc: "It fails on warnings".into(), kind: Kind::Claim, parents: vec![know.id], properties: Default::default() }).unwrap();
     drop(store);
     dir.reply(&json!([

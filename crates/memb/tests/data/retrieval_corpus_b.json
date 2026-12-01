@@ -58,7 +58,7 @@
   },
   {
    "id": "k1",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Blue-green cutover",
    "desc": "Production releases bring up a second identical environment, run smoke checks against it, and then flip the load balancer so users move over in one step.",
    "parents": [
@@ -94,7 +94,7 @@
   },
   {
    "id": "k2",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Feature flag rollout",
    "desc": "New behaviour ships dark behind a flag and is enabled for a growing percentage of accounts, so risky changes are exposed gradually instead of all at once.",
    "parents": [
@@ -130,7 +130,7 @@
   },
   {
    "id": "k3",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Release train cadence",
    "desc": "Regular releases are cut every second Tuesday from the main branch; anything not merged by Monday noon waits for the next train.",
    "parents": [
@@ -166,7 +166,7 @@
   },
   {
    "id": "k4",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Container image tagging",
    "desc": "Images are tagged with the git commit hash and never with a floating label, so any running container can be traced to exact source.",
    "parents": [
@@ -202,7 +202,7 @@
   },
   {
    "id": "k5",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Deploy approvals",
    "desc": "Production deploys need a green pipeline and one approval from a person who did not write the change; staging deploys are automatic after merge.",
    "parents": [
@@ -211,7 +211,7 @@
   },
   {
    "id": "k6",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Connection pooling",
    "desc": "Applications reach the database through a transaction-mode pooler that multiplexes many short client sessions onto a small fixed set of server connections.",
    "parents": [
@@ -247,7 +247,7 @@
   },
   {
    "id": "k7",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Index maintenance",
    "desc": "Indexes are created concurrently, reviewed quarterly for lack of use, and rebuilt online when bloat grows, to avoid blocking writers.",
    "parents": [
@@ -283,7 +283,7 @@
   },
   {
    "id": "k8",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Schema migrations",
    "desc": "Schema changes ship as forward-only numbered scripts applied by the pipeline before the new code starts, never edited by hand on a server.",
    "parents": [
@@ -319,7 +319,7 @@
   },
   {
    "id": "k9",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Read replicas",
    "desc": "Reporting and search traffic is sent to asynchronous copies of the primary, which trade a little freshness for relieving the writer.",
    "parents": [
@@ -355,7 +355,7 @@
   },
   {
    "id": "k10",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Backups and restore drills",
    "desc": "Nightly base backups plus continuous log archiving allow restoring to any second in the last fourteen days, and a restore is rehearsed monthly.",
    "parents": [
@@ -391,7 +391,7 @@
   },
   {
    "id": "k11",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Disk-full outage learning",
    "desc": "A log volume filling up stopped a primary node, so free space is now alarmed at eighty percent and rotated aggressively on every host.",
    "parents": [
@@ -427,7 +427,7 @@
   },
   {
    "id": "k12",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Retry storm learning",
    "desc": "A downstream blip made clients repeat calls in lockstep and multiply load tenfold, so retries now use jittered exponential delays and a shared budget.",
    "parents": [
@@ -463,7 +463,7 @@
   },
   {
    "id": "k13",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Idempotent request rules",
    "desc": "Only calls marked safe to repeat are retried automatically; writes carry an idempotency key so a repeated submission is applied once.",
    "parents": [
@@ -490,7 +490,7 @@
   },
   {
    "id": "k14",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Expired certificate outage",
    "desc": "An internal certificate lapsed unnoticed and broke service-to-service calls, so expiry is now monitored and renewal is automated.",
    "parents": [
@@ -526,7 +526,7 @@
   },
   {
    "id": "k15",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Bad config push learning",
    "desc": "A malformed config pushed to every region at once caused a global outage, so configuration now rolls out region by region with validation first.",
    "parents": [
@@ -562,7 +562,7 @@
   },
   {
    "id": "k16",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Postmortem process",
    "desc": "Every customer-visible incident gets a blameless written review within five working days, with action items tracked to completion.",
    "parents": [
@@ -571,7 +571,7 @@
   },
   {
    "id": "k17",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Build caching",
    "desc": "Compilation outputs are cached by content hash on a shared remote store so unchanged modules are fetched instead of rebuilt.",
    "parents": [
@@ -607,7 +607,7 @@
   },
   {
    "id": "k18",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Dependency pinning",
    "desc": "Every third-party package is locked to an exact version with a checksum, and upgrades arrive only through reviewed automated pull requests.",
    "parents": [
@@ -643,7 +643,7 @@
   },
   {
    "id": "k19",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Flaky test handling",
    "desc": "Tests that fail intermittently are quarantined automatically after three random failures and tracked in a dashboard until fixed.",
    "parents": [
@@ -670,7 +670,7 @@
   },
   {
    "id": "k20",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "CI pipeline stages",
    "desc": "Pipelines run linting, unit tests, then integration tests in parallel shards, and finish with an image build only when everything earlier is green.",
    "parents": [
@@ -706,7 +706,7 @@
   },
   {
    "id": "k21",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Monorepo ownership",
    "desc": "A code owners file maps each directory to a team, and a change touching several directories needs approval from each owning team.",
    "parents": [
@@ -715,7 +715,7 @@
   },
   {
    "id": "k22",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Error handling style",
    "desc": "Library code returns typed errors with context attached at each layer; only the outermost entry point decides whether to print, log or exit.",
    "parents": [
@@ -742,7 +742,7 @@
   },
   {
    "id": "k23",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Logging conventions",
    "desc": "Logs are single-line structured key-value records at a named level, and personal data or secrets are never included.",
    "parents": [
@@ -778,7 +778,7 @@
   },
   {
    "id": "k24",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Naming and module layout",
    "desc": "Modules are named for the domain concept they hold, not their technical role, and a folder never holds more than about a dozen files.",
    "parents": [
@@ -796,7 +796,7 @@
   },
   {
    "id": "k25",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Code review norms",
    "desc": "Reviews are done within one working day, kept to changes under four hundred lines, and comments are labelled as blocking or optional.",
    "parents": [
@@ -823,7 +823,7 @@
   },
   {
    "id": "k26",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "API versioning",
    "desc": "Public endpoints carry a version in the path; breaking changes create a new version and the old one lives for at least twelve months.",
    "parents": [
@@ -850,7 +850,7 @@
   },
   {
    "id": "k27",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Batch ingestion",
    "desc": "Source systems are extracted incrementally each night into a raw landing area, keeping an untouched copy before any transformation.",
    "parents": [
@@ -886,7 +886,7 @@
   },
   {
    "id": "k28",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Streaming events",
    "desc": "Application events flow through a partitioned log and are consumed by independent processors, each tracking its own position.",
    "parents": [
@@ -922,7 +922,7 @@
   },
   {
    "id": "k29",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Data quality checks",
    "desc": "Each published table declares assertions on freshness, uniqueness and null rates, and a failure blocks downstream jobs from consuming it.",
    "parents": [
@@ -958,7 +958,7 @@
   },
   {
    "id": "k30",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Warehouse cost control",
    "desc": "Compute clusters auto-suspend when idle and queries over a scan limit are cancelled, keeping the monthly bill predictable.",
    "parents": [
@@ -985,7 +985,7 @@
   },
   {
    "id": "k31",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Event schema evolution",
    "desc": "Event payloads are described by registered schemas, and only backward-compatible changes are accepted by the registry.",
    "parents": [
@@ -994,7 +994,7 @@
   },
   {
    "id": "k32",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Metrics naming",
    "desc": "Metrics use a unit suffix and low-cardinality labels; identifiers like user or request id are never attached as labels.",
    "parents": [
@@ -1021,7 +1021,7 @@
   },
   {
    "id": "k33",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Alerting philosophy",
    "desc": "Pages fire on user-visible symptoms such as error rate and latency, while causes like high CPU generate only tickets.",
    "parents": [
@@ -1057,7 +1057,7 @@
   },
   {
    "id": "k34",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Distributed tracing",
    "desc": "Requests are traced with sampled spans propagated through headers, helping find which hop adds latency.",
    "parents": [
@@ -1084,7 +1084,7 @@
   },
   {
    "id": "k35",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Service dashboards",
    "desc": "Each service owns one overview board showing the four golden signals at the top, and drill-down boards link from it.",
    "parents": [
@@ -1093,7 +1093,7 @@
   },
   {
    "id": "k36",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Log retention",
    "desc": "Hot searchable logs are kept for fourteen days, then archived to cold object storage for a year before deletion.",
    "parents": [
@@ -1120,7 +1120,7 @@
   },
   {
    "id": "k37",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Secrets management",
    "desc": "Credentials live in a central vault and are injected at runtime; they never appear in source, images or environment dumps.",
    "parents": [
@@ -1156,7 +1156,7 @@
   },
   {
    "id": "k38",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Network segmentation",
    "desc": "Databases sit in private subnets reachable only from application tiers; engineers connect through a bastion with short-lived access.",
    "parents": [
@@ -1183,7 +1183,7 @@
   },
   {
    "id": "k39",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Autoscaling",
    "desc": "Stateless services add or remove instances based on request concurrency, with a floor of two and a ceiling set per service.",
    "parents": [
@@ -1210,7 +1210,7 @@
   },
   {
    "id": "k40",
-   "kind": "knowledge",
+   "kind": "fact",
    "title": "Cost tagging",
    "desc": "All cloud resources must carry team and environment tags, and untagged ones are reported weekly then shut down after two reports.",
    "parents": [

@@ -166,7 +166,7 @@ pub fn build_linked_packets(
             for c in part {
                 for (note, score) in links.node_links.get(&c.chunk_id).into_iter().flatten() {
                     let usable = notes.get(note).is_some_and(|n| {
-                        n.status == NoteStatus::Active && matches!(n.kind, Kind::Knowledge | Kind::Claim)
+                        n.status == NoteStatus::Active && matches!(n.kind, Kind::Fact | Kind::Claim)
                     });
                     if usable {
                         let best = related.entry(*note).or_insert(0.0);
@@ -306,7 +306,7 @@ mod tests {
             chunk("chk_s6_0000", Some("- flagged"), "six", Some(true)),
         ];
         let notes: BTreeMap<u64, Note> = [
-            (7, note(7, Kind::Knowledge, NoteStatus::Active, "retain_tail=10 keeps the overlap", 50)),
+            (7, note(7, Kind::Fact, NoteStatus::Active, "retain_tail=10 keeps the overlap", 50)),
             (8, note(8, Kind::Topic, NoteStatus::Active, "a topic", 5)),
             (9, note(9, Kind::Claim, NoteStatus::Retracted, "gone", 5)),
         ].into_iter().collect();
@@ -340,7 +340,7 @@ mod tests {
         let chunks: Vec<ScrollChunk> = (0..7).map(|i| chunk(&format!("chk_s{i}_0000"), Some("- same"), "x", None)).collect();
         let ids: Vec<(String, String)> = (1..7).map(|i| ("chk_s0_0000".to_string(), format!("chk_s{i}_0000"))).collect();
         let pairs: Vec<(&str, &str)> = ids.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-        let notes: BTreeMap<u64, Note> = [(1, note(1, Kind::Knowledge, NoteStatus::Active, "d", 10))].into_iter().collect();
+        let notes: BTreeMap<u64, Note> = [(1, note(1, Kind::Fact, NoteStatus::Active, "d", 10))].into_iter().collect();
         let l = links(&pairs, &[("chk_s0_0000", 1, 0.9)]);
         let packets = build_linked_packets(&chunks, &l, &notes);
         assert_eq!(packets.iter().map(|p| p.chunks.len()).collect::<Vec<_>>(), vec![5, 2]);
@@ -352,7 +352,7 @@ mod tests {
         let mut changed = chunks.clone();
         changed[0].summary = Some("- different".into());
         assert_ne!(build_linked_packets(&changed, &l, &notes)[0].hash, packets[0].hash);
-        let edited: BTreeMap<u64, Note> = [(1, note(1, Kind::Knowledge, NoteStatus::Active, "d", 11))].into_iter().collect();
+        let edited: BTreeMap<u64, Note> = [(1, note(1, Kind::Fact, NoteStatus::Active, "d", 11))].into_iter().collect();
         assert_ne!(build_linked_packets(&chunks, &l, &edited)[0].hash, packets[0].hash);
         assert_eq!(packets[0].hash.len(), 64);
     }

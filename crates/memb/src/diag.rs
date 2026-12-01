@@ -307,6 +307,23 @@ fn resource_check() -> Check {
     )
 }
 
+/// Advice about where the data folder lives, or `None` when it is fine. A packaged app (the Claude
+/// desktop app is one) has its writes under `%LOCALAPPDATA%` redirected into its package folder,
+/// so a memb started by the app and a memb started by anything else (the scheduled task, Codex,
+/// Antigravity, a terminal) can silently use two different folders. One fixed `MEMB_DATA_DIR`
+/// outside AppData removes the difference. `env_set` is whether `MEMB_DATA_DIR` is set.
+pub fn data_dir_advice(root: &Path, env_set: bool) -> Option<String> {
+    const FIX: &str = "Fix: pick one folder outside AppData, set it once as a user environment variable (PowerShell: [Environment]::SetEnvironmentVariable('MEMB_DATA_DIR', \"$env:USERPROFILE\\.memberBerries\\data\", 'User')), copy memory.redb, config.toml and the models folder into it, then restart every host (the Claude app, Codex, Antigravity) and the daemon.";
+    let lower = root.display().to_string().replace('/', "\\").to_lowercase();
+    if lower.contains("\\packages\\") && lower.contains("\\localcache\\") {
+        return Some(format!("{} is inside an app package: this process sees a redirected %LOCALAPPDATA%, so programs outside the app see a different folder and a different store. {FIX}", root.display()));
+    }
+    if !env_set {
+        return Some(format!("MEMB_DATA_DIR is not set, so memb uses %LOCALAPPDATA%\\memberBerries. A packaged app such as the Claude desktop app redirects that folder, so hosts can end up with separate stores. {FIX}"));
+    }
+    None
+}
+
 /// The whole health check. `store` is `None` when it could not be opened.
 pub fn doctor(root: &Path, config: &Result<Config, String>, store: Option<&Store>, now_ms: u64) -> Vec<Check> {
     let mut checks = vec![Check::new("version", Status::Ok, format!("memb {}", env!("CARGO_PKG_VERSION")))];
@@ -315,6 +332,11 @@ pub fn doctor(root: &Path, config: &Result<Config, String>, store: Option<&Store
     } else {
         Check::new("data dir", Status::Fail, format!("{} does not exist", root.display()))
     });
+    if cfg!(windows) {
+        if let Some(advice) = data_dir_advice(root, std::env::var_os("MEMB_DATA_DIR").is_some()) {
+            checks.push(Check::new("data dir location", Status::Warn, advice));
+        }
+    }
     match store {
         Some(store) => {
             let size = std::fs::metadata(root.join("memory.redb")).map(|m| m.len()).unwrap_or(0);
@@ -370,6 +392,22 @@ pub fn doctor(root: &Path, config: &Result<Config, String>, store: Option<&Store
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_dir_advice_flags_a_package_folder_and_an_unset_variable() {
+        let packaged = Path::new(r"C:\Users\u\AppData\Local\Packages\Claude_x\LocalCache\Local\memberBerries");
+        // Inside an app package: warned even when the variable is set (it may point into the package).
+        assert!(data_dir_advice(packaged, true).unwrap().contains("inside an app package"));
+        assert!(data_dir_advice(packaged, false).unwrap().contains("inside an app package"));
+        // Forward slashes and a different case are the same folder.
+        assert!(data_dir_advice(Path::new("c:/users/u/appdata/local/PACKAGES/Claude_x/localcache/local/memberBerries"), true).is_some());
+        // A fixed folder with the variable set is fine; the default folder without the variable is not.
+        assert!(data_dir_advice(Path::new(r"C:\Users\u\.memberBerries\data"), true).is_none());
+        let unset = data_dir_advice(Path::new(r"C:\Users\u\AppData\Local\memberBerries"), false).unwrap();
+        assert!(unset.contains("MEMB_DATA_DIR is not set") && unset.contains("SetEnvironmentVariable('MEMB_DATA_DIR'"));
+        // A folder merely named Packages is not an app package.
+        assert!(data_dir_advice(Path::new(r"D:\work\Packages\data"), true).is_none());
+    }
 
     #[test]
     fn a_program_is_found_by_path_and_extension_and_a_missing_one_is_not() {

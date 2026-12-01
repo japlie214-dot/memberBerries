@@ -8,6 +8,16 @@ Windows x64 is the first target. The archives contain the same executable. Claud
 | Antigravity | `memb-agy.zip` | Extract to a stable directory. For the predictable manual route, merge `mcpServers.memb` into `.agents/mcp_config.json` in a trusted workspace or `~/.gemini/config/mcp_config.json` for the account. Use the absolute executable path. |
 | Codex | `memb-codex.zip` | Extract to a stable directory. Register it with `codex mcp add memb -- 'C:\Tools\memb\server\memb.exe' mcp`, or add `[mcp_servers.memb]` to a trusted project's `.codex/config.toml`. The ZIP is not consumed by Claude's import UI. |
 
+### One data folder for every host (do this first)
+
+The Claude desktop app is a packaged app: what it writes under `%LOCALAPPDATA%` is redirected into its own package folder (`%LOCALAPPDATA%\Packages\Claude_...\LocalCache\Local\...`), and programs outside the app (the scheduled task, Codex, Antigravity, a terminal) do not see it. If `MEMB_DATA_DIR` is not set, memb uses `%LOCALAPPDATA%\memberBerries`, so the app and everything else can silently use two different folders with two different memories. Set one fixed folder outside AppData before you use more than one host:
+
+```powershell
+[Environment]::SetEnvironmentVariable('MEMB_DATA_DIR', "$env:USERPROFILE\.memberBerries\data", 'User')
+```
+
+Then restart every host and the daemon so they see it. To keep an existing store, copy `memory.redb`, `config.toml` and the `models` folder into the new folder first (with nothing running); a private key referenced by `key_file` can stay where it is. `memb doctor` prints a `data dir location` warning when the variable is not set or when the folder it uses is inside an app package, with this fix; the daemon console repeats a one-line warning at start.
+
 ### Manual configuration and removal
 
 Use this JSON entry inside the client's existing `mcpServers` object. Double backslashes are JSON escaping, not part of the Windows path. Replace the path with the actual location. Do not replace the entire config file. Optionally add an `env` object with an absolute `MEMB_DATA_DIR` to choose the shared data directory; there is no project setting any more.
@@ -28,7 +38,7 @@ To uninstall, remove only the `memb` extension/plugin or configuration entry and
 
 ### Verification matrix
 
-v0.18.0: `scripts/smoke-packages.py` runs the three packaged binaries as separate stdio processes against one data directory (remember, search, update, retract, inspect) and asserts the exact ten-tool list, so `open_inspector` and the old project tools cannot ship unnoticed. Real-host installs of the v0.4 packages (Claude Desktop, Codex, AGY) are not yet verified; earlier checks covered v0.1.0 only (Cowork import and a native `search` call, Codex CLI 0.156.0 manual registration in an isolated profile, AGY 1.5.14 CLI syntax). The MCP App panel was dropped because Claude Desktop strips the UI metadata; use `memb.exe web` instead.
+v0.20.0: `scripts/smoke-packages.py` runs the three packaged binaries as separate stdio processes against one data directory (remember, search, update, retract, inspect) and asserts the exact ten-tool list, so `open_inspector` and the old project tools cannot ship unnoticed. Real-host installs of the v0.4 packages (Claude Desktop, Codex, AGY) are not yet verified; earlier checks covered v0.1.0 only (Cowork import and a native `search` call, Codex CLI 0.156.0 manual registration in an isolated profile, AGY 1.5.14 CLI syntax). The MCP App panel was dropped because Claude Desktop strips the UI metadata; use `memb.exe web` instead.
 
 ### Cross-client smoke test
 

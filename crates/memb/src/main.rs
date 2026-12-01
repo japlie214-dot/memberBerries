@@ -577,8 +577,8 @@ fn daemon_curate(store: &Store, cfg: &config::Config, now: u64) {
     let curated = curate::models_for(cfg, store.root())
         .and_then(|b| curate::run_curate(store, cfg, &b, now, false, &mut io::stderr()));
     match curated {
-        Ok(summary) => eprintln!("memb: curation done; {} proposal(s) now await review", summary.proposals.len()),
-        Err(reason) => eprintln!("memb: curation skipped: {reason}"),
+        Ok(summary) => daemon_log(&format!("memb: curation done; {} proposal(s) now await review", summary.proposals.len())),
+        Err(reason) => daemon_log(&format!("memb: curation skipped: {reason}")),
     }
 }
 
@@ -721,6 +721,46 @@ fn start_resource_governor() {
     });
 }
 
+/// `YYYY-MM-DD HH:MM:SSZ` (UTC) for a Unix time in milliseconds, so a line in the daemon console
+/// says when it happened.
+fn utc_stamp(ms: u64) -> String {
+    let secs = ms / 1000;
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    // Days since 1970-01-01 to a calendar date (Howard Hinnant's civil_from_days).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// One daemon console line with the time it happened, so a console left open works as a log.
+fn daemon_log(message: &str) {
+    eprintln!("{} {message}", utc_stamp(now_ms().unwrap_or(0)));
+}
+
+/// The first line of the daemon console: what is running and where, so a glance says whether it
+/// is the right build on the right data folder.
+fn daemon_banner(store: &Store, cfg: &config::Config, mirror_root: Option<&Path>) -> String {
+    let on = |b: bool| if b { "on" } else { "off" };
+    format!(
+        "memb daemon {} started; data dir {}; curation {}, auto-apply {}; routine at {:02}:{:02} WIB, cooldown {} h; mirror {}",
+        env!("CARGO_PKG_VERSION"),
+        store.root().display(),
+        on(cfg.curator.daemon_enabled),
+        on(cfg.curator.auto_apply),
+        cfg.scheduler.routine_wib_hour,
+        cfg.scheduler.routine_wib_minute,
+        cfg.scheduler.cooldown_hours,
+        mirror_root.map_or("off".to_string(), |p| p.display().to_string()),
+    )
+}
+
 fn daemon(cli_mirror_root: Option<&Path>) -> Result<(), String> {
     // Best effort, like the MCP server: if the job cannot be set up (a restricted
     // environment), the daemon still runs, only without the cap.
@@ -737,29 +777,33 @@ fn daemon(cli_mirror_root: Option<&Path>) -> Result<(), String> {
             return Err("mirror root must be an existing absolute directory".into());
         }
     }
+    daemon_log(&daemon_banner(&store, &cfg, mirror_root));
+    if cfg!(windows) && diag::data_dir_advice(store.root(), env::var_os("MEMB_DATA_DIR").is_some()).is_some() {
+        daemon_log("memb: warning: the data folder may differ between hosts; run `memb doctor` for the fix");
+    }
     start_resource_governor();
     std::thread::sleep(std::time::Duration::from_secs(30));
     loop {
         // Heavy background work (the routine, curation) waits while this process is at
         // the shed threshold (1750 MiB); the governor thread frees caches meanwhile.
         if !memb_win::allow_background_jobs(memory_pressure()) {
-            eprintln!("memb: memory pressure; background work paused");
+            daemon_log("memb: memory pressure; background work paused");
             std::thread::sleep(std::time::Duration::from_secs(60));
             continue;
         }
         let mut report = Maintenance::default();
         match daemon_once_report(&store, &cfg, now_ms()?, mirror_root, false, &mut report) {
-            Ok(Some((swept, staged))) => eprintln!(
+            Ok(Some((swept, staged))) => daemon_log(&format!(
                 "memb: routine done; swept {swept}, staged {staged}, pruned {} thin scroll(s), proposed {} merge(s){}",
                 report.pruned_scrolls,
                 report.merges_proposed,
                 report.compacted.map_or(String::new(), |(a, b)| format!(", database {} -> {} KiB", a / 1024, b / 1024))
-            ),
+            )),
             Ok(None) => {}
             Err(_) => {
                 // A failed run does not start the cooldown, so without a pause a persistent
                 // fault (for example a bad mirror directory) would retry, and litter, every minute.
-                eprintln!("memb: routine failed; retrying in 15 minutes");
+                daemon_log("memb: routine failed; retrying in 15 minutes");
                 std::thread::sleep(std::time::Duration::from_secs(14 * 60));
             }
         }
@@ -1567,13 +1611,58 @@ fn positive_id(value: Option<&Value>) -> Result<u64, &'static str> {
         .ok_or("id must be a positive integer")
 }
 
+/// What a caller did wrong, for the validation errors whose text is built only from limits, note
+/// kinds and numeric ids. Numbers are replaced by `#` before matching, so the reply is a fixed
+/// sentence that never echoes what the caller sent (no titles, bodies, paths or parser output:
+/// `invalid properties JSON: ...` is deliberately not listed). Anything else stays the catch-all.
+fn validation_hint(error: &str) -> Option<&'static str> {
+    let mut norm = String::with_capacity(error.len());
+    let mut in_digits = false;
+    for ch in error.chars() {
+        if ch.is_ascii_digit() {
+            if !in_digits {
+                norm.push('#');
+            }
+            in_digits = true;
+        } else {
+            in_digits = false;
+            norm.push(ch);
+        }
+    }
+    Some(match norm.as_str() {
+        "title must not be empty" => "title must not be empty",
+        "title must be single-line" => "title must be a single line",
+        "title exceeds # UTF-# bytes" => "title is too long; shorten it (160 UTF-8 bytes at most)",
+        "desc must not be empty" => "desc must not be empty",
+        "desc exceeds # UTF-# bytes" => "desc is too long; shorten it or split the note (4096 UTF-8 bytes at most)",
+        "desc contains control characters" => "desc contains control characters",
+        "properties JSON exceeds # bytes" => "properties are too large",
+        "too many parents" => "too many parents (8 at most)",
+        "duplicate parent" => "a parent id is listed twice",
+        "topic notes must not have parents" => "a topic note must not have parents",
+        "Fact notes require #..=# parents" => "a fact note needs 1 to 8 parent ids, all of them active topic notes",
+        "Claim notes require #..=# parents" => "a claim note needs 1 to 8 parent ids, all of them active fact notes",
+        "parent note # does not exist" => "a parent id does not refer to an existing note; search or inspect to find the right id",
+        "parent note # is not active" => "a parent note is not active (it was retracted or superseded)",
+        "store reached its note limit (#)" => "the store reached its note limit",
+        "query must not be empty" => "query must not be empty",
+        "query exceeds # bytes" => "query is too long (512 bytes at most)",
+        other if other.starts_with("Fact parent # must have kind ") => "a fact's parents must be active topic notes",
+        other if other.starts_with("Claim parent # must have kind ") => "a claim's parents must be active fact notes",
+        _ => return None,
+    })
+}
+
 fn public_error(error: String) -> &'static str {
     if error.starts_with("topic ")
         && error.ends_with(
-            " sole-linked knowledge note(s); pass migrate_to_topic_id or force_cascade=true",
+            " sole-linked fact note(s); pass migrate_to_topic_id or force_cascade=true",
         )
     {
-        return "This topic has sole-linked knowledge notes. Choose a different active topic with migrate_to_topic_id or explicitly approve force_cascade; review the dependent notes before confirming.";
+        return "This topic has sole-linked fact notes. Choose a different active topic with migrate_to_topic_id or explicitly approve force_cascade; review the dependent notes before confirming.";
+    }
+    if let Some(hint) = validation_hint(&error) {
+        return hint;
     }
     match error.as_str() {
         "migrate_to_topic_id must reference a different active topic" => "migrate_to_topic_id must reference a different active topic",
@@ -1592,12 +1681,12 @@ fn error(id: Value, code: i32, message: &str) -> Value {
 fn tool_list() -> Vec<Value> {
     let id = json!({"type":"integer","minimum":1});
     let confirm = json!({"type":"boolean","const":true,"description":"True only after the user confirms the exact mutation and its effects."});
-    let draft = json!({"title":{"type":"string","maxLength":160},"desc":{"type":"string","maxLength":4096},"kind":{"enum":["topic","knowledge","claim"]},"parents":{"type":"array","maxItems":8,"uniqueItems":true,"items":id},"properties":{"type":"object"}});
+    let draft = json!({"title":{"type":"string","maxLength":160},"desc":{"type":"string","maxLength":4096},"kind":{"enum":["topic","fact","claim","knowledge"],"description":"topic has no parents; fact needs 1 to 8 topic parents (ids); claim needs 1 to 8 fact parents (ids). `knowledge` is the old name of `fact`, still accepted."},"parents":{"type":"array","maxItems":8,"uniqueItems":true,"items":id},"properties":{"type":"object"}});
     let mut tools = Vec::new();
     for (name, description, props, required, readonly, destructive) in [
         (
             "remember",
-            "Save an explicitly approved note. Save only durable facts, decisions and verified observations that will matter in later sessions. Do not save trivia, raw dumps (logs, code, tables, transcripts), task progress or TODOs, things easy to search for, temporary paths, or secrets; procedures belong in a skill or doc. A `warnings` entry in the result flags a note that looks like a dump or is very large; the note is still saved, so consider updating it.",
+            "Save an explicitly approved note. Save only durable facts, decisions and verified observations that will matter in later sessions. Do not save trivia, raw dumps (logs, code, tables, transcripts), task progress or TODOs, things easy to search for, temporary paths, or secrets; procedures belong in a skill or doc. A `warnings` entry in the result flags a note that looks like a dump or is very large; the note is still saved, so consider updating it. Kinds: `topic` (no parents), `fact` (pass `parents`: 1 to 8 topic note ids) and `claim` (pass `parents`: 1 to 8 fact note ids); create or search for the parent first.",
             draft.clone(),
             json!(["title", "desc", "kind", "confirmed"]),
             false,
@@ -1734,6 +1823,36 @@ mod rollback_output_tests {
         assert_eq!(store.inspect(note.id).unwrap().unwrap().desc, "before");
         assert!(String::from_utf8(out.0).unwrap().contains("Type ROLLBACK 2"));
         std::env::remove_var("MEMB_DATA_DIR");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod daemon_log_tests {
+    use super::*;
+
+    #[test]
+    fn utc_stamp_formats_known_instants() {
+        assert_eq!(utc_stamp(0), "1970-01-01 00:00:00Z");
+        assert_eq!(utc_stamp(951_782_400_000), "2000-02-29 00:00:00Z"); // a leap day
+        assert_eq!(utc_stamp(951_868_800_000), "2000-03-01 00:00:00Z");
+        assert_eq!(utc_stamp(1_796_099_262_380), "2026-12-01 04:27:42Z");
+        assert_eq!(utc_stamp(4_102_444_799_999), "2099-12-31 23:59:59Z");
+    }
+
+    #[test]
+    fn the_daemon_banner_names_version_data_dir_and_curation() {
+        let dir = std::env::temp_dir().join(format!("memb-banner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir).unwrap();
+        let mut cfg = config::Config::default();
+        let off = daemon_banner(&store, &cfg, None);
+        assert!(off.contains(env!("CARGO_PKG_VERSION")) && off.contains(&dir.display().to_string()), "{off}");
+        assert!(off.contains("curation off, auto-apply off") && off.contains("routine at 15:45 WIB") && off.ends_with("mirror off"), "{off}");
+        cfg.curator.daemon_enabled = true;
+        assert!(daemon_banner(&store, &cfg, Some(&dir)).contains("curation on, auto-apply off"));
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
