@@ -215,9 +215,124 @@ pub fn validate_query(query: &str) -> Result<String, ValidationError> {
     Ok(trimmed.to_string())
 }
 
+/// A note body longer than this many UTF-8 bytes gets a "large note" warning. The hard limit is
+/// `MAX_DESC_BYTES`; this softer bound is about a third of it, a judgement call: a durable fact
+/// or decision rarely needs more than a few paragraphs.
+pub const WARN_DESC_BYTES: usize = 1500;
+
+fn dump_line_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        // Lines that look machine-made rather than written: timestamps, hex dumps, stack frames,
+        // table rows, code fences, and shell prompts.
+        Regex::new(
+            r#"(?ix)^\s*(?:
+                \[?\d{4}-\d{2}-\d{2}[\sT]\d{2}:\d{2}
+              | \[?\d{2}:\d{2}:\d{2}
+              | (?:0x)?[0-9a-f]{8}\s*[:\s][0-9a-f]{2}\s
+              | at\s+\S+\(.*\)
+              | at\s+\S+\s+\(
+              | File\s+".*",\s+line\s+\d+
+              | \|.*\|.*\|
+              | ```
+              | [$>]\s+\S
+            )"#,
+        )
+        .expect("valid dump regex")
+    })
+}
+
+fn temp_path_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:\\AppData\\Local\\Temp\\|\\Temp\\|\bC:\\tmp\\|(?:^|[\s`'\x22(])/tmp/|/var/folders/)")
+            .expect("valid temp path regex")
+    })
+}
+
+fn todo_line_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?im)^\s*(?:[-*]\s*\[[ xX]\]|TODO\b|FIXME\b)").expect("valid todo regex"))
+}
+
+/// Hygiene warnings for a note body, shown to the model in the tool result. They never block a
+/// write: the note is stored exactly as given. Heuristics only, so they can be wrong in both
+/// directions; the point is to nudge the model away from saving dumps, progress logs and scratch
+/// paths, which crowd out the durable facts memory is for.
+pub fn hygiene_warnings(desc: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let text = desc.trim();
+    if text.len() > WARN_DESC_BYTES {
+        out.push(format!(
+            "large note: {} bytes; memory is for short durable facts, so consider keeping only the decision or fact and linking the detail elsewhere",
+            text.len()
+        ));
+    }
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let flagged = lines.iter().filter(|l| dump_line_regex().is_match(l)).count();
+    if flagged >= 6 && flagged * 2 >= lines.len() {
+        out.push(format!(
+            "looks like a raw dump: {flagged} of {} lines look like logs, code, a table or a trace; save the conclusion instead of the output",
+            lines.len()
+        ));
+    }
+    if todo_line_regex().find_iter(text).count() >= 3 {
+        out.push("looks like task progress or a TODO list; memory is for durable facts and decisions, not work in progress".into());
+    }
+    if temp_path_regex().is_match(text) {
+        out.push("mentions a temporary path, which will not exist later; save the lasting fact instead".into());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normal_notes_get_no_hygiene_warning() {
+        assert!(hygiene_warnings("Water the orchard on Mondays; the Friday schedule was dropped after the pump change.").is_empty());
+        let paragraphs = "The decision is to keep one redb store. ".repeat(20);
+        assert!(paragraphs.len() < WARN_DESC_BYTES);
+        assert!(hygiene_warnings(&paragraphs).is_empty());
+        assert!(hygiene_warnings("Use `cargo test --workspace`.\n\n```\ncargo test\n```").is_empty());
+    }
+
+    #[test]
+    fn oversized_notes_warn_but_stay_valid() {
+        let long = "A durable sentence about the orchard. ".repeat(60);
+        assert!(long.len() > WARN_DESC_BYTES && long.len() <= MAX_DESC_BYTES);
+        let warnings = hygiene_warnings(&long);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].starts_with("large note"));
+        assert!(validate_desc(&long).is_ok());
+    }
+
+    #[test]
+    fn dumps_warn() {
+        let log = (0..10)
+            .map(|i| format!("2026-12-01 10:0{i}:00 INFO worker {i} finished"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(hygiene_warnings(&log).iter().any(|w| w.starts_with("looks like a raw dump")));
+        let trace = "Traceback (most recent call last):\n  File \"a.py\", line 1, in x\n  File \"b.py\", line 2, in y\n  File \"c.py\", line 3, in z\n  File \"d.py\", line 4, in w\n  File \"e.py\", line 5, in v\n  File \"f.py\", line 6, in u\nValueError: bad";
+        assert!(hygiene_warnings(trace).iter().any(|w| w.starts_with("looks like a raw dump")));
+        let table = "| a | b | c |\n|---|---|---|\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |\n| 7 | 8 | 9 |\n| 1 | 2 | 3 |";
+        assert!(hygiene_warnings(table).iter().any(|w| w.starts_with("looks like a raw dump")));
+    }
+
+    #[test]
+    fn progress_lists_and_temp_paths_warn() {
+        let todo = "- [x] first\n- [ ] second\n- [ ] third\n";
+        assert!(hygiene_warnings(todo).iter().any(|w| w.contains("task progress")));
+        assert!(hygiene_warnings(r"The build output is in C:\Users\x\AppData\Local\Temp\build.log").iter().any(|w| w.contains("temporary path")));
+        assert!(hygiene_warnings("Scratch files live in /tmp/build and are gone after reboot").iter().any(|w| w.contains("temporary path")));
+    }
+
+    #[test]
+    fn hygiene_warnings_do_not_replace_the_secret_check() {
+        assert!(validate_desc("password=synthetic-value-123").is_err());
+    }
 
     #[test]
     fn validates_draft_with_desc_and_properties() {

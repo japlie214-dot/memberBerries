@@ -516,3 +516,79 @@ fn rollback_previews_requires_confirmation_and_rejects_conflicts() {
     drop(client);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn hygiene_warnings_never_block_or_change_what_is_stored() {
+    let root = std::env::temp_dir().join(format!(
+        "memb-hygiene-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut client = Client::start(&root);
+
+    // The tool description carries the what-not-to-save guidance.
+    let tools = client.rpc("tools/list", json!({}));
+    let remember = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "remember")
+        .unwrap();
+    let description = remember["description"].as_str().unwrap();
+    assert!(description.contains("raw dumps") && description.contains("task progress"));
+
+    // A normal note: saved, no warnings key.
+    let (error, normal) = client.tool(
+        "remember",
+        json!({"title":"Pump change","desc":"Water the orchard on Mondays after the pump change.","kind":"topic","confirmed":true}),
+    );
+    assert!(!error);
+    assert!(normal.get("warnings").is_none());
+
+    // A log dump: saved exactly as given, with a warning.
+    let dump = (0..12)
+        .map(|i| format!("2026-12-01 10:00:{i:02} INFO worker {i} finished"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (error, saved) = client.tool(
+        "remember",
+        json!({"title":"Worker log","desc":dump.clone(),"kind":"topic","confirmed":true}),
+    );
+    assert!(!error, "a dump must still be saved");
+    assert!(saved["warnings"][0].as_str().unwrap().starts_with("looks like a raw dump"));
+    assert_eq!(saved["note"]["desc"].as_str().unwrap(), dump);
+    let id = saved["note"]["id"].as_u64().unwrap();
+    let (_, read_back) = client.tool("inspect", json!({"id":id}));
+    assert_eq!(read_back["note"]["desc"].as_str().unwrap(), dump);
+
+    // An oversized body: saved, with a large-note warning.
+    let long = "A durable sentence about the orchard. ".repeat(60);
+    let (error, big) = client.tool(
+        "remember",
+        json!({"title":"Long note","desc":long.clone(),"kind":"topic","confirmed":true}),
+    );
+    assert!(!error);
+    assert!(big["warnings"][0].as_str().unwrap().starts_with("large note"));
+    assert_eq!(big["note"]["desc"].as_str().unwrap(), long.trim());
+
+    // Update with a dump body warns too; a normal update does not.
+    let (error, updated) = client.tool("update", json!({"id":1,"desc":dump.clone(),"confirmed":true}));
+    assert!(!error);
+    assert!(updated["warnings"].is_array());
+    let (error, plain) = client.tool("update", json!({"id":1,"title":"Pump change v2","confirmed":true}));
+    assert!(!error);
+    assert!(plain.get("warnings").is_none());
+
+    // The secret check is unchanged: still rejected, nothing stored.
+    let (error, _) = client.tool(
+        "remember",
+        json!({"title":"Key","desc":"sk-1234567890abcdefghijkl","kind":"topic","confirmed":true}),
+    );
+    assert!(error);
+
+    drop(client);
+    std::fs::remove_dir_all(root).unwrap();
+}
