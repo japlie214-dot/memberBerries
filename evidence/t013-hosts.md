@@ -106,3 +106,25 @@ Side effect to know: the server does not inherit `MEMB_DATA_DIR`, so the first t
 `%LOCALAPPDATA%\memberBerries`. That store held no other note (revision 1 was this probe); the note was then retracted (revision 2, reversible) and nothing else was written there.
 `scripts/smoke-packages.py` now fails on a Codex hook command that starts with a quote and on a Codex MCP entry that is not `./server/memb.exe` with `"cwd": "."`; checked
 against the old forms (quoted hooks; bare `memb.exe`; `${PLUGIN_ROOT}` command): all three are reported, the 0.17.4 package passes.
+
+## Antigravity (agy 1.5.20), MCP server (T050, 2026-12-01): works as shipped, no change
+
+Method as in T013 (isolated `USERPROFILE`/`HOME` = `C:\tmp\t050\home` copied from the T013 home, `LOCALAPPDATA` and `APPDATA` also pointed into `C:\tmp\t050` so
+no fallback path can reach the user's store, `MEMB_DATA_DIR` = `C:\tmp\t050\data`, the 0.17.4 `memb-agy.zip` unzipped and installed with `agy plugin install`).
+The old 0.4.0 test plugin in the copied home was uninstalled first. The installed `mcp_config.json` is the shipped one (`"command": "./server/memb.exe"`, `"cwd": "${PLUGIN_ROOT}"`).
+The note was seeded through the packaged server's `remember` tool in the isolated data dir ("Orchard T050", id 1).
+
+| Step | Result |
+|---|---|
+| `agy mcp list` after install | `No MCP servers configured.` It lists only user-added servers, not plugin servers, so it is not a check for this entry |
+| delete `.gemini/antigravity-cli/mcp/memb_memb`, run `agy -p ping` | the folder is recreated at once with 11 files (10 tool schemas incl. `search`, `remember`, `scroll_chunk_read`, `curator_*`, plus `instructions.md`): agy started the packaged server and listed its tools |
+| negative: `agy plugin uninstall memb`, delete the folder, run `agy -p ping` | the folder is not recreated |
+| `agy -p "Use the memb MCP search tool with the query 'orchard' ..."` with no permission setting | `jetski: no output produced - a tool required the "mcp" permission that headless mode cannot prompt for, so it was auto-denied`; the model had chosen `call_mcp_tool` `memb_memb`/`search` `{"query":"orchard"}` |
+| same, `--settings '{"permissions":{"allow":["mcp(memb_memb)"]}}'` (session only, not saved) | still auto-denied |
+| same, `--model gemini-4-hydrogen-low --settings '{"permissions":{"allow":["mcp(memb_memb/search)"]}}'` | `SUCCESS`: `call_mcp_tool` `memb_memb`/`search` returned the seeded note (id 1, "Orchard T050"); the model answered "The title of the first note returned is **Orchard T050**." |
+
+Notes:
+- `--dangerously-skip-permissions` was not used (the auto-mode classifier refused the first attempt that included it); the narrow `mcp(memb_memb/search)` allow rule, given with `--settings` for one run, is what let the call through. Which of the other rule spellings would also work was not established: they were tried only on runs that ended in a model quota error ("Individual quota reached", reset about 52 h) before any tool call, so those runs say nothing. The quota error was intermittent and depended on the model: `gemini-4-hydrogen-low` answered.
+- Here the server did use the isolated `MEMB_DATA_DIR` (agy passes its environment on); `memory.redb` in `C:\tmp\t050\data` changed, and the default store `%LOCALAPPDATA%\memberBerries\memory.redb` kept its 09:23 modification time (the T049 side effect), so nothing was written outside the isolated directories by this run.
+- Only the `search` call through a real model turn was run; no other tool was called and the `-p` mode of agy was the only entry point (not the interactive UI).
+- `${PLUGIN_ROOT}` in `cwd` is fine for agy as shipped (the server started from it), unlike Codex, where it is not substituted. No code or version change.
