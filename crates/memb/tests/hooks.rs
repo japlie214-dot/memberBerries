@@ -84,20 +84,28 @@ fn claude_code_and_codex_payloads_are_captured_silently() {
 }
 
 #[test]
-fn capture_is_opt_in_and_every_kill_switch_wins() {
+fn capture_is_on_by_default_and_every_off_switch_wins() {
     let e = Env::new("gates");
     let payload = json!({"session_id": "s1", "cwd": cwd(&e), "prompt": "hello there"});
-    e.run("cc", "prompt-submit", &payload, &[]); // MEMB_SCROLL_CAPTURE unset
     e.run("cc", "prompt-submit", &payload, &[("MEMB_SCROLL_CAPTURE", "0")]);
     e.run("cc", "prompt-submit", &payload, &[("MEMB_SCROLL_CAPTURE", "1"), ("MEMB_NO_MEMORY", "1")]);
     e.run("cc", "prompt-submit", &payload, &[("MEMB_SCROLL_CAPTURE", "1"), ("MEMB_INTERNAL", "1")]);
     let excluded = e.root.to_str().unwrap().to_owned();
     e.run("cc", "prompt-submit", &payload, &[("MEMB_SCROLL_CAPTURE", "1"), ("MEMB_IGNORE_DIRS", &excluded)]);
+    // `scroll.capture = false` in config.toml switches it off with the environment unset.
+    std::fs::write(e.data.join("config.toml"), "[scroll]\ncapture = false\n").unwrap();
+    e.run("cc", "prompt-submit", &payload, &[]);
     // A disabled hook must not even create the database (checked before reading back opens it).
     assert!(!e.data.join("memory.redb").exists());
     assert!(e.messages("cc_s1").is_empty(), "no gate may let a message through");
+    // The environment wins over the config file: MEMB_SCROLL_CAPTURE=1 captures despite capture = false.
     e.capture("cc", "prompt-submit", &payload);
     assert_eq!(e.messages("cc_s1").len(), 1);
+    // With nothing set anywhere capture is on: that is the default.
+    std::fs::remove_file(e.data.join("config.toml")).unwrap();
+    let other = json!({"session_id": "s2", "cwd": cwd(&e), "prompt": "hello again"});
+    e.run("cc", "prompt-submit", &other, &[]);
+    assert_eq!(e.messages("cc_s2").len(), 1, "capture is on by default");
 }
 
 #[test]

@@ -32,6 +32,10 @@ pub struct Storage {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Scroll {
+    /// Record conversation scrolls through the host hooks. On by default (that is what memb is
+    /// for); `MEMB_SCROLL_CAPTURE=1` or `0` in the environment wins over this setting, and
+    /// `MEMB_NO_MEMORY=1` and `ignore_dirs` still switch capture off.
+    pub capture: bool,
     pub max_messages: usize,
     pub retain_tail: usize,
     pub min_prompt_chars: usize,
@@ -89,7 +93,8 @@ pub struct Curator {
     pub chunk_to_chunk_threshold: f64,
     pub chunk_to_node_threshold: f64,
     pub staging_ttl_days: u32,
-    /// Opt-in: let `memb daemon` run curation (sends conversation text to `cli_command`).
+    /// Let `memb daemon` run curation (sends conversation text to `cli_command`). On by default,
+    /// but it only runs when a curation program (`cli_command` or the fallback) is found.
     pub daemon_enabled: bool,
     /// Apply valid proposals without a typed confirmation, with rollback as the safety net.
     /// Off by default; `memb proposals pause` is the kill switch.
@@ -137,6 +142,7 @@ impl Default for Storage {
 impl Default for Scroll {
     fn default() -> Self {
         Self {
+            capture: true,
             max_messages: 90,
             retain_tail: 10,
             min_prompt_chars: 100,
@@ -189,7 +195,7 @@ impl Default for Curator {
             chunk_to_chunk_threshold: 0.72,
             chunk_to_node_threshold: 0.70,
             staging_ttl_days: 30,
-            daemon_enabled: false,
+            daemon_enabled: true,
             auto_apply: false,
             max_auto_edits: 5,
         }

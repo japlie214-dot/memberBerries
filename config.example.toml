@@ -1,5 +1,6 @@
 # memb config.toml: optional. Copy to <data dir>\config.toml
-# (default data dir: %LOCALAPPDATA%\memberBerries, or the absolute MEMB_DATA_DIR).
+# (default data dir: %USERPROFILE%\.memberBerries\data, or the absolute MEMB_DATA_DIR; the first run writes this file there
+# for you, and `memb config set <section.key> <value>` edits it without losing these comments).
 #
 # Every uncommented value below is the shipped default. Settings that are commented out
 # are off by default; the value shown for them is only an example.
@@ -12,7 +13,8 @@
 [storage]
 max_notes = 50000            # 1..=50000; lowers the note limit, never raises it
 
-[scroll]                     # opt-in chat capture (needs MEMB_SCROLL_CAPTURE=1; see wiki/Hooks.md)
+[scroll]                     # chat capture through the host hooks (see wiki/Hooks.md)
+capture = true              # on by default: that is what memb is for. MEMB_SCROLL_CAPTURE=0 (or false here) turns it off; MEMB_NO_MEMORY=1 and ignore_dirs still apply
 max_messages = 90            # 10..=1000: a scroll that reaches this many messages becomes a chunk
 retain_tail = 10             # 1..=max_messages/2: messages kept as overlap after a rollover
 min_prompt_chars = 100       # prompts shorter than this never trigger note retrieval
@@ -37,7 +39,7 @@ enabled = true               # false forces lexical-only search
 # role = "YOUR_ROLE"                          # optional
 # model = "snowflake-arctic-embed-m-v1.5"     # default
 # key_file = "%LOCALAPPDATA%\\memberBerries\\secrets\\snowflake_private_key.p8"
-# auto_download = false      # true: the daily routine downloads the model (207 MB, verified) if none is installed
+# auto_download = false      # true: the daily routine downloads the model (207 MB, verified) if none is installed. The file memb writes on first run sets it to true
 # mrl_dim = 256              # one of 128, 256, 512, 768: shorter vectors (Matryoshka); omit for full width
 
 # The kit's `binary` and `model_path` keys are rejected: memb never starts an embedding server.
@@ -65,7 +67,7 @@ cli_command = "agy --model gemini-4-hydrogen-medium --disable-slash-commands --i
 chunk_to_chunk_threshold = 0.72   # fixed: any other value is rejected
 chunk_to_node_threshold = 0.70    # fixed: any other value is rejected
 staging_ttl_days = 30        # 1..=365: staged evidence and unanswered proposals expire after this
-daemon_enabled = false       # true: `memb daemon` runs curation once a day, i.e. sends staged conversation
+daemon_enabled = true        # on by default, and only when agy or codex is found: `memb daemon` runs curation once a day, i.e. sends staged conversation
                              # text to cli_command with nobody at the keyboard. Proposals still wait for you
                              # unless auto_apply is also true.
 auto_apply = false           # true: valid proposals are applied without a typed confirmation (full auto-apply, decided

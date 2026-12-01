@@ -19,7 +19,8 @@ impl Client {
         if capture {
             command.env("MEMB_SCROLL_CAPTURE", "1");
         } else {
-            command.env_remove("MEMB_SCROLL_CAPTURE");
+            // Capture is on by default; a client "without capture" switches it off explicitly.
+            command.env("MEMB_SCROLL_CAPTURE", "0");
         }
         let mut child = command
             .arg("mcp")
@@ -237,7 +238,7 @@ fn unified_graph_requires_consent_for_mutations() {
 }
 
 #[test]
-fn hooks_require_opt_in_honor_exclusions_and_deduplicate() {
+fn hooks_honor_the_capture_switch_exclusions_and_deduplicate() {
     let root = std::env::temp_dir().join(format!(
         "memb-hook-{}-{}",
         std::process::id(),
@@ -252,16 +253,14 @@ fn hooks_require_opt_in_honor_exclusions_and_deduplicate() {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_memb"));
         cmd.args(["hook", "prompt-submit", "--cli", "cc"])
             .env("MEMB_DATA_DIR", &root)
-            .env_remove("MEMB_SCROLL_CAPTURE")
             .env_remove("MEMB_NO_MEMORY")
             .env_remove("MEMB_INTERNAL")
             .env_remove("MEMB_IGNORE_DIRS")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if enabled {
-            cmd.env("MEMB_SCROLL_CAPTURE", "1");
-        }
+        // Capture is on by default; `enabled = false` switches it off explicitly.
+        cmd.env("MEMB_SCROLL_CAPTURE", if enabled { "1" } else { "0" });
         if disabled {
             cmd.env("MEMB_NO_MEMORY", "1");
         }

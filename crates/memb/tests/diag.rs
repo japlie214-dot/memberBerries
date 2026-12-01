@@ -117,8 +117,8 @@ fn chunk_read_is_gated_like_the_scroll_tool() {
     let e = Env::new("chunk");
     e.seed();
     let chunk = "chk_cc_sess2_0000";
-    // Capture off: refused, and nothing is printed.
-    let off = e.run(&["chunk", "read", chunk], &[]);
+    // Capture off (it is on by default, so the test switches it off): refused, nothing printed.
+    let off = e.run(&["chunk", "read", chunk], &[("MEMB_SCROLL_CAPTURE", "0")]);
     assert_eq!(off.status.code(), Some(1));
     assert!(out(&off).is_empty() && !err(&off).contains(CHAT_MARKER));
     // The kill switch wins even with capture on.
@@ -217,6 +217,6 @@ fn doctor_warns_about_an_app_package_data_folder_and_not_about_a_fixed_one() {
     let text = out(&warned);
     assert!(warned.status.success(), "{text}");
     assert!(text.contains("warn data dir location:") && text.contains("inside an app package"), "{text}");
-    assert!(text.contains("SetEnvironmentVariable('MEMB_DATA_DIR'") && text.contains("restart every host"), "{text}");
+    assert!(text.contains("point MEMB_DATA_DIR at a folder outside AppData") && text.contains("restart every host"), "{text}");
     assert!(text.contains("1 warning(s)"), "{text}");
 }

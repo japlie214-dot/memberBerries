@@ -135,7 +135,7 @@ fn ps(env: &Env, args: &[&str]) -> Output {
 #[ignore = "registers and removes a throwaway Windows scheduled task"]
 fn the_task_can_be_repointed_at_a_replaced_executable() {
     let env = Env::new("task");
-    let name = format!("MemberBerriesDaemonTest{}", std::process::id());
+    let name = format!("MemberBerriesDaemon-test-{}", std::process::id());
     let _guard = TaskGuard(name.clone());
     let doctor_env = [("MEMB_DAEMON_TASK_NAME", name.as_str())];
 

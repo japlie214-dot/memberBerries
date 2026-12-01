@@ -1,6 +1,6 @@
 # memberBerries (`memb`)
 
-A Windows-first, local memory graph shared across assistants. Save a reviewed note in one client and recall it from another running under the same Windows account and data directory. Chat capture, embeddings and the daemon are opt-in; no network listener, model download, or API key is required for the default setup.
+A Windows-first, local memory graph shared across assistants. Save a reviewed note in one client and recall it from another running under the same Windows account and data directory. On first run memb sets itself up (`%USERPROFILE%\.memberBerries\data`, a commented config, the daemon task) and turns on what it is for: chat capture through the host hooks and daily curation when `agy` or `codex` is found; the first run prints one notice saying what is on and how to turn each part off. Curation sends conversation text to that model and every proposal still waits for your approval. `memb config` changes settings, `memb setup` repairs or re-runs a step, `memb uninstall` removes everything. No network listener or API key is required.
 
 ## Get started
 

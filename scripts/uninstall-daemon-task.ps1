@@ -5,6 +5,8 @@
 #>
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = "Medium")]
 param(
+    # Only memb's own names: MemberBerriesDaemon, or MemberBerriesDaemon- plus 1 to 40 ASCII letters, digits, - or _ (case-sensitive; checked by -cmatch).
+    [ValidateScript({ $_ -cmatch '^MemberBerriesDaemon(-[A-Za-z0-9_-]{1,40})?\z' })]
     [string] $TaskName = "MemberBerriesDaemon"
 )
 

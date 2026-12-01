@@ -1,12 +1,12 @@
-# Hooks: opt-in chat capture and retrieval
+# Hooks: chat capture and retrieval
 
-Hooks let memb record short rolling "scrolls" of your conversations and, on supported hosts, offer relevant notes back to the model. **Everything is off by default.** The packages ship the hook files, but `memb.exe hook` does nothing, reads no input and creates no database unless the environment of the host process contains `MEMB_SCROLL_CAPTURE=1`.
+Hooks let memb record short rolling "scrolls" of your conversations and, on supported hosts, offer relevant notes back to the model. **Capture is on by default** (changed in 0.21.0: that is what memb is for). The packages ship the hook files and `memb.exe hook` records your user and assistant messages in the data folder unless you turn it off: `scroll.capture = false` in config.toml (`memb config set scroll.capture false`), `MEMB_SCROLL_CAPTURE=0` in the environment of the host, `MEMB_NO_MEMORY=1` for one session, or an ignored directory. A disabled hook reads no input and creates no database.
 
 ## Switches
 
 | Variable | Effect |
 |---|---|
-| `MEMB_SCROLL_CAPTURE=1` | Required to capture anything. Set it in the environment the host is started from. |
+| `MEMB_SCROLL_CAPTURE=0` or `1` | Overrides `scroll.capture` from config.toml for that host: `0` captures nothing, `1` captures even when the file says false. Unset: the config decides (default: on). |
 | `MEMB_NO_MEMORY=1` | Kill switch: the hook exits without reading input. |
 | `MEMB_INTERNAL=1` | Set by `memb curate` in the environment of the model command it starts, so that command's own session is never captured (provided its host runs memb's hooks with that environment, which depends on the host and has not been verified). The hook exits without reading input when it is set, and `memb curate` refuses to run when it is set. |
 | `scroll.ignore_dirs` (config.toml) | Patterns such as `*/tmp/*`: a working directory whose lower-cased path contains the pattern (without `*`) is never captured. See [Configuration](Configuration.md). |

@@ -35,6 +35,8 @@ param(
     [string] $ExePath,
     # Optional existing directory for the daemon's Obsidian mirror (`daemon --mirror-out`).
     [string] $MirrorOut,
+    # Only memb's own names: MemberBerriesDaemon, or MemberBerriesDaemon- plus 1 to 40 ASCII letters, digits, - or _ (case-sensitive; checked by -cmatch).
+    [ValidateScript({ $_ -cmatch '^MemberBerriesDaemon(-[A-Za-z0-9_-]{1,40})?\z' })]
     [string] $TaskName = "MemberBerriesDaemon",
     # Overwrite an existing task of the same name.
     [switch] $Replace,

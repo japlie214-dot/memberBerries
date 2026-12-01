@@ -118,6 +118,10 @@ fn scheduled_task_check() -> Check {
     // The override exists so tests can use a throwaway task instead of the real one.
     let name_owned = std::env::var("MEMB_DAEMON_TASK_NAME").unwrap_or_else(|_| DEFAULT_NAME.to_owned());
     let name: &str = &name_owned;
+    // Only memb's own task names are looked up; any other value is reported, not queried.
+    if let Err(e) = crate::setup::valid_task_name(name) {
+        return Check::new("scheduled task", Status::Info, format!("not queried: {e}"));
+    }
     #[cfg(windows)]
     {
         let out = std::process::Command::new("schtasks")
@@ -148,12 +152,12 @@ fn scheduled_task_check() -> Check {
     Check::new("scheduled task", Status::Info, format!("{name}: not applicable on this platform"))
 }
 
-fn hook_files_check() -> Check {
+fn hook_files_check(capture_cfg: bool) -> Check {
     let Ok(exe) = std::env::current_exe() else {
         return Check::new("hook files", Status::Info, "cannot locate this program");
     };
     let in_plugin = exe.parent().is_some_and(|p| p.file_name().is_some_and(|n| n == "server"));
-    let capture = if std::env::var("MEMB_SCROLL_CAPTURE").ok().as_deref() == Some("1") { "capture is ON" } else { "capture is off (MEMB_SCROLL_CAPTURE is not 1)" };
+    let capture = if crate::capture_enabled_for(capture_cfg) { "capture is ON" } else { "capture is off (scroll.capture is false or MEMB_SCROLL_CAPTURE=0)" };
     let kill = if std::env::var("MEMB_NO_MEMORY").ok().as_deref() == Some("1") { "; kill switch MEMB_NO_MEMORY is set" } else { "" };
     if !in_plugin {
         return Check::new("hook files", Status::Info, format!("not running from a plugin package's server folder; {capture}{kill}"));
@@ -310,16 +314,21 @@ fn resource_check() -> Check {
 /// Advice about where the data folder lives, or `None` when it is fine. A packaged app (the Claude
 /// desktop app is one) has its writes under `%LOCALAPPDATA%` redirected into its package folder,
 /// so a memb started by the app and a memb started by anything else (the scheduled task, Codex,
-/// Antigravity, a terminal) can silently use two different folders. One fixed `MEMB_DATA_DIR`
-/// outside AppData removes the difference. `env_set` is whether `MEMB_DATA_DIR` is set.
-pub fn data_dir_advice(root: &Path, env_set: bool) -> Option<String> {
-    const FIX: &str = "Fix: pick one folder outside AppData, set it once as a user environment variable (PowerShell: [Environment]::SetEnvironmentVariable('MEMB_DATA_DIR', \"$env:USERPROFILE\\.memberBerries\\data\", 'User')), copy memory.redb, config.toml and the models folder into it, then restart every host (the Claude app, Codex, Antigravity) and the daemon.";
+/// Antigravity, a terminal) can silently use two different folders. memb's own per-user folder
+/// (`%USERPROFILE%\.memberBerries\data`, the default) or a `MEMB_DATA_DIR` outside AppData is the
+/// same folder for everyone. `source` says which rule picked the folder.
+pub fn data_dir_advice(root: &Path, source: crate::setup::Source) -> Option<String> {
+    use crate::setup::Source;
     let lower = root.display().to_string().replace('/', "\\").to_lowercase();
     if lower.contains("\\packages\\") && lower.contains("\\localcache\\") {
-        return Some(format!("{} is inside an app package: this process sees a redirected %LOCALAPPDATA%, so programs outside the app see a different folder and a different store. {FIX}", root.display()));
+        let fix = match source {
+            Source::Env => "Fix: point MEMB_DATA_DIR at a folder outside AppData (or unset it so memb uses %USERPROFILE%\\.memberBerries\\data), copy memory.redb, config.toml and the models folder there, then restart every host and the daemon.",
+            _ => "Fix: run `memb setup migrate` (copies the store to %USERPROFILE%\\.memberBerries\\data, which memb then uses), then restart every host (the Claude app, Codex, Antigravity) and the daemon.",
+        };
+        return Some(format!("{} is inside an app package: this process sees a redirected %LOCALAPPDATA%, so programs outside the app see a different folder and a different store. {fix}", root.display()));
     }
-    if !env_set {
-        return Some(format!("MEMB_DATA_DIR is not set, so memb uses %LOCALAPPDATA%\\memberBerries. A packaged app such as the Claude desktop app redirects that folder, so hosts can end up with separate stores. {FIX}"));
+    if source == Source::Legacy {
+        return Some("memb is using the old %LOCALAPPDATA%\\memberBerries folder. A packaged app such as the Claude desktop app redirects that folder, so hosts can end up with separate stores. Fix: run `memb setup migrate` (copies it to %USERPROFILE%\\.memberBerries\\data, which memb then uses), then restart every host and the daemon.".to_string());
     }
     None
 }
@@ -333,7 +342,8 @@ pub fn doctor(root: &Path, config: &Result<Config, String>, store: Option<&Store
         Check::new("data dir", Status::Fail, format!("{} does not exist", root.display()))
     });
     if cfg!(windows) {
-        if let Some(advice) = data_dir_advice(root, std::env::var_os("MEMB_DATA_DIR").is_some()) {
+        let source = crate::setup::resolve_from_env().map_or(crate::setup::Source::Env, |r| r.source);
+        if let Some(advice) = data_dir_advice(root, source) {
             checks.push(Check::new("data dir location", Status::Warn, advice));
         }
     }
@@ -380,11 +390,14 @@ pub fn doctor(root: &Path, config: &Result<Config, String>, store: Option<&Store
                 }
             }
             checks.push(Check::new("curation", Status::Info, curation));
+            if cfg.curator.daemon_enabled && !crate::curation_program_found(cfg) {
+                checks.push(Check::new("curation program", Status::Warn, "daemon curation is on but neither the main nor the fallback curation program was found on PATH, so the daemon skips curation; install agy or codex, or set curator.cli_command"));
+            }
         }
         Err(_) => checks.push(Check::new("config", Status::Fail, "config.toml is not valid (run any memb command to see which setting)")),
     }
     checks.push(resource_check());
-    checks.push(hook_files_check());
+    checks.push(hook_files_check(config.as_ref().map_or(true, |c| c.scroll.capture)));
     checks.push(scheduled_task_check());
     checks
 }
@@ -394,19 +407,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn data_dir_advice_flags_a_package_folder_and_an_unset_variable() {
+    fn data_dir_advice_flags_a_package_folder_and_the_old_store() {
+        use crate::setup::Source;
         let packaged = Path::new(r"C:\Users\u\AppData\Local\Packages\Claude_x\LocalCache\Local\memberBerries");
-        // Inside an app package: warned even when the variable is set (it may point into the package).
-        assert!(data_dir_advice(packaged, true).unwrap().contains("inside an app package"));
-        assert!(data_dir_advice(packaged, false).unwrap().contains("inside an app package"));
+        // Inside an app package: warned whichever rule picked it (a variable may point into the package).
+        assert!(data_dir_advice(packaged, Source::Env).unwrap().contains("inside an app package"));
+        assert!(data_dir_advice(packaged, Source::Legacy).unwrap().contains("memb setup migrate"));
         // Forward slashes and a different case are the same folder.
-        assert!(data_dir_advice(Path::new("c:/users/u/appdata/local/PACKAGES/Claude_x/localcache/local/memberBerries"), true).is_some());
-        // A fixed folder with the variable set is fine; the default folder without the variable is not.
-        assert!(data_dir_advice(Path::new(r"C:\Users\u\.memberBerries\data"), true).is_none());
-        let unset = data_dir_advice(Path::new(r"C:\Users\u\AppData\Local\memberBerries"), false).unwrap();
-        assert!(unset.contains("MEMB_DATA_DIR is not set") && unset.contains("SetEnvironmentVariable('MEMB_DATA_DIR'"));
+        assert!(data_dir_advice(Path::new("c:/users/u/appdata/local/PACKAGES/Claude_x/localcache/local/memberBerries"), Source::Env).is_some());
+        // memb's own per-user folder, and a fixed folder from the variable, are fine.
+        assert!(data_dir_advice(Path::new(r"C:\Users\u\.memberBerries\data"), Source::UserDefault).is_none());
+        assert!(data_dir_advice(Path::new(r"C:\Users\u\.memberBerries\data"), Source::Env).is_none());
+        // The old store is offered for migration, with the exact command.
+        let legacy = data_dir_advice(Path::new(r"C:\Users\u\AppData\Local\memberBerries"), Source::Legacy).unwrap();
+        assert!(legacy.contains("old %LOCALAPPDATA%") && legacy.contains("`memb setup migrate`"), "{legacy}");
         // A folder merely named Packages is not an app package.
-        assert!(data_dir_advice(Path::new(r"D:\work\Packages\data"), true).is_none());
+        assert!(data_dir_advice(Path::new(r"D:\work\Packages\data"), Source::Env).is_none());
     }
 
     #[test]

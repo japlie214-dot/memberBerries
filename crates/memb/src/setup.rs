@@ -1,0 +1,1688 @@
+//! First run, settings and removal: where the data folder is, the first-run bootstrap,
+//! `memb config`, `memb setup` and `memb uninstall`.
+//!
+//! Everything that touches the machine outside the data folder (Task Scheduler, the user
+//! environment variables, other processes) goes through a few small helpers that tests can
+//! point at throwaway names or files (`MEMB_DAEMON_TASK_NAME`, `MEMB_NO_TASK_SETUP`,
+//! `MEMB_NO_TASK_START`, `MEMB_FAKE_USER_ENV`); nothing here has a hidden default that could
+//! reach the real task from a test that sets those.
+
+use crate::config::Config;
+use std::{
+    env,
+    io::{self, BufRead, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+pub const DEFAULT_TASK: &str = "MemberBerriesDaemon";
+const EXAMPLE: &str = include_str!("../../../config.example.toml");
+const TASK_SCRIPT: &str = include_str!("../../../scripts/install-daemon-task.ps1");
+/// Written into the data folder once the first-run bootstrap has run.
+const MARKER: &str = ".first-run-done";
+
+// ---------------------------------------------------------------------------------------------
+// Where the data folder is
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// `MEMB_DATA_DIR` was set.
+    Env,
+    /// `%USERPROFILE%\.memberBerries\data`, memb's own fixed per-user folder (Windows).
+    UserDefault,
+    /// The old `%LOCALAPPDATA%\memberBerries` folder.
+    Legacy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    pub root: PathBuf,
+    pub source: Source,
+}
+
+/// Pure resolution: `MEMB_DATA_DIR`, then (Windows) `<profile>\.memberBerries\data` when it
+/// exists, then the old `<localappdata>\memberBerries` folder when it holds a database, and
+/// otherwise the per-user folder (created on first run). Off Windows the old rule stays:
+/// `MEMB_DATA_DIR`, else `<localappdata>\memberBerries`.
+pub fn resolve(
+    env_dir: Option<PathBuf>,
+    profile: Option<PathBuf>,
+    local: Option<PathBuf>,
+    windows: bool,
+) -> Result<Resolved, String> {
+    if let Some(root) = env_dir {
+        return Ok(Resolved { root, source: Source::Env });
+    }
+    let legacy = local.map(|p| p.join("memberBerries"));
+    if !windows {
+        return legacy
+            .map(|root| Resolved { root, source: Source::Legacy })
+            .ok_or_else(|| "no local data directory".to_string());
+    }
+    let Some(profile) = profile else {
+        return legacy
+            .map(|root| Resolved { root, source: Source::Legacy })
+            .ok_or_else(|| "no local data directory".to_string());
+    };
+    let user = profile.join(".memberBerries").join("data");
+    if !user.exists() {
+        if let Some(old) = legacy.filter(|l| l.join("memory.redb").is_file()) {
+            return Ok(Resolved { root: old, source: Source::Legacy });
+        }
+    }
+    Ok(Resolved { root: user, source: Source::UserDefault })
+}
+
+pub fn resolve_from_env() -> Result<Resolved, String> {
+    resolve(
+        env::var_os("MEMB_DATA_DIR").filter(|v| !v.is_empty()).map(PathBuf::from),
+        absolute_env("USERPROFILE"),
+        absolute_env("LOCALAPPDATA"),
+        cfg!(windows),
+    )
+}
+
+/// An environment variable that holds an absolute path (empty or relative values count as unset:
+/// memb never guesses a folder from them).
+fn absolute_env(name: &str) -> Option<PathBuf> {
+    env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute())
+}
+
+fn memb_home() -> Option<PathBuf> {
+    absolute_env("USERPROFILE").map(|p| p.join(".memberBerries"))
+}
+
+fn legacy_folder() -> Option<PathBuf> {
+    absolute_env("LOCALAPPDATA").map(|p| p.join("memberBerries"))
+}
+
+/// The only task names memb will register, re-point, start or unregister: exactly
+/// `MemberBerriesDaemon`, or `MemberBerriesDaemon-` plus 1 to 40 ASCII letters, digits, `-` or
+/// `_` (so tests and a second install can use their own). Anything else (spaces, wildcards,
+/// path separators, quotes, `..`, look-alike letters, a longer name, someone else's task such as
+/// `MembershipQA`) is refused before it can reach Task Scheduler or PowerShell.
+pub fn valid_task_name(name: &str) -> Result<(), String> {
+    let base = DEFAULT_TASK;
+    let rest = if name.len() >= base.len() && name.is_char_boundary(base.len()) && &name[..base.len()] == base {
+        Some(&name[base.len()..])
+    } else {
+        None
+    };
+    let ok = match rest {
+        Some("") => true,
+        Some(r) => r.len() >= 2 && r.len() <= 41 && r.starts_with('-') && r[1..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        None => false,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "MEMB_DAEMON_TASK_NAME={name:?} is refused: the task name must be exactly MemberBerriesDaemon, or MemberBerriesDaemon- followed by 1 to 40 letters, digits, - or _ (memb never registers, re-points or removes any other task)"
+        ))
+    }
+}
+
+fn task_name() -> Result<String, String> {
+    let name = match env::var_os("MEMB_DAEMON_TASK_NAME") {
+        None => DEFAULT_TASK.to_owned(),
+        Some(v) => v.into_string().map_err(|_| "MEMB_DAEMON_TASK_NAME is not valid text; refused".to_string())?,
+    };
+    valid_task_name(&name)?;
+    Ok(name)
+}
+
+/// Run a Task Scheduler script for one task. The name is validated first and passed as an
+/// environment variable (never spliced into the script text).
+fn task_ps(script: &str, name: &str) -> Result<(bool, String), String> {
+    valid_task_name(name)?;
+    ps(script, &[("MEMB_PS_TASK", name)])
+}
+
+/// Tests set this so no Task Scheduler call is made at all.
+fn scheduler_off() -> bool {
+    env::var("MEMB_NO_TASK_SETUP").ok().as_deref() == Some("1") || !cfg!(windows)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Editing config.toml without losing its comments
+
+type Getter = fn(&Config) -> String;
+
+fn opt<T: ToString>(v: &Option<T>) -> String {
+    v.as_ref().map_or("(unset)".to_string(), ToString::to_string)
+}
+
+/// Every setting `memb config` can read and write, with its effective value. The Snowflake
+/// table, the fixed curator thresholds and the curator backend are edited by hand.
+const KEYS: &[(&str, Getter)] = &[
+    ("storage.max_notes", |c: &Config| c.storage.max_notes.to_string()),
+    ("scroll.capture", |c: &Config| c.scroll.capture.to_string()),
+    ("scroll.max_messages", |c: &Config| c.scroll.max_messages.to_string()),
+    ("scroll.retain_tail", |c: &Config| c.scroll.retain_tail.to_string()),
+    ("scroll.min_prompt_chars", |c: &Config| c.scroll.min_prompt_chars.to_string()),
+    ("scroll.dedup_reset_every_n_chunks", |c: &Config| c.scroll.dedup_reset_every_n_chunks.to_string()),
+    ("scroll.ignore_dirs", |c: &Config| {
+        format!("[{}]", c.scroll.ignore_dirs.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(", "))
+    }),
+    ("embeddings.enabled", |c: &Config| c.embeddings.enabled.to_string()),
+    ("embeddings.auto_download", |c: &Config| c.embeddings.auto_download.to_string()),
+    ("embeddings.threads", |c: &Config| opt(&c.embeddings.threads)),
+    ("embeddings.mrl_dim", |c: &Config| opt(&c.embeddings.mrl_dim)),
+    ("embeddings.port", |c: &Config| opt(&c.embeddings.port)),
+    ("embeddings.model_id", |c: &Config| opt(&c.embeddings.model_id)),
+    ("embeddings.gemma_model_dir", |c: &Config| opt(&c.embeddings.gemma_model_dir)),
+    ("curator.cli_command", |c: &Config| c.curator.cli_command.clone()),
+    ("curator.fallback_command", |c: &Config| opt(&c.curator.fallback_command)),
+    ("curator.staging_ttl_days", |c: &Config| c.curator.staging_ttl_days.to_string()),
+    ("curator.daemon_enabled", |c: &Config| c.curator.daemon_enabled.to_string()),
+    ("curator.auto_apply", |c: &Config| c.curator.auto_apply.to_string()),
+    ("curator.max_auto_edits", |c: &Config| c.curator.max_auto_edits.to_string()),
+    ("scheduler.routine_wib_hour", |c: &Config| c.scheduler.routine_wib_hour.to_string()),
+    ("scheduler.routine_wib_minute", |c: &Config| c.scheduler.routine_wib_minute.to_string()),
+    ("scheduler.cooldown_hours", |c: &Config| c.scheduler.cooldown_hours.to_string()),
+    ("scheduler.idle_sweep_hours", |c: &Config| c.scheduler.idle_sweep_hours.to_string()),
+    ("scheduler.idle_sweep_min_messages", |c: &Config| c.scheduler.idle_sweep_min_messages.to_string()),
+    ("scheduler.obsidian_mirror_dir", |c: &Config| opt(&c.scheduler.obsidian_mirror_dir)),
+    ("retrieval.max_inject_tokens", |c: &Config| c.retrieval.max_inject_tokens.to_string()),
+    ("retrieval.top_k", |c: &Config| c.retrieval.top_k.to_string()),
+    ("retrieval.score_floor", |c: &Config| opt(&c.retrieval.score_floor)),
+];
+
+fn known_key(key: &str) -> Result<(), String> {
+    if KEYS.iter().any(|(k, _)| *k == key) {
+        Ok(())
+    } else {
+        Err(format!("unknown setting `{key}`; `memb config list` shows the settings memb can change (anything else is edited in config.toml by hand)"))
+    }
+}
+
+fn newline_of(text: &str) -> &'static str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
+/// `[table]` header on its own line (a trailing comment is allowed); `[[array]]` is not one.
+fn header_of(line: &str) -> Option<String> {
+    let t = line.trim_start();
+    if !t.starts_with('[') || t.starts_with("[[") {
+        return None;
+    }
+    let end = t.find(']')?;
+    let rest = t[end + 1..].trim();
+    if !(rest.is_empty() || rest.starts_with('#')) {
+        return None;
+    }
+    Some(t[1..end].split('.').map(|p| p.trim()).collect::<Vec<_>>().join("."))
+}
+
+/// Does this line assign `name`? Returns the byte offset just after the `=` and its spaces.
+fn assignment_of(line: &str, name: &str) -> Option<usize> {
+    let t = line.trim_start();
+    if t.starts_with('#') {
+        return None;
+    }
+    let lead = line.len() - t.len();
+    let rest = t.strip_prefix(name)?;
+    let after = rest.trim_start();
+    let eq = after.strip_prefix('=')?;
+    let value_start = eq.len() - eq.trim_start().len();
+    Some(lead + name.len() + (rest.len() - after.len()) + 1 + value_start)
+}
+
+/// Split `value   # comment` at the first `#` outside quotes. Values that continue on another
+/// line (an unclosed `[` or quote) are refused: they are edited by hand.
+fn split_value(rest: &str) -> Result<(&str, &str), String> {
+    let (mut quote, mut depth) = (None::<char>, 0i32);
+    let mut cut = rest.len();
+    let mut prev = ' ';
+    for (i, ch) in rest.char_indices() {
+        match quote {
+            Some(q) => {
+                if ch == q && !(q == '"' && prev == '\\') {
+                    quote = None;
+                }
+            }
+            None => match ch {
+                '"' | '\'' => quote = Some(ch),
+                '[' => depth += 1,
+                ']' => depth -= 1,
+                '#' => {
+                    cut = i;
+                    break;
+                }
+                _ => {}
+            },
+        }
+        prev = ch;
+    }
+    if quote.is_some() || depth != 0 {
+        return Err("this setting spans several lines; edit config.toml by hand".into());
+    }
+    let (value, comment) = rest.split_at(cut);
+    Ok((value.trim_end(), comment))
+}
+
+/// Turn what the user typed into a TOML value: booleans, numbers, arrays and quoted strings
+/// pass through, anything else becomes a quoted string.
+pub fn to_literal(raw: &str) -> String {
+    let t = raw.trim();
+    let numeric = t.parse::<i64>().is_ok() || (t.contains('.') && t.parse::<f64>().is_ok());
+    if t == "true" || t == "false" || numeric || t.starts_with('[') || t.starts_with('"') || t.starts_with('\'') {
+        return t.to_owned();
+    }
+    format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Set `section.key` to `literal`, keeping every other line (and the trailing comment of the
+/// replaced one). A missing key is inserted under its table; a missing table is appended.
+pub fn set_key(text: &str, key: &str, literal: &str) -> Result<String, String> {
+    // One setting is one line: a value with a line break could smuggle in another table or key.
+    if literal.contains('\n') || literal.contains('\r') {
+        return Err("a value cannot contain a line break".into());
+    }
+    let (table, name) = key.rsplit_once('.').ok_or("settings are written as section.key, for example scroll.capture")?;
+    let nl = newline_of(text);
+    let mut lines: Vec<String> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned()).collect();
+    if lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    let mut current = String::new();
+    let mut header_at = None;
+    for i in 0..lines.len() {
+        if let Some(h) = header_of(&lines[i]) {
+            current = h;
+            if current == table && header_at.is_none() {
+                header_at = Some(i);
+            }
+            continue;
+        }
+        if current == table {
+            if let Some(v) = assignment_of(&lines[i], name) {
+                let new_line = {
+                    let (_, comment) = split_value(&lines[i][v..])?;
+                    let pad = if comment.is_empty() { "" } else { " " };
+                    format!("{}{literal}{pad}{comment}", &lines[i][..v])
+                };
+                lines[i] = new_line;
+                return Ok(join(&lines, nl));
+            }
+        }
+    }
+    match header_at {
+        Some(at) => lines.insert(at + 1, format!("{name} = {literal}")),
+        None => {
+            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push(format!("[{table}]"));
+            lines.push(format!("{name} = {literal}"));
+        }
+    }
+    Ok(join(&lines, nl))
+}
+
+/// Remove `section.key` so the built-in default applies again. Absent: the text is unchanged.
+pub fn unset_key(text: &str, key: &str) -> Result<String, String> {
+    let (table, name) = key.rsplit_once('.').ok_or("settings are written as section.key, for example scroll.capture")?;
+    let nl = newline_of(text);
+    let mut lines: Vec<String> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned()).collect();
+    if lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    let mut current = String::new();
+    for i in 0..lines.len() {
+        if let Some(h) = header_of(&lines[i]) {
+            current = h;
+            continue;
+        }
+        if current == table {
+            if let Some(v) = assignment_of(&lines[i], name) {
+                split_value(&lines[i][v..])?;
+                lines.remove(i);
+                return Ok(join(&lines, nl));
+            }
+        }
+    }
+    Ok(join(&lines, nl))
+}
+
+fn join(lines: &[String], nl: &str) -> String {
+    let mut out = lines.join(nl);
+    out.push_str(nl);
+    out
+}
+
+/// The complete commented file memb writes on first run: the shipped example, with the
+/// embedding model download switched on (the daily routine fetches it when none is installed).
+pub fn generated_config() -> String {
+    set_key(EXAMPLE, "embeddings.auto_download", "true").expect("the shipped example is well formed")
+}
+
+fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("cannot replace {}: {e}", path.display())
+    })
+}
+
+pub const CONFIG_USAGE: &str = "Usage: memb config list | memb config get <section.key> | memb config set <section.key> <value> | memb config unset <section.key> | memb config path";
+
+/// `memb config ...`: validated reads and writes of config.toml. Returns the exit code.
+pub fn run_config(root: &Path, args: &[String]) -> i32 {
+    let path = root.join("config.toml");
+    let current = || -> Result<String, String> {
+        match std::fs::read(&path) {
+            Ok(bytes) => String::from_utf8(bytes).map_err(|_| "config.toml is not UTF-8".to_string()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(generated_config()),
+            Err(_) => Err("config.toml cannot be read".to_string()),
+        }
+    };
+    let effective = || Config::load(root);
+    let result: Result<(), String> = (|| match args {
+        [cmd] if cmd == "path" => {
+            println!("{}", path.display());
+            Ok(())
+        }
+        [cmd] if cmd == "list" => {
+            let cfg = effective()?;
+            for (key, get) in KEYS {
+                println!("{key} = {}", get(&cfg));
+            }
+            Ok(())
+        }
+        [cmd, key] if cmd == "get" => {
+            known_key(key)?;
+            let cfg = effective()?;
+            let (_, get) = KEYS.iter().find(|(k, _)| *k == key.as_str()).expect("checked");
+            println!("{}", get(&cfg));
+            Ok(())
+        }
+        [cmd, key, value] if cmd == "set" => {
+            known_key(key)?;
+            let edited = set_key(&current()?, key, &to_literal(value))?;
+            // The whole file must still be valid: a typo or an out-of-range value is refused
+            // with the setting named and nothing is written.
+            Config::parse(&edited).map_err(|e| format!("{key} not changed: {e}"))?;
+            std::fs::create_dir_all(root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
+            write_atomically(&path, &edited)?;
+            let cfg = Config::parse(&edited)?;
+            let (_, get) = KEYS.iter().find(|(k, _)| *k == key.as_str()).expect("checked");
+            println!("{key} = {}", get(&cfg));
+            Ok(())
+        }
+        [cmd, key] if cmd == "unset" => {
+            known_key(key)?;
+            if !path.is_file() {
+                println!("{key}: nothing to unset (no config.toml; the default applies)");
+                return Ok(());
+            }
+            let edited = unset_key(&current()?, key)?;
+            Config::parse(&edited).map_err(|e| format!("{key} not changed: {e}"))?;
+            write_atomically(&path, &edited)?;
+            println!("{key}: back to the default");
+            Ok(())
+        }
+        _ => Err(CONFIG_USAGE.to_string()),
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(reason) if reason == CONFIG_USAGE => {
+            eprintln!("{reason}");
+            2
+        }
+        Err(reason) => {
+            eprintln!("memb: config: {reason}");
+            1
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Talking to Windows (Task Scheduler, user environment, processes)
+
+fn ps(script: &str, vars: &[(&str, &str)]) -> Result<(bool, String), String> {
+    if !cfg!(windows) {
+        return Err("this step is only available on Windows".into());
+    }
+    let mut command = Command::new("powershell.exe");
+    command
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .stdin(Stdio::null());
+    for (k, v) in vars {
+        command.env(k, v);
+    }
+    let out = command.output().map_err(|e| format!("cannot run powershell: {e}"))?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    Ok((out.status.success(), text.trim().to_owned()))
+}
+
+pub fn task_exists(name: &str) -> bool {
+    if scheduler_off() {
+        return false;
+    }
+    task_ps("if (Get-ScheduledTask -TaskName $env:MEMB_PS_TASK -ErrorAction SilentlyContinue) { 'yes' } else { 'no' }", name)
+        .map(|(_, text)| text.lines().any(|l| l.trim() == "yes"))
+        .unwrap_or(false)
+}
+
+/// Copy this program to the stable folder and register (or re-point) the daemon task, then
+/// start it unless `start` is false. Returns a one-line result.
+pub fn ensure_task(start: bool) -> Result<String, String> {
+    let name = task_name()?;
+    if scheduler_off() {
+        return Ok("skipped (the Task Scheduler is not used here)".into());
+    }
+    let bin = crate::stable_bin_dir()?;
+    let (exe, _) = crate::install_stable_exe(&bin)?;
+    let script = env::temp_dir().join(format!("memb-install-task-{}.ps1", std::process::id()));
+    std::fs::write(&script, TASK_SCRIPT).map_err(|e| format!("cannot write the task script: {e}"))?;
+    let run = |extra: &[&str]| -> Result<(bool, String), String> {
+        let out = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script)
+            .arg("-ExePath")
+            .arg(&exe)
+            .arg("-TaskName")
+            .arg(&name)
+            .args(extra)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run powershell: {e}"))?;
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        Ok((out.status.success(), text.trim().to_owned()))
+    };
+    let registered = run(&[]).and_then(|(ok, text)| {
+        if ok {
+            Ok("registered".to_string())
+        } else if text.contains("already exists") {
+            run(&["-Repoint"]).and_then(|(ok, text)| if ok { Ok("re-pointed".to_string()) } else { Err(first_line(&text)) })
+        } else {
+            Err(first_line(&text))
+        }
+    });
+    let _ = std::fs::remove_file(&script);
+    let registered = registered?;
+    let started = if start && env::var("MEMB_NO_TASK_START").ok().as_deref() != Some("1") {
+        match task_ps("Start-ScheduledTask -TaskName $env:MEMB_PS_TASK", &name) {
+            Ok((true, _)) => "; started now (its console window is the daemon's log)",
+            _ => "; starts at your next sign-in",
+        }
+    } else {
+        "; starts at your next sign-in"
+    };
+    Ok(format!("{name} {registered}, runs {}{started}", exe.display()))
+}
+
+fn first_line(text: &str) -> String {
+    text.lines().find(|l| !l.trim().is_empty()).unwrap_or("failed").trim().to_owned()
+}
+
+// ---------------------------------------------------------------------------------------------
+// User environment variables (the real ones, or a file for tests)
+
+/// Test seam: a text file standing in for the user environment variables. It exists ONLY in
+/// debug builds (which is what `cargo test` runs); a release binary has no such seam, so no
+/// environment variable can make it read or rewrite a file here.
+#[cfg(debug_assertions)]
+fn fake_user_env() -> Option<std::ffi::OsString> {
+    env::var_os("MEMB_FAKE_USER_ENV")
+}
+
+#[cfg(not(debug_assertions))]
+fn fake_user_env() -> Option<std::ffi::OsString> {
+    None
+}
+
+fn user_env_get(name: &str) -> Option<String> {
+    if let Some(file) = fake_user_env() {
+        let text = std::fs::read_to_string(file).ok()?;
+        return text.lines().find_map(|l| l.strip_prefix(&format!("{name}=")).map(str::to_owned));
+    }
+    if !cfg!(windows) {
+        return None;
+    }
+    let (_, text) = ps("[Environment]::GetEnvironmentVariable($env:MEMB_PS_NAME, 'User')", &[("MEMB_PS_NAME", name)]).ok()?;
+    Some(text).filter(|t| !t.is_empty())
+}
+
+fn user_env_remove(name: &str) -> Result<(), String> {
+    if let Some(file) = fake_user_env() {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let kept: Vec<&str> = text.lines().filter(|l| !l.starts_with(&format!("{name}="))).collect();
+        return std::fs::write(&file, kept.join("\n")).map_err(|e| e.to_string());
+    }
+    let (ok, text) = ps("[Environment]::SetEnvironmentVariable($env:MEMB_PS_NAME, $null, 'User')", &[("MEMB_PS_NAME", name)])?;
+    if ok { Ok(()) } else { Err(first_line(&text)) }
+}
+
+// ---------------------------------------------------------------------------------------------
+// First run
+
+/// The one-time bootstrap. Runs only when memb chose its own per-user folder (no
+/// `MEMB_DATA_DIR`, no old `%LOCALAPPDATA%` store) and has not run before there. Returns the
+/// notice to print once. Never fails the command that triggered it: a step that did not work is
+/// named in the notice and `memb setup` repairs it.
+pub fn first_run_if_needed(r: &Resolved) -> Option<String> {
+    if r.source != Source::UserDefault || env::var("MEMB_NO_FIRST_RUN").ok().as_deref() == Some("1") {
+        return None;
+    }
+    if r.root.join(MARKER).is_file() {
+        return None;
+    }
+    let mut lines = vec![format!("memb first run: set up {}", r.root.display())];
+    if let Err(e) = std::fs::create_dir_all(&r.root) {
+        return Some(format!("memb: first run could not create {}: {e}; run `memb setup` after fixing that", r.root.display()));
+    }
+    let config = r.root.join("config.toml");
+    if !config.exists() {
+        match std::fs::write(&config, generated_config()) {
+            Ok(()) => lines.push("  - wrote config.toml with every setting and its default".into()),
+            Err(e) => lines.push(format!("  - could not write config.toml ({e}); run `memb setup config`")),
+        }
+    }
+    lines.push("  - session capture is ON: the host hooks record your conversations in this folder (off: `memb config set scroll.capture false`; per session: MEMB_NO_MEMORY=1)".into());
+    lines.push("  - daily curation is ON when agy or codex is found: conversation text is sent to that model to propose notes, and every proposal waits for your approval (off: `memb config set curator.daemon_enabled false`)".into());
+    lines.push("  - the embedding model (207 MB) is downloaded by the daemon's first routine; to fetch it now: `memb setup model`".into());
+    match ensure_task(true) {
+        Ok(result) => lines.push(format!("  - daemon task: {result}")),
+        Err(e) => lines.push(format!("  - daemon task not set up ({e}); run `memb setup task`")),
+    }
+    lines.push("  - to remove everything memb put on this machine: `memb uninstall`".into());
+    let _ = std::fs::write(r.root.join(MARKER), "1");
+    Some(lines.join("\n"))
+}
+
+// ---------------------------------------------------------------------------------------------
+// memb setup
+
+pub const SETUP_USAGE: &str = "Usage: memb setup [status] | memb setup config | memb setup task [--no-start] | memb setup model | memb setup migrate | memb setup all";
+
+fn model_installed(root: &Path) -> bool {
+    root.join("models").join("embeddinggemma-2").is_dir()
+}
+
+pub fn run_setup(r: &Resolved, args: &[String]) -> i32 {
+    let root = &r.root;
+    let result: Result<(), String> = (|| match args.first().map(String::as_str) {
+        None | Some("status") if args.len() <= 1 => {
+            let cfg = Config::load(root);
+            println!("data folder: {} ({})", root.display(), match r.source {
+                Source::Env => "MEMB_DATA_DIR",
+                Source::UserDefault => "memb's per-user folder",
+                Source::Legacy => "the old %LOCALAPPDATA% folder; `memb setup migrate` copies it to the per-user folder",
+            });
+            println!("config:      {} ({})", root.join("config.toml").display(), if root.join("config.toml").is_file() { "present" } else { "absent: defaults apply" });
+            match &cfg {
+                Ok(cfg) => {
+                    println!("capture:     {}", if crate::capture_enabled_for(cfg.scroll.capture) { "on" } else { "off" });
+                    println!("curation:    daemon {}, auto-apply {}", if cfg.curator.daemon_enabled { "on" } else { "off" }, if cfg.curator.auto_apply { "on" } else { "off" });
+                }
+                Err(e) => println!("config:      INVALID: {e}"),
+            }
+            println!("model:       {}", if model_installed(root) { "installed" } else { "not installed (`memb setup model`)" });
+            match task_name() {
+                Ok(name) => println!("daemon task: {name} {}", if scheduler_off() { "(not checked here)" } else if task_exists(&name) { "registered" } else { "not registered (`memb setup task`)" }),
+                Err(e) => println!("daemon task: {e}"),
+            }
+            Ok(())
+        }
+        Some("config") if args.len() == 1 => {
+            std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+            let path = root.join("config.toml");
+            if path.exists() {
+                println!("config.toml already exists; `memb config list` shows its settings");
+            } else {
+                std::fs::write(&path, generated_config()).map_err(|e| e.to_string())?;
+                println!("wrote {}", path.display());
+            }
+            Ok(())
+        }
+        Some("task") if args.len() == 1 || (args.len() == 2 && args[1] == "--no-start") => {
+            println!("{}", ensure_task(args.len() == 1)?);
+            Ok(())
+        }
+        Some("model") if args.len() == 1 => {
+            std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+            match crate::models::run(root, &["install".to_string()]) {
+                0 => Ok(()),
+                _ => Err("the model install did not finish (see above)".into()),
+            }
+        }
+        Some("migrate") if args.len() == 1 => migrate(r),
+        Some("all") if args.len() == 1 => {
+            std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+            let path = root.join("config.toml");
+            if !path.exists() {
+                std::fs::write(&path, generated_config()).map_err(|e| e.to_string())?;
+                println!("wrote {}", path.display());
+            }
+            match ensure_task(true) {
+                Ok(line) => println!("{line}"),
+                Err(e) => eprintln!("memb: setup: daemon task not set up: {e}"),
+            }
+            match crate::models::run(root, &["install".to_string()]) {
+                0 => Ok(()),
+                _ => Err("the model install did not finish (see above)".into()),
+            }
+        }
+        _ => Err(SETUP_USAGE.to_string()),
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(reason) if reason == SETUP_USAGE => {
+            eprintln!("{reason}");
+            2
+        }
+        Err(reason) => {
+            eprintln!("memb: setup: {reason}");
+            1
+        }
+    }
+}
+
+/// Copy the old `%LOCALAPPDATA%` store (database, config.toml, models) into the per-user
+/// folder. Never overwrites a database there and leaves the old folder untouched.
+fn migrate(r: &Resolved) -> Result<(), String> {
+    let old = legacy_folder().ok_or("no LOCALAPPDATA")?;
+    let home = memb_home().ok_or("no USERPROFILE")?.join("data");
+    if !old.join("memory.redb").is_file() {
+        return Err(format!("nothing to migrate: {} holds no memory.redb", old.display()));
+    }
+    if home.join("memory.redb").exists() {
+        return Err(format!("{} already holds a database; nothing was copied", home.display()));
+    }
+    let _ = r;
+    std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+    for name in ["memory.redb", "config.toml"] {
+        let from = old.join(name);
+        if from.is_file() && !home.join(name).exists() {
+            std::fs::copy(&from, home.join(name)).map_err(|e| format!("cannot copy {name}: {e}"))?;
+        }
+    }
+    let models = old.join("models");
+    if models.is_dir() {
+        copy_dir(&models, &home.join("models"))?;
+    }
+    println!("Copied the store from {} to {}. The old folder is untouched (`memb uninstall` removes it). Restart every host and the daemon so they use the new folder.", old.display(), home.display());
+    println!("The secrets folder is not copied; a Snowflake key_file in config.toml still points where you put the key.");
+    Ok(())
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    for entry in std::fs::read_dir(from).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let target = to.join(entry.file_name());
+        if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else if !target.exists() {
+            std::fs::copy(entry.path(), &target).map_err(|e| format!("cannot copy {}: {e}", entry.path().display()))?;
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// memb uninstall
+//
+// The rules that keep it from deleting anything that is not memb's. They are enforced by ONE
+// path-safety layer (the next section); every comparison and every delete in `uninstall` goes
+// through it:
+//  * USERPROFILE and LOCALAPPDATA must be set to absolute folders without `..`, otherwise it refuses;
+//  * every path is normalised first (`.`/`..` resolved, trailing separators and `\\?\` removed,
+//    compared case-insensitively) and, where it exists, also compared by its canonical form;
+//  * it never deletes a drive root, the profile folder, the current folder or any folder that
+//    contains either of them (by either form);
+//  * it never follows a symbolic link or junction and never joins anything onto one: a link
+//    inside a memb folder is removed as a link (what it points to is left alone); a link on the
+//    way to a path it is about to delete makes it refuse that path;
+//  * it removes a user environment variable only when `MEMB_DATA_DIR` points into the folders
+//    being deleted (both forms agree), or with `--also-env` for `MEMB_SCROLL_CAPTURE` and
+//    `MEMB_NO_MEMORY` (which memb never writes, so otherwise they are only listed);
+//  * a data folder outside memb's own folders is left unless it is a plain folder (not a link,
+//    no link on the way), holds memb's own files and `--data-dir-too` is given; then only memb's
+//    own files in it are removed.
+
+pub const UNINSTALL_USAGE: &str = "Usage: memb uninstall [--yes] [--also-env] [--data-dir-too]   (without --yes it only lists what would be removed)";
+
+/// The files and folders memb itself creates in a data folder.
+const OWN_ENTRIES: [&str; 8] = [
+    "memory.redb",
+    "config.toml",
+    "config.toml.tmp",
+    "kb.version",
+    "store.lock",
+    MARKER,
+    "models",
+    "curator-sandbox",
+];
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Plan {
+    pub task: Option<String>,
+    /// User variables that will be removed.
+    pub vars: Vec<(String, String)>,
+    /// Variables that exist but memb did not set or that point elsewhere: listed, not removed.
+    pub foreign_vars: Vec<(String, String)>,
+    pub home: Option<PathBuf>,
+    pub legacy: Option<PathBuf>,
+    /// Folders named `secrets` inside the folders above: they may hold the user's own files
+    /// (the Snowflake key), so they need their own confirmation.
+    pub secrets: Vec<PathBuf>,
+    /// A data folder outside the two folders above (MEMB_DATA_DIR): the normalised folder, and
+    /// whether it may be touched (a plain folder that holds memb's own files). Only removed with
+    /// `--data-dir-too`, and then only those files.
+    pub custom: Option<(PathBuf, bool)>,
+    /// Why a custom data folder is not touched, when that is more than "holds none of memb's files".
+    pub custom_note: Option<String>,
+    /// " (MEMB_DATA_DIR)" when the custom folder came from that variable, else empty (for example
+    /// when the default per-user data folder is itself a link).
+    pub custom_label: String,
+}
+
+// ---- the path-safety layer ------------------------------------------------------------------
+
+/// `\\?\C:\x` becomes `C:\x`, `\\?\UNC\s\x` becomes `\\s\x`, and `/` becomes `\` on Windows.
+fn strip_verbatim(s: &str) -> String {
+    let s = if cfg!(windows) { s.replace('/', "\\") } else { s.to_owned() };
+    if let Some(rest) = s.strip_prefix("\\\\?\\UNC\\") {
+        format!("\\\\{rest}")
+    } else if let Some(rest) = s.strip_prefix("\\\\?\\") {
+        rest.to_owned()
+    } else {
+        s
+    }
+}
+
+/// The path with `.` and `..` resolved lexically and no trailing separator, or `None` when it is
+/// not absolute or a `..` would climb above its root. The result has no `..` in it.
+fn lexnorm(p: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let text = strip_verbatim(&p.display().to_string());
+    let path = Path::new(&text);
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    let mut depth = 0usize;
+    for c in path.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir => out.push(c.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if depth == 0 {
+                    return None;
+                }
+                out.pop();
+                depth -= 1;
+            }
+            Component::Normal(n) => {
+                out.push(n);
+                depth += 1;
+            }
+        }
+    }
+    if out.components().any(|c| matches!(c, Component::ParentDir)) {
+        return None;
+    }
+    Some(out)
+}
+
+fn fold(s: &str) -> String {
+    s.to_lowercase().trim_end_matches('\\').to_owned()
+}
+
+/// The comparison key of the normalised path: lower case, no trailing separator.
+fn lexkey(p: &Path) -> Option<String> {
+    lexnorm(p).map(|n| fold(&n.display().to_string()))
+}
+
+/// The comparison key of the canonical (real) form, when the path exists.
+fn canon_key(p: &Path) -> Option<String> {
+    std::fs::canonicalize(p).ok().map(|c| fold(&strip_verbatim(&c.display().to_string())))
+}
+
+fn key_inside(path: &str, parent: &str) -> bool {
+    path == parent || path.starts_with(&format!("{parent}\\"))
+}
+
+/// Every form of this path used by the "refuse" checks: normalised, and canonical if different.
+/// A path that cannot be normalised contributes its folded text, so it is still compared.
+fn forms(p: &Path) -> Vec<String> {
+    let mut v = vec![lexkey(p).unwrap_or_else(|| fold(&strip_verbatim(&p.display().to_string())))];
+    if let Some(c) = canon_key(p) {
+        if !v.contains(&c) {
+            v.push(c);
+        }
+    }
+    v
+}
+
+/// Is `path` inside (or equal to) `parent` in ANY form? Used to refuse: it errs towards "yes".
+fn inside_any(path: &Path, parent: &Path) -> bool {
+    let parents = forms(parent);
+    forms(path).iter().any(|f| parents.iter().any(|q| key_inside(f, q)))
+}
+
+/// Is `path` inside (or equal to) `parent` in the normalised form AND, when it exists, in the
+/// canonical form too? Used to decide "ours": it errs towards "no".
+fn inside_all(path: &Path, parent: &Path) -> bool {
+    let (Some(a), Some(b)) = (lexkey(path), lexkey(parent)) else { return false };
+    if !key_inside(&a, &b) {
+        return false;
+    }
+    if std::fs::symlink_metadata(path).is_ok() {
+        return match (canon_key(path), canon_key(parent)) {
+            (Some(c), Some(d)) => key_inside(&c, &d),
+            _ => false,
+        };
+    }
+    true
+}
+
+/// Is this the same path in the normalised form?
+fn same_lex(a: &Path, b: &Path) -> bool {
+    matches!((lexkey(a), lexkey(b)), (Some(x), Some(y)) if x == y)
+}
+
+fn inside_lex(path: &Path, parent: &Path) -> bool {
+    matches!((lexkey(path), lexkey(parent)), (Some(x), Some(y)) if key_inside(&x, &y))
+}
+
+/// Is this path itself a symbolic link or a junction (any reparse point)? It is never followed.
+fn is_link(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        return meta.file_attributes() & REPARSE_POINT != 0;
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+fn is_plain_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).map(|m| m.is_file() && !is_link(path)).unwrap_or(false)
+}
+
+/// Refuse any target that is not an absolute, ordinary folder to delete: a drive root, the
+/// profile folder, the current folder, or a folder that contains the profile or the current folder.
+fn check_target(target: &Path, profile: &Path, cwd: &Path) -> Result<(), String> {
+    let shown = target.display();
+    let Some(norm) = lexnorm(target) else {
+        return Err(format!("{shown} is not an absolute path, or its `..` cannot be resolved"));
+    };
+    if norm.parent().is_none() {
+        return Err(format!("{shown} is a drive root"));
+    }
+    let tforms = forms(target);
+    if forms(profile).iter().any(|f| tforms.contains(f)) {
+        return Err(format!("{shown} is your profile folder"));
+    }
+    if inside_any(profile, target) {
+        return Err(format!("{shown} contains your profile folder"));
+    }
+    if inside_any(cwd, target) {
+        return Err(format!("{shown} is, or contains, the current folder; change to another folder first"));
+    }
+    Ok(())
+}
+
+/// May `path` be deleted as part of `boundary`? It must be inside the boundary (normalised, and
+/// canonical when it exists), the boundary must not be a link, and no link may lie on the way
+/// between the boundary and the path. The path itself may be a link: it is then removed as one.
+fn guard(boundary: &Path, path: &Path) -> Result<(), String> {
+    let (Some(nb), Some(np)) = (lexnorm(boundary), lexnorm(path)) else {
+        return Err(format!("{} cannot be normalised (relative, or a `..` that leaves its drive); refused", path.display()));
+    };
+    if !inside_lex(&np, &nb) {
+        return Err(format!("{} is outside {}; refused", np.display(), nb.display()));
+    }
+    if !same_lex(&np, &nb) {
+        if is_link(&nb) {
+            return Err(format!("{} is a link; nothing is removed through it", nb.display()));
+        }
+        let mut cur = np.parent();
+        while let Some(a) = cur {
+            if same_lex(a, &nb) || !inside_lex(a, &nb) {
+                break;
+            }
+            if is_link(a) {
+                return Err(format!("{} is a link on the way to {}; refused", a.display(), np.display()));
+            }
+            cur = a.parent();
+        }
+        if std::fs::symlink_metadata(&np).is_ok() && !is_link(&np) {
+            match (canon_key(&np), canon_key(&nb)) {
+                (Some(c), Some(d)) if key_inside(&c, &d) => {}
+                _ => return Err(format!("{} does not really lie inside {}; refused", np.display(), nb.display())),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Remove the link itself. What it points to is never touched. Only `walk` and `safe_remove` call it.
+fn remove_link(path: &Path) -> Result<(), String> {
+    std::fs::remove_dir(path)
+        .or_else(|_| std::fs::remove_file(path))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn retry<F: FnMut() -> io::Result<()>>(path: &Path, mut op: F) -> Result<(), String> {
+    for attempt in 0..4 {
+        match op() {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if attempt == 3 => return Err(format!("{}: {e}", path.display())),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(600)),
+        }
+    }
+    Ok(())
+}
+
+/// Remove one entry below `path` without ever following a link: a link goes as a link, a folder
+/// is walked (except for the paths in `keep` and the folders on the way to them), a file is
+/// deleted. Private: callers go through `safe_remove`, which has checked `path` first.
+fn walk(path: &Path, keep: &[PathBuf]) -> Result<(), String> {
+    if is_link(path) {
+        return remove_link(path);
+    }
+    if keep.iter().any(|k| same_lex(k, path)) {
+        return Ok(());
+    }
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    if !meta.is_dir() {
+        return retry(path, || std::fs::remove_file(path));
+    }
+    let mut failed = Vec::new();
+    match std::fs::read_dir(path) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                if let Err(e) = walk(&entry.path(), keep) {
+                    failed.push(e);
+                }
+            }
+        }
+        Err(e) => failed.push(format!("{}: {e}", path.display())),
+    }
+    if keep.iter().any(|k| inside_lex(k, path)) {
+        return if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) };
+    }
+    if let Err(e) = retry(path, || std::fs::remove_dir(path)) {
+        failed.push(e);
+    }
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+}
+
+/// THE delete function of `uninstall`: remove `path` (a file, a folder tree, or a link as a link)
+/// after `guard` has accepted it as part of `boundary`.
+fn safe_remove(boundary: &Path, path: &Path, keep: &[PathBuf]) -> Result<(), String> {
+    guard(boundary, path)?;
+    walk(path, keep)
+}
+
+/// Remove everything in `folder` except the program `keep_exe` (and the `keep` paths), walking
+/// without following links. Used for the folder that holds the running program.
+fn safe_remove_all_but(boundary: &Path, folder: &Path, keep_exe: Option<&Path>, keep: &[PathBuf]) -> Result<(), String> {
+    guard(boundary, folder)?;
+    if is_link(folder) {
+        return Err(format!("{} is a link; refused", folder.display()));
+    }
+    all_but(folder, keep_exe, keep)
+}
+
+fn all_but(folder: &Path, keep_exe: Option<&Path>, keep: &[PathBuf]) -> Result<(), String> {
+    let mut failed = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(folder) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if is_link(&p) {
+                if let Err(e) = remove_link(&p) {
+                    failed.push(e);
+                }
+                continue;
+            }
+            if keep_exe.is_some_and(|e| same_lex(e, &p)) {
+                continue;
+            }
+            let r = if keep_exe.is_some_and(|e| inside_lex(e, &p)) { all_but(&p, keep_exe, keep) } else { walk(&p, keep) };
+            if let Err(e) = r {
+                failed.push(e);
+            }
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+}
+
+/// Remove `folder` if it is empty. Never a link; never a non-empty folder.
+fn safe_remove_empty_dir(folder: &Path) {
+    if guard(folder, folder).is_ok() && !is_link(folder) {
+        let _ = std::fs::remove_dir(folder);
+    }
+}
+
+/// Why a data folder outside memb's folders may not be touched, or `None` when it is a plain
+/// folder (not a link, no link or alias on the way) that holds memb's own files.
+fn custom_refusal(folder: &Path) -> Option<String> {
+    let Some(norm) = lexnorm(folder) else {
+        return Some("is not an absolute path, or its `..` cannot be resolved".into());
+    };
+    if is_link(&norm) || is_link(folder) {
+        return Some("is a link (a junction or symbolic link), not a data folder".into());
+    }
+    if let Some(real) = canon_key(&norm) {
+        if Some(&real) != lexkey(&norm).as_ref() {
+            return Some(format!("is reached through a link or alias (it really is {real})"));
+        }
+    }
+    if !(is_plain_file(&norm.join("memory.redb")) || is_plain_file(&norm.join("config.toml"))) {
+        // An empty reason means "fine, but it holds none of memb's files".
+        return Some(String::new());
+    }
+    None
+}
+
+/// Work out what an uninstall would remove, from the profile and environment of this process.
+/// `also_env` adds `MEMB_SCROLL_CAPTURE` and `MEMB_NO_MEMORY` to the variables removed.
+pub fn plan_uninstall(resolved: &Resolved, also_env: bool) -> Plan {
+    let mut plan = Plan::default();
+    // Only memb's own task name is ever unregistered (see `valid_task_name`).
+    match task_name() {
+        Ok(name) => {
+            if task_exists(&name) {
+                plan.task = Some(name);
+            }
+        }
+        Err(e) => eprintln!("memb: not touching any scheduled task: {e}"),
+    }
+    let exists = |p: &PathBuf| std::fs::symlink_metadata(p).is_ok();
+    let home = memb_home().and_then(|p| lexnorm(&p)).filter(exists);
+    let legacy = legacy_folder().and_then(|p| lexnorm(&p)).filter(exists);
+    let covered = |p: &Path| home.as_ref().is_some_and(|h| inside_all(p, h)) || legacy.as_ref().is_some_and(|l| inside_all(p, l));
+    // MEMB_DATA_DIR only when it points into a folder being deleted. Everything else is listed.
+    if let Some(value) = user_env_get("MEMB_DATA_DIR") {
+        if covered(Path::new(&value)) {
+            plan.vars.push(("MEMB_DATA_DIR".into(), value));
+        } else {
+            plan.foreign_vars.push(("MEMB_DATA_DIR".into(), value));
+        }
+    }
+    for name in ["MEMB_SCROLL_CAPTURE", "MEMB_NO_MEMORY"] {
+        if let Some(value) = user_env_get(name) {
+            if also_env {
+                plan.vars.push((name.into(), value));
+            } else {
+                plan.foreign_vars.push((name.into(), value));
+            }
+        }
+    }
+    // A secrets folder is listed only when no link lies on the way to it.
+    for base in [home.as_ref(), legacy.as_ref()].into_iter().flatten() {
+        if is_link(base) {
+            continue;
+        }
+        for candidate in [base.join("secrets"), base.join("data").join("secrets")] {
+            let via_link = candidate.parent().is_some_and(|p| !same_lex(p, base) && is_link(p)) || is_link(&candidate);
+            if candidate.is_dir() && !via_link {
+                plan.secrets.push(candidate);
+            }
+        }
+    }
+    let root = &resolved.root;
+    if !covered(root) && std::fs::symlink_metadata(root).is_ok() {
+        let shown = lexnorm(root).unwrap_or_else(|| root.clone());
+        if resolved.source == Source::Env {
+            plan.custom_label = " (MEMB_DATA_DIR)".into();
+        }
+        // The raw value is vetted (a `..` that runs through a link resolves differently on disk
+        // than in the normalised text).
+        match custom_refusal(root) {
+            None => plan.custom = Some((shown, true)),
+            Some(why) => {
+                if !why.is_empty() {
+                    plan.custom_note = Some(why);
+                }
+                plan.custom = Some((shown, false));
+            }
+        }
+    }
+    plan.home = home;
+    plan.legacy = legacy;
+    plan
+}
+
+fn print_plan(plan: &Plan, header: &str, data_dir_too: bool) {
+    println!("{header}");
+    if let Some(t) = &plan.task {
+        println!("  scheduled task {t} (stopped, then removed)");
+    }
+    for (name, value) in &plan.vars {
+        println!("  user environment variable {name} (= {value})");
+    }
+    for (label, folder) in [("", &plan.home), ("the old data folder ", &plan.legacy)] {
+        if let Some(f) = folder {
+            if is_link(f) {
+                println!("  {label}{} (a link: only the link is removed, never what it points to)", f.display());
+            } else if label.is_empty() {
+                println!("  folder {} (data, bin, models, config.toml: everything in it; links inside are removed as links)", f.display());
+            } else {
+                println!("  folder {} ({label}everything in it; links inside are removed as links)", f.display());
+            }
+        }
+    }
+    if let Some((folder, true)) = &plan.custom {
+        if data_dir_too {
+            println!("  memb's own files in {} (memory.redb, config.toml, models and the like; nothing else in it)", folder.display());
+        }
+    }
+    if plan.task.is_none() && plan.vars.is_empty() && plan.home.is_none() && plan.legacy.is_none() && !(data_dir_too && matches!(plan.custom, Some((_, true)))) {
+        println!("  nothing: no memb task, variable or folder was found");
+    }
+    if !plan.secrets.is_empty() {
+        println!("Kept unless you confirm separately (may hold your own files, such as a Snowflake key):");
+        for s in &plan.secrets {
+            println!("  {}", s.display());
+        }
+    }
+    for (name, value) in &plan.foreign_vars {
+        println!("Found, not set by memb, not removed: {name}={value}; remove it yourself or pass --also-env (that removes MEMB_SCROLL_CAPTURE and MEMB_NO_MEMORY only){}", if name == "MEMB_DATA_DIR" { "; this one points outside memb's folders" } else { "" });
+    }
+    match &plan.custom {
+        Some((folder, true)) if !data_dir_too => println!("Not removed: the data folder {} is outside memb's folders{} but holds memb's own files; pass --data-dir-too to remove those files (only them).", folder.display(), plan.custom_label),
+        Some((folder, false)) => match &plan.custom_note {
+            Some(why) => println!("Not removed: the data folder {}{} {why}; memb will not delete anything in it.", folder.display(), plan.custom_label),
+            None => println!("Not removed: the data folder {} is outside memb's folders and holds none of memb's files (memory.redb, config.toml); memb will not delete it.", folder.display()),
+        },
+        _ => {}
+    }
+}
+
+fn read_answer(input: &mut dyn BufRead) -> String {
+    let mut line = String::new();
+    let _ = input.read_line(&mut line);
+    // Windows PowerShell can prefix what it pipes with a UTF-8 byte order mark; that is not part
+    // of what the user typed.
+    line.trim_start_matches('\u{feff}').trim().to_owned()
+}
+
+fn refuse(reason: &str) -> i32 {
+    eprintln!("memb: uninstall refused: {reason}");
+    1
+}
+
+/// Start `cmd` to remove `folder` after this program has exited. Detached from this process's
+/// console and, if the parent allows it, from its job object (a job that is closed when the
+/// launcher exits would otherwise kill the helper before it finishes).
+#[cfg(windows)]
+fn spawn_deferred_removal(folder: &Path) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    // The folder goes into a cmd command line, where `%`, `^`, `&`, `|`, `<`, `>`, `!` and `"` are
+    // still special inside quotes; a folder name that has any of them is deleted by hand instead.
+    if folder.display().to_string().chars().any(|c| "%^&|<>!\"".contains(c)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "the folder name contains a character cmd.exe would interpret"));
+    }
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    // The command string is passed raw: cmd does not understand the backslash-escaped quotes
+    // that the standard argument quoting would produce around a path with spaces.
+    let line = format!("\"ping -n 4 127.0.0.1 >nul & rmdir /s /q \"{}\"\"", folder.display());
+    let start = |flags: u32| {
+        Command::new("cmd.exe")
+            .arg("/C")
+            .raw_arg(&line)
+            .creation_flags(flags)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+    };
+    start(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
+        .or_else(|_| start(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW))
+}
+
+#[cfg(not(windows))]
+fn spawn_deferred_removal(_folder: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// `memb uninstall [--yes] [--also-env] [--data-dir-too]`. A dry run unless `--yes`, which then
+/// asks for a typed word.
+pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRead) -> i32 {
+    let (mut yes, mut also_env, mut data_dir_too) = (false, false, false);
+    for arg in args {
+        match arg.as_str() {
+            "--yes" => yes = true,
+            "--also-env" => also_env = true,
+            "--data-dir-too" => data_dir_too = true,
+            _ => {
+                eprintln!("{UNINSTALL_USAGE}");
+                return 2;
+            }
+        }
+    }
+    let (Some(profile_raw), Some(local_raw)) = (absolute_env("USERPROFILE"), absolute_env("LOCALAPPDATA")) else {
+        return refuse(&format!(
+            "USERPROFILE and LOCALAPPDATA must both be set to absolute folders (USERPROFILE={:?}, LOCALAPPDATA={:?}); memb will not guess which folder to delete",
+            env::var("USERPROFILE").unwrap_or_default(),
+            env::var("LOCALAPPDATA").unwrap_or_default()
+        ));
+    };
+    for (name, raw) in [("USERPROFILE", &profile_raw), ("LOCALAPPDATA", &local_raw)] {
+        if raw.components().any(|c| matches!(c, std::path::Component::ParentDir)) || lexnorm(raw).is_none() {
+            return refuse(&format!("{name}={} contains `..` or cannot be normalised; memb will not guess which folder to delete", raw.display()));
+        }
+    }
+    let Some(profile) = lexnorm(&profile_raw) else { return refuse("USERPROFILE cannot be normalised") };
+    let Some(cwd) = env::current_dir().ok().and_then(|c| lexnorm(&c)) else {
+        return refuse("the current folder cannot be determined");
+    };
+    let plan = plan_uninstall(resolved, also_env);
+    let mut targets: Vec<&Path> = plan.home.iter().chain(plan.legacy.iter()).map(PathBuf::as_path).collect();
+    targets.extend(plan.secrets.iter().map(PathBuf::as_path));
+    if data_dir_too {
+        if let Some((folder, _)) = &plan.custom {
+            targets.push(folder);
+        }
+    }
+    for target in targets {
+        if let Err(e) = check_target(target, &profile, &cwd) {
+            return refuse(&e);
+        }
+    }
+    let removes_custom = data_dir_too && matches!(plan.custom, Some((_, true)));
+    if data_dir_too && !removes_custom {
+        return refuse(&match &plan.custom_note {
+            Some(why) => format!("--data-dir-too: the data folder{} {why}; nothing in it is removed", plan.custom_label),
+            None => "--data-dir-too only applies to a data folder outside memb's folders that holds memb's own files (memory.redb or config.toml); there is none here".into(),
+        });
+    }
+    if !yes {
+        print_plan(&plan, "memb uninstall (dry run: nothing was removed). It would remove:", data_dir_too);
+        println!("To remove it for real: memb uninstall --yes (you will be asked to type DELETE).");
+        println!("Hosts keep their own copy of the plugin: remove memb from Claude, Codex and Antigravity there.");
+        return 0;
+    }
+    print_plan(&plan, "memb uninstall will remove:", data_dir_too);
+    print!("Type DELETE to remove all of the above permanently: ");
+    let _ = io::stdout().flush();
+    if read_answer(input) != "DELETE" {
+        println!("Cancelled; nothing was removed.");
+        return 1;
+    }
+    let mut delete_secrets = false;
+    if !plan.secrets.is_empty() {
+        print!("Also delete the secrets folder(s) listed above? Type DELETE-SECRETS to delete them, anything else keeps them: ");
+        let _ = io::stdout().flush();
+        delete_secrets = read_answer(input) == "DELETE-SECRETS";
+    }
+    let keep: Vec<PathBuf> = if delete_secrets { Vec::new() } else { plan.secrets.clone() };
+    let mut problems: Vec<String> = Vec::new();
+
+    if let Some(task) = &plan.task {
+        match task_ps(
+            "Stop-ScheduledTask -TaskName $env:MEMB_PS_TASK -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName $env:MEMB_PS_TASK -Confirm:$false",
+            task,
+        ) {
+            Ok((true, _)) => println!("removed the scheduled task {task}"),
+            Ok((false, text)) => problems.push(format!("scheduled task {task}: {}", first_line(&text))),
+            Err(e) => problems.push(format!("scheduled task {task}: {e}")),
+        }
+    }
+    // Stop the daemon and embedding service that run from inside the folders being removed.
+    // Processes started from anywhere else (a host's plugin copy) are left alone.
+    for folder in [plan.home.as_ref(), plan.legacy.as_ref()].into_iter().flatten() {
+        if cfg!(windows) && !scheduler_off() && !is_link(folder) {
+            let pid = std::process::id().to_string();
+            let _ = ps(
+                "Get-CimInstance Win32_Process -Filter \"Name='memb.exe'\" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($env:MEMB_PS_PATH, [StringComparison]::OrdinalIgnoreCase) -and $_.ProcessId -ne [int]$env:MEMB_PS_PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
+                // With a trailing separator, so a sibling such as `.memberBerries-old` never matches.
+                &[("MEMB_PS_PATH", &format!("{}\\", folder.display().to_string().trim_end_matches('\\'))), ("MEMB_PS_PID", &pid)],
+            );
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(if plan.home.is_some() || plan.legacy.is_some() { 800 } else { 0 }));
+    for (name, _) in &plan.vars {
+        match user_env_remove(name) {
+            Ok(()) => println!("removed the user environment variable {name}"),
+            Err(e) => problems.push(format!("variable {name}: {e}")),
+        }
+    }
+    let exe = env::current_exe().ok();
+    let mut deferred: Option<PathBuf> = None;
+    for folder in [plan.home.as_ref(), plan.legacy.as_ref()].into_iter().flatten() {
+        if is_link(folder) {
+            match safe_remove(folder, folder, &[]) {
+                Ok(()) => println!("removed the link {} (what it points to is untouched)", folder.display()),
+                Err(e) => problems.push(e),
+            }
+            continue;
+        }
+        let running_inside = exe.as_ref().is_some_and(|e| inside_any(e, folder));
+        if running_inside {
+            // This program lives in the folder: remove everything else now, the rest after exit.
+            if let Err(e) = guard(folder, folder) {
+                problems.push(e);
+                continue;
+            }
+            deferred = Some(folder.clone());
+            if let Ok(entries) = std::fs::read_dir(folder) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    let holds_exe = exe.as_ref().is_some_and(|e| inside_lex(e, &p)) && !is_link(&p);
+                    let r = if holds_exe {
+                        // The folder holding this program: everything in it except the program.
+                        safe_remove_all_but(folder, &p, exe.as_deref(), &keep)
+                    } else {
+                        safe_remove(folder, &p, &keep)
+                    };
+                    if let Err(e) = r {
+                        problems.push(e);
+                    }
+                }
+            }
+            continue;
+        }
+        match safe_remove(folder, folder, &keep) {
+            Ok(()) => {
+                if std::fs::symlink_metadata(folder).is_ok() {
+                    println!("kept parts of {} (the secrets folder you chose to keep)", folder.display());
+                } else {
+                    println!("removed {}", folder.display());
+                }
+            }
+            Err(e) => problems.push(e),
+        }
+    }
+    if removes_custom {
+        if let Some((folder, _)) = &plan.custom {
+            // Re-check right before touching it: still a plain folder, still holding memb's files.
+            match custom_refusal(folder) {
+                Some(why) => problems.push(format!("{} {why}; nothing in it was removed", folder.display())),
+                None => {
+                    for name in OWN_ENTRIES {
+                        if let Err(e) = safe_remove(folder, &folder.join(name), &[]) {
+                            problems.push(e);
+                        }
+                    }
+                    safe_remove_empty_dir(folder);
+                    if std::fs::symlink_metadata(folder).is_ok() {
+                        println!("removed memb's own files from {}; other files in it were left", folder.display());
+                    } else {
+                        println!("removed memb's own files and the then-empty folder {}", folder.display());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(folder) = deferred {
+        if keep.is_empty() {
+            // Same check as for every other delete: still a plain folder inside itself, no link.
+            if guard(&folder, &folder).is_ok() && !is_link(&folder) {
+                match spawn_deferred_removal(&folder) {
+                    Ok(()) => println!("{} holds this program and is removed a few seconds after it exits", folder.display()),
+                    Err(e) => problems.push(format!("{}: cannot start the removal after exit ({e}); delete it by hand", folder.display())),
+                }
+            }
+        } else {
+            println!("{} holds this program and the secrets folder you kept; delete it by hand when you are done", folder.display());
+        }
+    }
+    if problems.is_empty() {
+        println!("Done. Remove memb from Claude, Codex and Antigravity in those apps.");
+        0
+    } else {
+        eprintln!("memb: uninstall left some things in place (close the hosts that use memb, then run `memb uninstall --yes` again):");
+        for p in problems {
+            eprintln!("  {p}");
+        }
+        1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str) -> Option<PathBuf> {
+        Some(PathBuf::from(s))
+    }
+
+    #[test]
+    fn data_folder_order_is_env_then_user_folder_then_old_store() {
+        let tmp = std::env::temp_dir().join(format!("memb_resolve_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (profile, local) = (tmp.join("profile"), tmp.join("local"));
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::create_dir_all(local.join("memberBerries")).unwrap();
+        let env_dir = p("D:\\fixed");
+        let r = resolve(env_dir, Some(profile.clone()), Some(local.clone()), true).unwrap();
+        assert_eq!((r.root.as_path(), r.source), (Path::new("D:\\fixed"), Source::Env));
+        // No database in the old folder: the per-user folder is chosen (and created on first run).
+        let r = resolve(None, Some(profile.clone()), Some(local.clone()), true).unwrap();
+        assert_eq!(r.source, Source::UserDefault);
+        assert_eq!(r.root, profile.join(".memberBerries").join("data"));
+        // A database in the old folder and no per-user folder yet: keep using the old one.
+        std::fs::write(local.join("memberBerries").join("memory.redb"), b"x").unwrap();
+        let r = resolve(None, Some(profile.clone()), Some(local.clone()), true).unwrap();
+        assert_eq!((r.root.clone(), r.source), (local.join("memberBerries"), Source::Legacy));
+        // Once the per-user folder exists it wins, so a migration is never undone by the old store.
+        std::fs::create_dir_all(profile.join(".memberBerries").join("data")).unwrap();
+        let r = resolve(None, Some(profile.clone()), Some(local.clone()), true).unwrap();
+        assert_eq!(r.source, Source::UserDefault);
+        // Off Windows nothing changes; with neither folder known it is an error.
+        let r = resolve(None, Some(profile), Some(local.clone()), false).unwrap();
+        assert_eq!((r.root, r.source), (local.join("memberBerries"), Source::Legacy));
+        assert!(resolve(None, None, None, true).is_err());
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn editing_keeps_comments_and_replaces_inserts_and_removes() {
+        let text = "# top\n[scroll]   # chat\ncapture = true   # on by default\nmax_messages = 90\n\n[curator]\ndaemon_enabled = true # keep this comment\n";
+        let off = set_key(text, "scroll.capture", "false").unwrap();
+        assert!(off.contains("capture = false # on by default\n"), "{off}");
+        assert!(off.contains("# top\n[scroll]   # chat\n"), "comments and headers survive: {off}");
+        // A key that is not there yet goes right under its table; a table that is not there is appended.
+        let added = set_key(text, "scroll.min_prompt_chars", "50").unwrap();
+        assert!(added.contains("[scroll]   # chat\nmin_prompt_chars = 50\ncapture = true"), "{added}");
+        let table = set_key(text, "embeddings.auto_download", "true").unwrap();
+        assert!(table.ends_with("\n[embeddings]\nauto_download = true\n"), "{table}");
+        // Unsetting removes only that line; unsetting a missing key changes nothing.
+        let gone = unset_key(text, "scroll.max_messages").unwrap();
+        assert!(!gone.contains("max_messages") && gone.contains("capture = true"));
+        assert_eq!(unset_key(text, "scroll.retain_tail").unwrap(), text);
+        // CRLF files stay CRLF.
+        let crlf = "[scroll]\r\ncapture = true\r\n";
+        assert_eq!(set_key(crlf, "scroll.capture", "false").unwrap(), "[scroll]\r\ncapture = false\r\n");
+        // A '#' inside a quoted value is not a comment; a value that spans lines is refused.
+        let quoted = "[curator]\ncli_command = \"a # b\"  # note\n";
+        assert_eq!(set_key(quoted, "curator.cli_command", "\"x\"").unwrap(), "[curator]\ncli_command = \"x\" # note\n");
+        assert!(set_key("[scroll]\nignore_dirs = [\n  \"a\",\n]\n", "scroll.ignore_dirs", "[]").is_err());
+        assert!(set_key("[scroll]\n", "curator.cli_command", "\"x\"\n[evil]\ny = 1").is_err(), "a line break in a value is refused");
+        assert!(set_key("[scroll]\n", "curator.cli_command", "\"x\"\r[evil]").is_err());
+        // Typed text becomes the right TOML value.
+        assert_eq!(to_literal("true"), "true");
+        assert_eq!(to_literal("42"), "42");
+        assert_eq!(to_literal("0.5"), "0.5");
+        assert_eq!(to_literal("a b"), "\"a b\"");
+        assert_eq!(to_literal("C:\\x"), "\"C:\\\\x\"");
+        assert_eq!(to_literal("[\"a\"]"), "[\"a\"]");
+    }
+
+    #[test]
+    fn the_generated_config_is_the_example_with_the_model_download_on() {
+        let generated = generated_config();
+        let cfg = Config::parse(&generated).unwrap();
+        let mut expected = Config::default();
+        expected.embeddings.auto_download = true;
+        assert_eq!(cfg, expected);
+        assert!(cfg.scroll.capture && cfg.curator.daemon_enabled && !cfg.curator.auto_apply);
+        assert!(generated.contains("# memb config.toml"), "the comments stay");
+    }
+
+    #[test]
+    fn config_set_refuses_what_the_validation_refuses() {
+        let tmp = std::env::temp_dir().join(format!("memb_config_cmd_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let run = |args: &[&str]| run_config(&tmp, &args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(run(&["set", "scroll.capture", "false"]), 0);
+        let text = std::fs::read_to_string(tmp.join("config.toml")).unwrap();
+        assert!(text.contains("capture = false") && text.contains("# memb config.toml"), "first write starts from the commented file");
+        // Out of range, wrong type and unknown settings are refused and the file is untouched.
+        assert_eq!(run(&["set", "scroll.max_messages", "5"]), 1);
+        assert_eq!(run(&["set", "scroll.capture", "maybe"]), 1);
+        assert_eq!(run(&["set", "scroll.captrue", "true"]), 1);
+        assert_eq!(std::fs::read_to_string(tmp.join("config.toml")).unwrap(), text);
+        assert_eq!(run(&["set", "scroll.max_messages", "120"]), 0);
+        assert_eq!(run(&["unset", "scroll.max_messages"]), 0);
+        assert!(!std::fs::read_to_string(tmp.join("config.toml")).unwrap().contains("max_messages = 120"));
+        assert_eq!(run(&["get", "scroll.capture"]), 0);
+        assert_eq!(run(&["list"]), 0);
+        assert_eq!(run(&["bogus"]), 2);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_typed_answer_ignores_a_byte_order_mark_and_line_ending() {
+        for input in ["DELETE\n", "DELETE\r\n", "\u{feff}DELETE\r\n", "  DELETE  \n"] {
+            assert_eq!(read_answer(&mut input.as_bytes()), "DELETE", "{input:?}");
+        }
+        assert_eq!(read_answer(&mut "".as_bytes()), "");
+        assert_ne!(read_answer(&mut "delete\n".as_bytes()), "DELETE", "the word is case-sensitive");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn normalising_resolves_dots_separators_prefixes_and_case_and_rejects_what_it_cannot() {
+        let n = |t: &str| lexnorm(Path::new(t)).map(|p| p.display().to_string());
+        assert_eq!(n(r"C:\a\.\b\..\c\").as_deref(), Some(r"C:\a\c"));
+        assert_eq!(n(r"c:/a//b/").as_deref(), Some(r"c:\a\b"));
+        assert_eq!(n(r"\\?\C:\a\b").as_deref(), Some(r"C:\a\b"));
+        assert_eq!(n(r"\\?\UNC\srv\share\x").as_deref(), Some(r"\\srv\share\x"));
+        assert_eq!(n(r"C:\a\..\..\b"), None, "a `..` above the drive root");
+        assert_eq!(n(r"C:\..\b"), None);
+        assert_eq!(n(r"a\b"), None, "relative");
+        assert_eq!(n(r"C:\a\..").as_deref(), Some(r"C:\"));
+        assert_eq!(lexkey(Path::new(r"C:\Users\U\.memberBerries\..\Documents\Work")), lexkey(Path::new(r"c:/users/u/documents/work/")));
+        let home = Path::new(r"C:\Users\u\.memberBerries");
+        assert!(!inside_all(Path::new(r"C:\Users\u\.memberBerries\..\Documents\Work"), home), "a `..` that leaves the folder");
+        assert!(inside_all(Path::new(r"C:\USERS\U\.MemberBerries\data\"), home));
+        assert!(!inside_all(Path::new(r"C:\Users\u\.memberBerriesX"), home), "a sibling with the same prefix");
+        assert!(!inside_all(Path::new("data"), home), "relative");
+    }
+
+    #[test]
+    fn the_user_environment_stand_in_is_compiled_out_of_release_builds() {
+        // (Never call user_env_remove here: without the seam it would touch the real variables.)
+        let tmp = std::env::temp_dir().join(format!("memb_seam_{}.txt", std::process::id()));
+        std::env::set_var("MEMB_FAKE_USER_ENV", &tmp);
+        assert_eq!(fake_user_env().is_some(), cfg!(debug_assertions), "only debug builds have the seam");
+        std::env::remove_var("MEMB_FAKE_USER_ENV");
+    }
+
+    #[test]
+    fn task_names_are_exactly_memberberriesdaemon_or_that_with_a_short_safe_suffix() {
+        for good in ["MemberBerriesDaemon", "MemberBerriesDaemon-test-x", "MemberBerriesDaemon-A_b-9"] {
+            assert!(valid_task_name(good).is_ok(), "{good}");
+        }
+        let long = format!("MemberBerriesDaemon-{}", "a".repeat(41));
+        let ok40 = format!("MemberBerriesDaemon-{}", "a".repeat(40));
+        assert!(valid_task_name(&long).is_err() && valid_task_name(&ok40).is_ok());
+        for bad in [
+            "", "Memb", "MembershipQA_T056", "MemberBerriesDaemonX", "MemberBerriesDaemon-", "memberberriesdaemon", "MemberBerriesDaemon-a b",
+            "MemberBerriesDaemon-*", "MemberBerries*", "MemberBerriesDaemon-..", "MemberBerriesDaemon-a/b", "MemberBerriesDaemon-a\\b",
+            "MemberBerriesDaemon-a\"b", "MemberBerriesDaemon-a'b", "MemberBerriesDaemon-a;b", "MemberBerriesDaemon-a$b", "MemberBerriesDaemon-a`b",
+            "MemberBerriesDaemon-\u{212a}", "MemberBerriesDaemon-\u{13a0}", "MemberBerriesDaemon\n", "MemberBerriesDaemon-a\n", " MemberBerriesDaemon",
+            "MemberBerriesDaemon ", "\u{ff2d}emberBerriesDaemon", "MemberBerriesDaemon-\u{e9}",
+        ] {
+            assert!(valid_task_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn the_deferred_removal_helper_refuses_a_folder_name_cmd_would_interpret() {
+        for name in ["C:\\x\\%TEMP%", "C:\\x\\a&b", "C:\\x\\a^b", "C:\\x\\a|b", "C:\\x\\a!b"] {
+            let e = spawn_deferred_removal(Path::new(name)).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_guard_accepts_only_paths_inside_the_boundary_with_no_link_on_the_way() {
+        let tmp = std::env::temp_dir().join(format!("memb_guard_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let boundary = tmp.join("home");
+        std::fs::create_dir_all(boundary.join("data")).unwrap();
+        std::fs::create_dir_all(tmp.join("outside")).unwrap();
+        assert!(guard(&boundary, &boundary).is_ok());
+        assert!(guard(&boundary, &boundary.join("data").join("memory.redb")).is_ok());
+        assert!(guard(&boundary, &tmp.join("outside")).unwrap_err().contains("outside"));
+        assert!(guard(&boundary, &boundary.join("..").join("outside")).unwrap_err().contains("outside"), "`..` is resolved before the comparison");
+        assert!(guard(&boundary, Path::new("relative")).unwrap_err().contains("cannot be normalised"));
+        assert!(guard(Path::new("relative"), &boundary).is_err());
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_delete_target_must_be_an_ordinary_absolute_folder_away_from_the_profile_and_cwd() {
+        let profile = Path::new(r"C:\Users\u");
+        let cwd = Path::new(r"C:\work\here");
+        let check = |t: &str| check_target(Path::new(t), profile, cwd);
+        assert!(check(r"C:\Users\u\.memberBerries").is_ok());
+        assert!(check(r"C:\Users\u\AppData\Local\memberBerries").is_ok());
+        assert!(check("memberBerries").unwrap_err().contains("not an absolute path"));
+        assert!(check(r"C:\").unwrap_err().contains("drive root"));
+        assert!(check(r"C:\Users\u").unwrap_err().contains("profile folder"));
+        assert!(check(r"c:/users/U/").unwrap_err().contains("profile folder"), "case and slashes do not matter");
+        assert!(check(r"C:\Users").unwrap_err().contains("contains your profile folder"));
+        assert!(check(r"C:\work\here").unwrap_err().contains("current folder"));
+        assert!(check(r"C:\work").unwrap_err().contains("current folder"), "an ancestor of the current folder");
+        assert!(check(r"C:\work\other").is_ok());
+        // Absolute environment values only; an empty or relative one counts as unset.
+        std::env::set_var("MEMB_TEST_ABS", "");
+        assert!(absolute_env("MEMB_TEST_ABS").is_none());
+        std::env::set_var("MEMB_TEST_ABS", "relative");
+        assert!(absolute_env("MEMB_TEST_ABS").is_none());
+        std::env::set_var("MEMB_TEST_ABS", if cfg!(windows) { r"C:\x" } else { "/x" });
+        assert!(absolute_env("MEMB_TEST_ABS").is_some());
+        std::env::remove_var("MEMB_TEST_ABS");
+        // An ordinary folder and a missing path are not links.
+        assert!(!is_link(&std::env::temp_dir()) && !is_link(Path::new("no-such-path-xyz")));
+    }
+
+    #[test]
+    fn the_notice_is_printed_once_and_only_for_the_per_user_folder() {
+        let tmp = std::env::temp_dir().join(format!("memb_first_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let root = tmp.join("data");
+        let r = Resolved { root: root.clone(), source: Source::UserDefault };
+        // The scheduler is off for tests (no real task is ever touched from a unit test).
+        std::env::set_var("MEMB_NO_TASK_SETUP", "1");
+        let notice = first_run_if_needed(&r).expect("first run prints a notice");
+        assert!(notice.contains("session capture is ON") && notice.contains("curation is ON") && notice.contains("memb uninstall"), "{notice}");
+        assert!(notice.contains("memb config set scroll.capture false"), "{notice}");
+        assert!(root.join("config.toml").is_file() && root.join(MARKER).is_file());
+        assert!(first_run_if_needed(&r).is_none(), "once only");
+        // A folder the user chose (MEMB_DATA_DIR) or the old store is left exactly as it is.
+        let env = Resolved { root: tmp.join("env"), source: Source::Env };
+        assert!(first_run_if_needed(&env).is_none() && !tmp.join("env").exists());
+        let legacy = Resolved { root: tmp.join("legacy"), source: Source::Legacy };
+        assert!(first_run_if_needed(&legacy).is_none() && !tmp.join("legacy").exists());
+        std::env::remove_var("MEMB_NO_TASK_SETUP");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+}
