@@ -258,6 +258,19 @@ fn main() {
         }
     }
     if args.first().is_some_and(|a| a == "daemon") {
+        if matches!(args.as_slice(), [_, sub] if sub == "install-exe") {
+            match stable_bin_dir().and_then(|bin| install_stable_exe(&bin)) {
+                Ok((dest, changed)) => {
+                    println!("{} {}", if changed { "Installed" } else { "Already in place:" }, dest.display());
+                    println!("Point the scheduled task at it with: scripts\\install-daemon-task.ps1 -Repoint (or without -Repoint to register it).");
+                }
+                Err(reason) => {
+                    eprintln!("memb: daemon install-exe failed: {reason}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
         let mirror_root = match args.as_slice() {
             [_] => None,
             [_, flag, path] if flag == "--mirror-out" => Some(PathBuf::from(path)),
@@ -1041,6 +1054,58 @@ fn hook(event: &str, cli: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Where the scheduled task's copy of memb lives: `MEMB_BIN_DIR` if set, otherwise
+/// `%USERPROFILE%\.memberBerries\bin` on Windows (`<data dir>/bin` elsewhere). Deliberately not
+/// under `%LOCALAPPDATA%`: a packaged app (the Claude desktop app is one) has its writes there
+/// redirected into its own package folder, where Task Scheduler cannot see them.
+fn stable_bin_dir() -> Result<PathBuf, String> {
+    if let Some(dir) = env::var_os("MEMB_BIN_DIR") {
+        let dir = PathBuf::from(dir);
+        return if dir.is_absolute() { Ok(dir) } else { Err("MEMB_BIN_DIR must be an absolute path".into()) };
+    }
+    if cfg!(windows) {
+        let home = env::var_os("USERPROFILE").ok_or_else(|| "no USERPROFILE; set MEMB_BIN_DIR".to_string())?;
+        return Ok(PathBuf::from(home).join(".memberBerries").join("bin"));
+    }
+    Ok(data_root()?.join("bin"))
+}
+
+/// Copy the running executable to `<bin>/memb(.exe)`, a location that survives plugin updates and
+/// rebuilds, so the scheduled task has a stable program to run. Returns the path and whether
+/// anything changed. A running copy cannot be overwritten on Windows but can be renamed, so the
+/// old file is moved aside first.
+fn install_stable_exe(bin: &Path) -> Result<(PathBuf, bool), String> {
+    let src = env::current_exe().map_err(|_| "cannot locate this executable".to_string())?;
+    std::fs::create_dir_all(bin).map_err(|e| format!("cannot create {}: {e}", bin.display()))?;
+    let name = if cfg!(windows) { "memb.exe" } else { "memb" };
+    let dest = bin.join(name);
+    if let (Ok(a), Ok(b)) = (src.canonicalize(), dest.canonicalize()) {
+        if a == b {
+            return Ok((dest, false));
+        }
+    }
+    let staged = bin.join(format!("{name}.new"));
+    let old = bin.join(format!("{name}.old"));
+    std::fs::copy(&src, &staged).map_err(|e| format!("cannot copy to {}: {e}", staged.display()))?;
+    let _ = std::fs::remove_file(&old);
+    let had_old = dest.exists();
+    if had_old {
+        std::fs::rename(&dest, &old).map_err(|e| {
+            let _ = std::fs::remove_file(&staged);
+            format!("cannot move the existing {} aside: {e}", dest.display())
+        })?;
+    }
+    if let Err(e) = std::fs::rename(&staged, &dest) {
+        if had_old {
+            let _ = std::fs::rename(&old, &dest);
+        }
+        let _ = std::fs::remove_file(&staged);
+        return Err(format!("cannot place {}: {e}", dest.display()));
+    }
+    let _ = std::fs::remove_file(&old);
+    Ok((dest, true))
 }
 
 fn data_root() -> Result<PathBuf, String> {

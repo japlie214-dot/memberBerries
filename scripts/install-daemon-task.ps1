@@ -28,17 +28,27 @@
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    # Absolute path of memb.exe (it must already exist).
-    [Parameter(Mandatory = $true)]
+    # Absolute path of memb.exe (it must already exist). Default: the stable copy that
+    # `memb daemon install-exe` writes, %USERPROFILE%\.memberBerries\bin\memb.exe (MEMB_BIN_DIR
+    # overrides the folder). Not under %LOCALAPPDATA%: a packaged app's writes there are redirected
+    # to its package folder, where Task Scheduler cannot see them.
     [string] $ExePath,
     # Optional existing directory for the daemon's Obsidian mirror (`daemon --mirror-out`).
     [string] $MirrorOut,
     [string] $TaskName = "MemberBerriesDaemon",
     # Overwrite an existing task of the same name.
-    [switch] $Replace
+    [switch] $Replace,
+    # Only change which program an existing task runs (keeps its trigger, settings and
+    # arguments). Use after `memb daemon install-exe` put a newer copy in place.
+    [switch] $Repoint
 )
 
 $ErrorActionPreference = "Stop"
+
+if (-not $ExePath) {
+    $binDir = if ($env:MEMB_BIN_DIR) { $env:MEMB_BIN_DIR } else { Join-Path $env:USERPROFILE ".memberBerries\bin" }
+    $ExePath = Join-Path $binDir "memb.exe"
+}
 
 if (-not [System.IO.Path]::IsPathRooted($ExePath)) { throw "-ExePath must be an absolute path." }
 if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) { throw "memb.exe not found at the given -ExePath." }
@@ -52,6 +62,23 @@ if ($MirrorOut) {
 
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+
+if ($Repoint) {
+    if (-not $existing) { throw "-Repoint needs an existing task named '$TaskName'; run without -Repoint to register it." }
+    if ($Replace) { throw "Use either -Repoint or -Replace, not both." }
+    $keep = $existing.Actions[0].Arguments
+    if ($MirrorOut) { $keep = $arguments }
+    Write-Host "Task:    $TaskName"
+    Write-Host "Before:  $($existing.Actions[0].Execute) $($existing.Actions[0].Arguments)"
+    Write-Host "After:   $ExePath $keep"
+    if ($PSCmdlet.ShouldProcess($TaskName, "Point scheduled task at $ExePath")) {
+        $newAction = New-ScheduledTaskAction -Execute $ExePath -Argument $keep
+        Set-ScheduledTask -TaskName $TaskName -Action $newAction | Out-Null
+        Write-Host "Re-pointed '$TaskName'. It starts at your next logon; to start it now: Start-ScheduledTask -TaskName $TaskName"
+    }
+    return
+}
+
 if ($existing -and -not $Replace) { throw "A task named '$TaskName' already exists. Use -Replace to overwrite it." }
 
 $action = New-ScheduledTaskAction -Execute $ExePath -Argument $arguments

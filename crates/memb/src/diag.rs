@@ -114,16 +114,19 @@ fn command_check(name: &'static str, command: &str, what: &str) -> Check {
 }
 
 fn scheduled_task_check() -> Check {
-    const NAME: &str = "MemberBerriesDaemon";
+    const DEFAULT_NAME: &str = "MemberBerriesDaemon";
+    // The override exists so tests can use a throwaway task instead of the real one.
+    let name_owned = std::env::var("MEMB_DAEMON_TASK_NAME").unwrap_or_else(|_| DEFAULT_NAME.to_owned());
+    let name: &str = &name_owned;
     #[cfg(windows)]
     {
         let out = std::process::Command::new("schtasks")
-            .args(["/Query", "/TN", NAME, "/V", "/FO", "LIST"])
+            .args(["/Query", "/TN", name, "/V", "/FO", "LIST"])
             .stdin(std::process::Stdio::null())
             .output();
         let Ok(out) = out else { return Check::new("scheduled task", Status::Info, "could not query the Task Scheduler") };
         if !out.status.success() {
-            return Check::new("scheduled task", Status::Info, format!("{NAME} is not installed (optional; see scripts/install-daemon-task.ps1)"));
+            return Check::new("scheduled task", Status::Info, format!("{name} is not installed (optional; see scripts/install-daemon-task.ps1)"));
         }
         let text = String::from_utf8_lossy(&out.stdout);
         let field = |label: &str| {
@@ -137,12 +140,12 @@ fn scheduled_task_check() -> Check {
         let exe = target.trim_matches('"').split("\" ").next().unwrap_or("").trim_matches('"').to_owned();
         let exe = exe.split(" daemon").next().unwrap_or("").trim_matches('"').to_owned();
         if !exe.is_empty() && !Path::new(&exe).is_file() {
-            return Check::new("scheduled task", Status::Warn, format!("{NAME} ({state}) points at a program that does not exist: {exe}; reinstall it with scripts/install-daemon-task.ps1"));
+            return Check::new("scheduled task", Status::Warn, format!("{name} ({state}) points at a program that does not exist: {exe}; run `memb daemon install-exe`, then scripts/install-daemon-task.ps1 -Repoint"));
         }
-        Check::new("scheduled task", Status::Ok, format!("{NAME}: {state}; runs {exe}"))
+        Check::new("scheduled task", Status::Ok, format!("{name}: {state}; runs {exe}"))
     }
     #[cfg(not(windows))]
-    Check::new("scheduled task", Status::Info, format!("{NAME}: not applicable on this platform"))
+    Check::new("scheduled task", Status::Info, format!("{name}: not applicable on this platform"))
 }
 
 fn hook_files_check() -> Check {
