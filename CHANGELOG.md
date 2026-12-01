@@ -5,6 +5,10 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.17.3 (2026-12-01)
+
+- **Fix (T027):** the Codex package's hooks did not run on Codex 0.156.0 on Windows. Codex 0.156.0 runs a hook command in a way that breaks a command starting with a quoted path: the first live run (the first with a real Codex session) showed both hooks exiting with code 1 and nothing stored. The shipped command was `"${PLUGIN_ROOT}/server/memb.exe" hook ...`; it is now `${PLUGIN_ROOT}/server/memb.exe hook ...` without quotes. Verified live: one prompt and reply stores a scroll with both messages, the same run with `MEMB_NO_MEMORY=1` stores none. Known limit: an unquoted path cannot contain a space, so a CODEX_HOME under a folder with a space needs the PowerShell form in wiki/Hooks.md.
+
 ## 0.17.2 (2026-11-30)
 
 - **Fix (T047):** two tests in `memb-rag` no longer fail now and then on a busy machine. The fake embedding server of `server_indexes_all_notes_and_invalidates_durable_cache` handled one connection at a time and panicked on any dropped or slow client (the real client gives up after 2 s), which would silently stop the vector build; it now serves each connection on its own thread and ignores a broken one. `a_search_never_waits_for_the_vector_index_and_the_background_build_completes_it` checked the build's in-progress flag an instant before the build thread cleared it (the finished set is saved first); it now waits for the build to end. No product code changed. The original failure was never reproduced (30 runs under 40 busy processes, 35 whole-suite runs under 16 busy processes, one failure in a neighbouring test), so the server-death cause is a hypothesis; the second test failed twice in 20 plain suite runs before the fix and 0 of 20 after. `evidence/t047-flaky-test.md`.

@@ -50,3 +50,30 @@ plugin-root substitution and the direct (no shell) command are confirmed for Cla
 
 Codex's usage quota is used up until 2026-11-28 21:23 local (see the T025 transcript), so a model-driven session is
 impossible now; a live Codex check also needs the user to trust the hooks in `/hooks`. Moved to its own ticket (T027).
+
+## Codex CLI 0.156.0 (T027, 2026-12-01): VERIFIED live, one wrong assumption fixed in 0.17.3
+
+Method: isolated `CODEX_HOME=C:\tmp\t027\home` (auth copied, never printed), local marketplace `membtest` holding the unzipped
+`memb-codex.zip`, `codex plugin add memb@membtest`, isolated `MEMB_DATA_DIR`, `MEMB_SCROLL_CAPTURE=1`, model gpt-6-luna, synthetic
+prompts. Hooks trusted the way `/hooks` does it: the app-server `hooks/list` call gives each hook's `currentHash`, written to
+`hooks.state."<key>".trusted_hash` through `config/batchWrite`. Hook results read from `hook/completed` notifications of a
+`turn/start` over `codex app-server`. Scrolls read back with `t013_read_scroll`.
+
+| Step | Result |
+|---|---|
+| `hooks/list` | both hooks listed with the command `C:\tmp\t027\home\plugins\cache\membtest\memb\0.17.2/server/memb.exe hook ...`: `${PLUGIN_ROOT}` is substituted by Codex |
+| shipped 0.17.2 command `"${PLUGIN_ROOT}/server/memb.exe" hook ...`, hooks trusted | both hooks `failed`: "hook exited with code 1"; nothing stored (wrong assumption) |
+| same command run by hand through `cmd.exe /c` with the real payload | exit 0, so the program is fine and the way Codex starts it is the problem |
+| a wrapper `cap.bat` as the command (unquoted) | runs; real payloads captured: `UserPromptSubmit` {session_id, turn_id, transcript_path, cwd, hook_event_name, model, permission_mode, prompt}, `Stop` {..., stop_hook_active, last_assistant_message} |
+| quoted path, forward or back slashes; `cmd /c ""...""` wrap; quoted `cap.bat` | all fail (code 1; `cap.bat` never ran) |
+| unquoted path (forward or back slashes) | both hooks `completed` |
+| unquoted path containing a space | fails; `powershell -NoProfile -Command "& 'C:/.../sp ace/memb.exe' hook ..."` completed (stored data not checked) |
+
+After the fix (0.17.3 package, `${PLUGIN_ROOT}/server/memb.exe hook ...`, plugin reinstalled, hooks re-trusted):
+
+| Run | Result read back from the data dir |
+|---|---|
+| capture on, prompt "Reply with exactly the single word: KIWI" | scroll `codex_<thread id>` with 2 messages: User "Reply with exactly the single word: KIWI", Assistant "KIWI"; both hooks `completed` |
+| same plus `MEMB_NO_MEMORY=1`, prompt "... PLUM" | both hooks `completed`; no scroll (0 messages) |
+
+Also seen: the packaged Codex `.mcp.json` entry (`"command": "memb.exe"`) is not found by Codex ("program not found"), so MCP in Codex is not verified and likely needs its own ticket. Real Codex processes of the user were not touched.
