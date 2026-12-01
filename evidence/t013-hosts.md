@@ -205,3 +205,17 @@ The real data folder `C:\Users\10102721\.memberBerries\data` has no `.first-run-
 - The first-run bootstrap through a host (avoided on purpose, see the finding).
 - Whether the once-a-minute modification of the real store files is the daemon (inferred from timing).
 - `memb.plugin` was unzipped and its `memb.exe --version` read, but the plugin was not installed anywhere.
+
+### T057 follow-up: Claude Code desktop with the 0.21.1 plugin (run by the user, read back 2026-12-01)
+
+The user installed the 0.21.1 `memb.plugin` in the Claude desktop app (the plugin folder's `memb.exe` reports 0.21.1; the host moved the 0.18.0 copy aside) and ran the three prompts in a new Claude Code session ("T057 desktop check note"). Read back from a COPY of `memory.redb` (never the live file), with all MEMB_* variables cleared and `MEMB_NO_FIRST_RUN=1`:
+
+| Prompt | Result |
+|---|---|
+| 1 remember a topic note "T057 desktop check" | revision 2, `op: remember`, note 2 (topic) |
+| 2 search "desktop check" | the session reports two notes, id 2 and the older id 1 ("Cowork check 2026-12-01: test colour", written earlier from a 0.18.0 Claude Code session); the first search call failed with a generic "local memory" error before the tool's schema was loaded, and worked on the retry after ToolSearch |
+| 3 retract the note, search again | revision 3, `op: retract`, note 2; the search then returned 1 note (id 1) |
+
+Revision order in the store: 1 remember (the earlier tangerine note), 2 remember, 3 retract. The data folder was the fixed `C:\Users\10102721\.memberBerries\data`, so the Claude Code desktop plugin uses `MEMB_DATA_DIR` as set. Note id 1 is still active in the real store (a test note from the earlier check).
+
+Not established here: why the very first search call failed. It happened before the tool schema was loaded; whether memb's generic error text masked an argument-shape error is a guess. Cowork was not run.
