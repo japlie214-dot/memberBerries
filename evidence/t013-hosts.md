@@ -77,3 +77,32 @@ After the fix (0.17.3 package, `${PLUGIN_ROOT}/server/memb.exe hook ...`, plugin
 | same plus `MEMB_NO_MEMORY=1`, prompt "... PLUM" | both hooks `completed`; no scroll (0 messages) |
 
 Also seen: the packaged Codex `.mcp.json` entry (`"command": "memb.exe"`) is not found by Codex ("program not found"), so MCP in Codex is not verified and likely needs its own ticket. Real Codex processes of the user were not touched.
+
+## Codex CLI 0.156.0, MCP server (T049, 2026-12-01): fixed in 0.17.4
+
+Method as in T027 (isolated `CODEX_HOME=C:\tmp\t027\home`, local marketplace, auth copied and never printed, synthetic prompts), plus
+`codex app-server` calls `mcpServerStatus/list` and `mcpServer/tool/call` and a real `turn/start`.
+
+| Step | Result |
+|---|---|
+| packaged 0.17.3 `.mcp.json` `"command": "memb.exe"` | `memb`: `MCP startup failed: program not found`, runtime status `failed`, 0 tools |
+| `${PLUGIN_ROOT}/server/memb.exe`, `./server/memb.exe`, `server/memb.exe`, `server\memb.exe` (no `cwd`) | failed: "The system cannot find the path specified. (os error 3)" |
+| `cmd /c ${PLUGIN_ROOT}/server/memb.exe mcp` | failed: handshake, connection closed |
+| `memb.exe` with `cwd` `./server` or `${PLUGIN_ROOT}/server` | failed: program not found |
+| absolute path to the installed `memb.exe` | `connected` (not usable in a package) |
+| `./server/memb.exe` or `server/memb.exe` or `.\memb.exe` with a relative `cwd` | `connected` |
+| probe: a PowerShell server writing its argument, environment and working directory | `${PLUGIN_ROOT}` is not substituted in `args` or `env`; no variable with PLUGIN, CODEX or MEMB in its name reaches the server; relative `cwd` `.` is the plugin root and `./server` is its `server` folder; with no `cwd` the folder is the session's |
+
+Fix: `packages/codex/.mcp.json` is `{"command": "./server/memb.exe", "args": ["mcp"], "cwd": "."}`. Checked with the rebuilt 0.17.4 package, reinstalled with `codex plugin remove`/`add`:
+
+| Run | Result |
+|---|---|
+| `mcpServerStatus/list` | `memb` runtime status `connected`, 10 tools (`curator_apply`, `curator_evidence`, `curator_preview`, `inspect`, `remember`, `retract`, `scroll_chunk_read`, `search`, ...) |
+| host-issued `mcpServer/tool/call` `search` | `{"notes":[]}`, `isError: false`; `remember` returned a note |
+| model-driven turn: "Use the memb MCP search tool with the query 'orchard' and then reply with the title of the first note it returns" (entry given `env` `MEMB_DATA_DIR` for the test) | `mcpToolCall` `memb`/`search` `{"query":"orchard"}` completed with the seeded note; the model answered `Orchard T049` |
+| `turn.py` hook run on the 0.17.4 package | both hooks `completed` (the hook files did not change) |
+
+Side effect to know: the server does not inherit `MEMB_DATA_DIR`, so the first two host-issued calls (`search`, `remember` of "T049 probe") went to the default store
+`%LOCALAPPDATA%\memberBerries`. That store held no other note (revision 1 was this probe); the note was then retracted (revision 2, reversible) and nothing else was written there.
+`scripts/smoke-packages.py` now fails on a Codex hook command that starts with a quote and on a Codex MCP entry that is not `./server/memb.exe` with `"cwd": "."`; checked
+against the old forms (quoted hooks; bare `memb.exe`; `${PLUGIN_ROOT}` command): all three are reported, the 0.17.4 package passes.

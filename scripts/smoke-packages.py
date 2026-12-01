@@ -47,8 +47,28 @@ def hook_commands(name, archive):
     return events, [" ".join([h["command"], *h.get("args", [])]) for h in groups]
 
 
+def codex_problems(commands, mcp):
+    """What Codex 0.156.0 on Windows cannot run (T027, T049). `commands` are the hook commands, `mcp` the parsed .mcp.json.
+
+    A hook command that starts with a quote exits 1 before it reaches the program. The plugin MCP entry gets no
+    ${PLUGIN_ROOT} substitution and no plugin-root working directory by default, so a bare `memb.exe` is "program not
+    found"; a relative command with a relative `cwd` is resolved against the plugin root and starts.
+    """
+    problems = [f"hook command starts with a quote: {c}" for c in commands if c.lstrip().startswith(('"', "'"))]
+    for key, server in mcp["mcpServers"].items():
+        command = server.get("command", "")
+        if "${" in command or not command.replace("\\", "/").startswith("./") or "server/memb.exe" not in command.replace("\\", "/"):
+            problems.append(f"mcp server {key}: command {command!r} is not a ./server/memb.exe relative path")
+        if server.get("cwd") != ".":
+            problems.append(f"mcp server {key}: cwd {server.get('cwd')!r} is not '.' (relative to the plugin root)")
+    return problems
+
+
 def check_hooks(name, archive, exe, tmp):
     events, commands = hook_commands(name, archive)
+    if name == "memb-codex.zip":
+        problems = codex_problems(commands, json.loads(archive.read(".mcp.json")))
+        assert not problems, problems
     want = {"memb-agy.zip": {"Stop"}}.get(name, {"UserPromptSubmit", "Stop"})
     assert events == want, (name, events)
     assert commands and all("server" in c and "memb.exe" in c and " hook " in f" {c} " and f"--cli" in c for c in commands), commands
