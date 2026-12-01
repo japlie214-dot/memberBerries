@@ -812,5 +812,102 @@ fn first_run_registers_the_task_and_uninstall_removes_it() {
     assert!(!p.home().exists());
 }
 
+/// Every file under `dir` as (relative path, bytes), sorted: a snapshot to compare before and after.
+fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(base, &path, out);
+            } else {
+                out.push((path.strip_prefix(base).unwrap().display().to_string(), std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// T058: a data folder that already holds memb data (here a stand-in database and a hand-made
+/// config, no marker: how every install made before the bootstrap looks) must not be
+/// bootstrapped, even when a host starts memb without MEMB_DATA_DIR.
+#[test]
+fn an_existing_install_without_the_marker_is_not_bootstrapped() {
+    let p = Profile::new("existing", false);
+    std::fs::create_dir_all(p.data()).unwrap();
+    std::fs::write(p.data().join("memory.redb"), b"stand-in for an existing database").unwrap();
+    std::fs::write(p.data().join("config.toml"), "[curator]\ndaemon_enabled = false\n").unwrap();
+    let before = snapshot(&p.home());
+    // `doctor` is a command that bootstraps a fresh folder; here it must only print the short notice.
+    let out = p.run(&["doctor"], "");
+    let (_, stderr) = text(&out);
+    assert!(stderr.contains("was set up before first run existed; nothing was changed"), "{stderr}");
+    assert!(!stderr.contains("first run: set up") && !stderr.contains("daemon task:"), "{stderr}");
+    let mut after = snapshot(&p.home());
+    let marker = after.iter().position(|(n, _)| n == "data\\.first-run-done" || n == "data/.first-run-done").expect("the marker was written");
+    after.remove(marker);
+    // `doctor` itself takes the store lock when it checks the database; that empty file is not a bootstrap step.
+    after.retain(|(n, b)| !(b.is_empty() && (n.ends_with("store.lock"))));
+    let names = |s: &[(String, Vec<u8>)]| s.iter().map(|(n, b)| format!("{n}:{}", b.len())).collect::<Vec<_>>();
+    assert_eq!(before, after, "no file in the existing install changed or appeared apart from the marker: before {:?}, after {:?}", names(&before), names(&after));
+    assert!(!p.home().join("bin").exists(), "no stable program copy was made");
+    // The notice is shown once.
+    assert!(!text(&p.run(&["doctor"], "")).1.contains("set up before first run"), "once only");
+}
+
+/// T058: a byte-identical stable program is never replaced or moved aside (it may be the one the
+/// daemon runs from); a different one is replaced as before.
+#[test]
+fn an_identical_stable_program_is_left_alone_and_a_different_one_is_replaced() {
+    let p = Profile::new("identical", false);
+    let bin = p.root.join("stablebin");
+    let envs = [("MEMB_BIN_DIR", bin.to_str().unwrap())];
+    let name = if cfg!(windows) { "memb.exe" } else { "memb" };
+    let dest = bin.join(name);
+    let first = p.run_with(&["daemon", "install-exe"], "", &envs, None, None);
+    assert_eq!(first.status.code(), Some(0), "{:?}", text(&first));
+    assert!(text(&first).0.starts_with("Installed"), "{}", text(&first).0);
+    let installed = std::fs::metadata(&dest).unwrap();
+    let (len, modified) = (installed.len(), installed.modified().unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    let second = p.run_with(&["daemon", "install-exe"], "", &envs, None, None);
+    assert_eq!(second.status.code(), Some(0), "{:?}", text(&second));
+    assert!(text(&second).0.starts_with("Already in place"), "{}", text(&second).0);
+    let after = std::fs::metadata(&dest).unwrap();
+    assert_eq!((after.len(), after.modified().unwrap()), (len, modified), "the identical program was not rewritten");
+    let names: Vec<String> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, vec![name.to_string()], "no .new or .old left behind: {names:?}");
+    // A different program (the same one with one byte appended after the executable image).
+    let other = p.root.join("other").join(name);
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_memb"), &other).unwrap();
+    std::fs::OpenOptions::new().append(true).open(&other).unwrap().write_all(b"\0").unwrap();
+    let third = p.run_with(&["daemon", "install-exe"], "", &envs, None, Some(&other));
+    assert_eq!(third.status.code(), Some(0), "{:?}", text(&third));
+    assert!(text(&third).0.starts_with("Installed"), "{}", text(&third).0);
+    assert_eq!(std::fs::metadata(&dest).unwrap().len(), len + 1, "the different program replaced the old one");
+}
+
+/// With the real Task Scheduler (throwaway name): an existing install is not given a task and no
+/// program is copied. Run with `cargo test -p memb --test setup -- --ignored`.
+#[test]
+#[ignore = "touches the Task Scheduler with a throwaway name"]
+fn an_existing_install_gets_no_task_and_no_copy_even_with_the_scheduler_on() {
+    if !cfg!(windows) {
+        return;
+    }
+    let p = Profile::new("existtask", true);
+    std::fs::create_dir_all(p.data()).unwrap();
+    std::fs::write(p.data().join("config.toml"), "[curator]\ndaemon_enabled = false\n").unwrap();
+    assert!(!task_exists(&p.task));
+    let out = p.run(&["doctor"], "");
+    assert!(text(&out).1.contains("nothing was changed"), "{}", text(&out).1);
+    assert!(!task_exists(&p.task), "no task was registered for an existing install");
+    assert!(!p.home().join("bin").exists(), "no program was copied");
+}
+
 #[allow(dead_code)]
 fn unused(_: &Path) {}

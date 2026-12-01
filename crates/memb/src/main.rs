@@ -1194,6 +1194,11 @@ fn install_stable_exe(bin: &Path) -> Result<(PathBuf, bool), String> {
             return Ok((dest, false));
         }
     }
+    // A byte-identical copy is already in place: leave it alone (never move aside or replace a
+    // program that may be the one the daemon is running from).
+    if dest.is_file() && files_identical(&src, &dest) {
+        return Ok((dest, false));
+    }
     let staged = bin.join(format!("{name}.new"));
     let old = bin.join(format!("{name}.old"));
     std::fs::copy(&src, &staged).map_err(|e| format!("cannot copy to {}: {e}", staged.display()))?;
@@ -1214,6 +1219,28 @@ fn install_stable_exe(bin: &Path) -> Result<(PathBuf, bool), String> {
     }
     let _ = std::fs::remove_file(&old);
     Ok((dest, true))
+}
+
+/// True when both files exist, have the same length and the same bytes. The lengths are compared
+/// first (cheap); equal lengths are then compared in 64 KiB blocks, stopping at the first
+/// difference. Any read error counts as "not identical" (the caller then copies as before).
+fn files_identical(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
+    if ma.len() != mb.len() {
+        return false;
+    }
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else { return false };
+    let (mut ba, mut bb) = (vec![0u8; 65536], vec![0u8; 65536]);
+    loop {
+        let Ok(na) = fa.read(&mut ba) else { return false };
+        if na == 0 {
+            return matches!(fb.read(&mut bb), Ok(0));
+        }
+        if fb.read_exact(&mut bb[..na]).is_err() || ba[..na] != bb[..na] {
+            return false;
+        }
+    }
 }
 
 /// Where the data lives: `MEMB_DATA_DIR`, else memb's per-user folder

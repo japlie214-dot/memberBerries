@@ -570,6 +570,20 @@ pub fn first_run_if_needed(r: &Resolved) -> Option<String> {
     if r.root.join(MARKER).is_file() {
         return None;
     }
+    // A folder that already holds memb's data was set up before the bootstrap existed (or by
+    // hand): it is an existing install, and a host may start memb in an environment that does
+    // not carry MEMB_DATA_DIR, so nothing here may touch it. No program copy, no daemon exe
+    // moved aside, no task registered, re-pointed or started, no config written. Only the marker
+    // goes in (so this runs once) and one short notice says what the defaults now are.
+    if r.root.join("memory.redb").is_file() || r.root.join("config.toml").is_file() {
+        if std::fs::write(r.root.join(MARKER), "existing").is_err() {
+            return None;
+        }
+        return Some(format!(
+            "memb: {} was set up before first run existed; nothing was changed there.\n  - defaults now: session capture is ON and daily curation is ON when agy or codex is found (off: `memb config set scroll.capture false`, `memb config set curator.daemon_enabled false`; per session: MEMB_NO_MEMORY=1)\n  - to register or repair the daemon task yourself: `memb setup task`; to remove everything memb put on this machine: `memb uninstall`",
+            r.root.display()
+        ));
+    }
     let mut lines = vec![format!("memb first run: set up {}", r.root.display())];
     if let Err(e) = std::fs::create_dir_all(&r.root) {
         return Some(format!("memb: first run could not create {}: {e}; run `memb setup` after fixing that", r.root.display()));
@@ -1662,6 +1676,29 @@ mod tests {
         std::env::remove_var("MEMB_TEST_ABS");
         // An ordinary folder and a missing path are not links.
         assert!(!is_link(&std::env::temp_dir()) && !is_link(Path::new("no-such-path-xyz")));
+    }
+
+    #[test]
+    fn a_folder_that_already_holds_memb_data_is_never_bootstrapped() {
+        let tmp = std::env::temp_dir().join(format!("memb_first_existing_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        for (file, bytes) in [("memory.redb", b"not a real database".as_slice()), ("config.toml", b"[curator]\ndaemon_enabled = false\n".as_slice())] {
+            let root = tmp.join(file).join("data");
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join(file), bytes).unwrap();
+            let before = std::fs::read(root.join(file)).unwrap();
+            let r = Resolved { root: root.clone(), source: Source::UserDefault };
+            let notice = first_run_if_needed(&r).expect("an existing install gets one short notice");
+            assert!(notice.contains("was set up before first run existed; nothing was changed"), "{notice}");
+            assert!(!notice.contains("daemon task:") && !notice.contains("first run: set up"), "{notice}");
+            assert_eq!(std::fs::read(root.join(file)).unwrap(), before, "the existing file is untouched");
+            assert!(root.join(MARKER).is_file(), "the marker makes it run once");
+            assert!(first_run_if_needed(&r).is_none(), "once only");
+            // Nothing else appeared in the folder: no generated config over a hand-made one.
+            let names: Vec<String> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            assert_eq!(names.len(), 2, "only the existing file and the marker: {names:?}");
+        }
+        let _ = std::fs::remove_dir_all(tmp);
     }
 
     #[test]
