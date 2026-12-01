@@ -13,13 +13,20 @@ use std::{
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub const DEFAULT_TASK: &str = "MemberBerriesDaemon";
 const EXAMPLE: &str = include_str!("../../../config.example.toml");
 const TASK_SCRIPT: &str = include_str!("../../../scripts/install-daemon-task.ps1");
-/// Written into the data folder once the first-run bootstrap has run.
+/// Written into the data folder LAST, once the first-run bootstrap has finished.
 const MARKER: &str = ".first-run-done";
+/// Written FIRST by a bootstrap that is about to change the folder: a folder that has this but
+/// not `MARKER` was interrupted and is finished by the next run (every step is idempotent).
+const STARTED: &str = ".first-run-started";
+/// A lock file (created with create_new) that keeps two memb processes from bootstrapping the
+/// same folder at once.
+const LOCK: &str = ".first-run-lock";
 
 // ---------------------------------------------------------------------------------------------
 // Where the data folder is
@@ -357,8 +364,43 @@ pub fn generated_config() -> String {
     set_key(EXAMPLE, "embeddings.auto_download", "true").expect("the shipped example is well formed")
 }
 
+/// A file memb writes with a fixed name (a marker, the temporary config) must not be written
+/// through a link or into a folder that someone put in its place: refuse with a message.
+fn plain_target(path: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(path).is_ok() && !is_plain_file(path) {
+        return Err(format!("{} exists and is not an ordinary file; refused", path.display()));
+    }
+    Ok(())
+}
+
+/// Copy `from` to a NEW file `to` (never over an existing file or through a link).
+fn save_copy(from: &Path, to: &Path) -> Result<(), String> {
+    let bytes = std::fs::read(from).map_err(|e| format!("cannot read {}: {e}", from.display()))?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
+    file.write_all(&bytes).map_err(|e| format!("cannot write {}: {e}", to.display()))
+}
+
+/// Remove `path` only when it is an ordinary file (never a folder or a link; already gone is fine).
+/// For files memb itself created in a data folder, which a user may have placed behind a junction
+/// on purpose, so no boundary check is made here (unlike `remove_plain_file`, used for the program folder).
+fn remove_own_file(path: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+        Ok(_) if !is_plain_file(path) => Err(format!("{} is not an ordinary file; left alone", path.display())),
+        Ok(_) => std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display())),
+    }
+}
+
+fn write_marker(path: &Path, text: &str) -> Result<(), String> {
+    plain_target(path)?;
+    std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
 fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
     let tmp = path.with_extension("toml.tmp");
+    plain_target(&tmp)?;
+    plain_target(path)?;
     std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
@@ -564,33 +606,200 @@ fn user_env_remove(name: &str) -> Result<(), String> {
 /// notice to print once. Never fails the command that triggered it: a step that did not work is
 /// named in the notice and `memb setup` repairs it.
 pub fn first_run_if_needed(r: &Resolved) -> Option<String> {
+    first_run_with(r, &LOCK_TIMING)
+}
+
+/// How long a lock may sit before it counts as left behind by a run that died, and how long a
+/// second starter waits for the first one. (Parameters so tests can use short times.)
+struct LockTiming {
+    stale: Duration,
+    wait: Duration,
+}
+
+const LOCK_TIMING: LockTiming = LockTiming { stale: Duration::from_secs(180), wait: Duration::from_secs(20) };
+
+enum LockResult {
+    /// This process holds the lock and may bootstrap.
+    Held(LockGuard),
+    /// The bootstrap finished while this process waited: nothing to do, the winner prints the notice.
+    Done,
+    /// Another process is still bootstrapping after the wait: do nothing (never block a host longer).
+    Busy,
+    Failed(String),
+}
+
+/// Removes the lock file on drop, but only if it is still the one this process wrote (a lock
+/// taken over after a long stall belongs to its new owner).
+struct LockGuard {
+    path: PathBuf,
+    token: String,
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        if std::fs::read_to_string(&self.path).map(|t| t == self.token).unwrap_or(false) {
+            let _ = remove_own_file(&self.path);
+        }
+    }
+}
+
+enum LockAge {
+    /// The lock file is gone (the owner finished): try to take it.
+    Missing,
+    /// Older than the limit, or dated in the future, or with no readable time: left behind.
+    Stale,
+    Fresh,
+}
+
+/// How old the lock file at `path` is. A modification time in the future (a clock that was set
+/// back, a copied file) counts as stale, never as fresh: otherwise such a lock would block every
+/// start until someone deleted it by hand. A lock that is a folder or a link, or one that cannot
+/// be inspected, is a loud error naming the path.
+fn lock_state(path: &Path, stale: Duration) -> Result<LockAge, String> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(LockAge::Missing),
+        Err(e) => return Err(format!("cannot inspect the lock file {}: {e}", path.display())),
+    };
+    if !meta.is_file() || is_link(path) {
+        return Err(format!("{} is a folder or a link, not a lock file; remove it and run memb again", path.display()));
+    }
+    let Ok(modified) = meta.modified() else { return Ok(LockAge::Stale) };
+    match SystemTime::now().duration_since(modified) {
+        Ok(age) if age <= stale => Ok(LockAge::Fresh),
+        Ok(_) | Err(_) => Ok(LockAge::Stale),
+    }
+}
+
+fn take_lock(root: &Path, timing: &LockTiming) -> LockResult {
+    let path = root.join(LOCK);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let token = format!("{} {nanos}", std::process::id());
+    let deadline = Instant::now() + timing.wait;
+    loop {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                if file.write_all(token.as_bytes()).is_err() {
+                    drop(file);
+                    let _ = remove_own_file(&path);
+                    return LockResult::Failed("cannot write the lock file".into());
+                }
+                return LockResult::Held(LockGuard { path, token });
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if root.join(MARKER).is_file() {
+                    return LockResult::Done;
+                }
+                match lock_state(&path, timing.stale) {
+                    Err(reason) => return LockResult::Failed(reason),
+                    // A lock left behind by a run that died: take it over. Every bootstrap step is
+                    // idempotent, so even two processes taking over together do no harm.
+                    Ok(LockAge::Stale) if remove_own_file(&path).is_ok() => continue,
+                    Ok(LockAge::Missing) if Instant::now() < deadline => continue,
+                    Ok(_) => {}
+                }
+                if Instant::now() >= deadline {
+                    return LockResult::Busy;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => {
+                // Windows answers "access denied", not "exists", when a folder is in the lock's
+                // place: say what is really in the way.
+                if let Err(reason) = lock_state(&path, timing.stale) {
+                    return LockResult::Failed(reason);
+                }
+                return LockResult::Failed(e.to_string());
+            }
+        }
+    }
+}
+
+fn first_run_with(r: &Resolved, timing: &LockTiming) -> Option<String> {
     if r.source != Source::UserDefault || env::var("MEMB_NO_FIRST_RUN").ok().as_deref() == Some("1") {
         return None;
     }
     if r.root.join(MARKER).is_file() {
         return None;
     }
-    // A folder that already holds memb's data was set up before the bootstrap existed (or by
-    // hand): it is an existing install, and a host may start memb in an environment that does
-    // not carry MEMB_DATA_DIR, so nothing here may touch it. No program copy, no daemon exe
-    // moved aside, no task registered, re-pointed or started, no config written. Only the marker
-    // goes in (so this runs once) and one short notice says what the defaults now are.
-    if r.root.join("memory.redb").is_file() || r.root.join("config.toml").is_file() {
-        if std::fs::write(r.root.join(MARKER), "existing").is_err() {
-            return None;
-        }
-        return Some(format!(
-            "memb: {} was set up before first run existed; nothing was changed there.\n  - defaults now: session capture is ON and daily curation is ON when agy or codex is found (off: `memb config set scroll.capture false`, `memb config set curator.daemon_enabled false`; per session: MEMB_NO_MEMORY=1)\n  - to register or repair the daemon task yourself: `memb setup task`; to remove everything memb put on this machine: `memb uninstall`",
-            r.root.display()
-        ));
-    }
-    let mut lines = vec![format!("memb first run: set up {}", r.root.display())];
     if let Err(e) = std::fs::create_dir_all(&r.root) {
         return Some(format!("memb: first run could not create {}: {e}; run `memb setup` after fixing that", r.root.display()));
     }
+    // One process bootstraps at a time. A process that loses the race waits for the winner and
+    // prints nothing: the winner prints the notice (once).
+    let _lock = match take_lock(&r.root, timing) {
+        LockResult::Held(guard) => guard,
+        LockResult::Done => return None,
+        LockResult::Busy => {
+            return Some(format!(
+                "memb: another memb process has been setting up {0} for more than {1} s; continuing without waiting for it (if no other memb is running, delete {0}\\{2} and run memb again)",
+                r.root.display(),
+                timing.wait.as_secs(),
+                LOCK
+            ));
+        }
+        LockResult::Failed(e) => {
+            return Some(format!("memb: first run could not take its lock in {}: {e}; run `memb setup` after fixing that", r.root.display()));
+        }
+    };
+    if r.root.join(MARKER).is_file() {
+        return None; // another process finished while this one waited
+    }
+    let resumed = r.root.join(STARTED).is_file();
+    // A folder that already holds memb's data and was never started by a bootstrap was set up
+    // before the bootstrap existed (or by hand): it is an existing install, and a host may start
+    // memb in an environment that does not carry MEMB_DATA_DIR, so nothing here may touch it. No
+    // program copy, no daemon exe moved aside, no task registered, re-pointed or started, no
+    // config written. Only the marker goes in (so this runs once) and one short notice says what
+    // the defaults now are. (A folder interrupted by an OLDER memb, which wrote no started
+    // marker, looks like this too: `memb setup all` finishes it.)
+    if !resumed && (r.root.join("memory.redb").is_file() || r.root.join("config.toml").is_file()) {
+        if write_marker(&r.root.join(MARKER), "existing").is_err() {
+            return None;
+        }
+        return Some(format!(
+            "memb: {} already holds memb data (it was set up before first run existed). Nothing was changed there except a marker file: no program copy, no daemon task, no config.\n  - defaults now: session capture is ON and daily curation is ON when agy or codex is found (off: `memb config set scroll.capture false`, `memb config set curator.daemon_enabled false`; per session: MEMB_NO_MEMORY=1)\n  - to register or repair the daemon task yourself: `memb setup task`; to finish a full set-up: `memb setup all`; to remove everything memb put on this machine: `memb uninstall`",
+            r.root.display()
+        ));
+    }
+    // The started marker goes in FIRST, so a run that dies half way is finished by the next one.
+    if let Err(e) = write_marker(&r.root.join(STARTED), "1") {
+        return Some(format!("memb: first run could not write its marker in {}: {e}; run `memb setup` after fixing that", r.root.display()));
+    }
+    let mut lines = vec![if resumed {
+        format!("memb first run: finished the set-up of {} that an earlier run did not complete", r.root.display())
+    } else {
+        format!("memb first run: set up {}", r.root.display())
+    }];
     let config = r.root.join("config.toml");
-    if !config.exists() {
-        match std::fs::write(&config, generated_config()) {
+    if config.exists() {
+        // Only a resumed run can meet a config it did not write itself. Never overwrite what a
+        // user may have written; replace a file that is empty, or that is a cut-off beginning of
+        // the generated file (a write an older memb did not finish), and say so.
+        if resumed {
+            let full = generated_config();
+            match std::fs::read_to_string(&config) {
+                Ok(text) if text.trim().is_empty() => match write_atomically(&config, &full) {
+                    Ok(()) => lines.push("  - config.toml was empty: wrote a complete one with every setting and its default".into()),
+                    Err(e) => lines.push(format!("  - config.toml is empty and could not be rewritten ({e}); run `memb setup config`")),
+                },
+                Ok(text) => match Config::load(&r.root) {
+                    Ok(_) => lines.push("  - config.toml was already there, is valid and is kept".into()),
+                    Err(_) if text.len() < full.len() && full.starts_with(&text) => {
+                        let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                        let copy = r.root.join(format!("config.toml.bad-{secs}"));
+                        match save_copy(&config, &copy).and_then(|_| write_atomically(&config, &full)) {
+                            Ok(()) => lines.push(format!("  - config.toml was cut short by an interrupted write: kept a copy as {} and wrote a complete one", copy.display())),
+                            Err(e) => lines.push(format!("  - config.toml was cut short and could not be replaced ({e}); fix it or run `memb setup config`")),
+                        }
+                    }
+                    Err(reason) => lines.push(format!("  - config.toml is NOT valid and was left as it is: {reason}. memb commands stop until it is fixed (`memb config list` shows what is read), or move it away and run `memb setup config`")),
+                },
+                Err(e) => lines.push(format!("  - config.toml cannot be read ({e}) and was left as it is; fix it or move it away and run `memb setup config`")),
+            }
+        }
+    } else {
+        match write_atomically(&config, &generated_config()) {
             Ok(()) => lines.push("  - wrote config.toml with every setting and its default".into()),
             Err(e) => lines.push(format!("  - could not write config.toml ({e}); run `memb setup config`")),
         }
@@ -603,7 +812,7 @@ pub fn first_run_if_needed(r: &Resolved) -> Option<String> {
         Err(e) => lines.push(format!("  - daemon task not set up ({e}); run `memb setup task`")),
     }
     lines.push("  - to remove everything memb put on this machine: `memb uninstall`".into());
-    let _ = std::fs::write(r.root.join(MARKER), "1");
+    let _ = write_marker(&r.root.join(MARKER), "1");
     Some(lines.join("\n"))
 }
 
@@ -761,13 +970,15 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
 pub const UNINSTALL_USAGE: &str = "Usage: memb uninstall [--yes] [--also-env] [--data-dir-too]   (without --yes it only lists what would be removed)";
 
 /// The files and folders memb itself creates in a data folder.
-const OWN_ENTRIES: [&str; 8] = [
+const OWN_ENTRIES: [&str; 10] = [
     "memory.redb",
     "config.toml",
     "config.toml.tmp",
     "kb.version",
     "store.lock",
     MARKER,
+    STARTED,
+    LOCK,
     "models",
     "curator-sandbox",
 ];
@@ -920,8 +1131,99 @@ fn is_link(path: &Path) -> bool {
     false
 }
 
-fn is_plain_file(path: &Path) -> bool {
+pub(crate) fn is_plain_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path).map(|m| m.is_file() && !is_link(path)).unwrap_or(false)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The stable program folder: every file operation of `install_stable_exe` goes through here, so
+// it has the same rules as uninstall (a link is never followed, nothing outside the folder is
+// touched, no folder is ever deleted).
+
+/// Is `p` an ordinary folder that is not a link and is not reached through one?
+fn check_plain_folder(p: &Path) -> Result<(), String> {
+    if is_link(p) {
+        return Err(format!("{} is a link (a junction or symbolic link); refused", p.display()));
+    }
+    if let (Some(real), Some(lex)) = (canon_key(p), lexkey(p)) {
+        if real != lex {
+            return Err(format!("{} is reached through a link or alias (it really is {real}); refused", p.display()));
+        }
+    }
+    if !p.is_dir() {
+        return Err(format!("{} is not a folder; refused", p.display()));
+    }
+    Ok(())
+}
+
+/// Make sure the stable program folder exists and is an ordinary folder: absolute, no `..`, not a
+/// link, not behind one (the nearest folder that exists is checked before anything is created,
+/// the folder itself after).
+pub(crate) fn prepare_bin_dir(bin: &Path) -> Result<(), String> {
+    let Some(norm) = lexnorm(bin) else {
+        return Err(format!("{} is not an absolute path, or its `..` cannot be resolved; refused", bin.display()));
+    };
+    let mut probe = norm.clone();
+    while std::fs::symlink_metadata(&probe).is_err() {
+        match probe.parent() {
+            Some(parent) => probe = parent.to_path_buf(),
+            None => break,
+        }
+    }
+    check_plain_folder(&probe)?;
+    std::fs::create_dir_all(&norm).map_err(|e| format!("cannot create {}: {e}", norm.display()))?;
+    check_plain_folder(&norm)
+}
+
+/// Remove one ordinary file inside `boundary`. A folder, a link, or anything outside the boundary
+/// is refused with a message; a file that is already gone is fine.
+pub(crate) fn remove_plain_file(boundary: &Path, path: &Path) -> Result<(), String> {
+    guard(boundary, path)?;
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Ok(_) if !is_plain_file(path) => return Err(format!("{} is not an ordinary file; left alone", path.display())),
+        Ok(_) => {}
+    }
+    std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Rename inside `boundary`; both ends must pass the guard and an existing source must be an
+/// ordinary file. (Renaming a link would only move the link, but nothing here ever needs to.)
+pub(crate) fn guarded_rename(boundary: &Path, from: &Path, to: &Path) -> Result<(), String> {
+    guard(boundary, from)?;
+    guard(boundary, to)?;
+    if !is_plain_file(from) {
+        return Err(format!("{} is not an ordinary file; refused", from.display()));
+    }
+    if std::fs::symlink_metadata(to).is_ok() && !is_plain_file(to) {
+        return Err(format!("{} exists and is not an ordinary file; refused", to.display()));
+    }
+    std::fs::rename(from, to).map_err(|e| e.to_string())
+}
+
+/// Copy a program to `to` inside `boundary`; `to` must not exist as a folder or link (the copy
+/// would be written through it).
+pub(crate) fn guarded_copy(boundary: &Path, from: &Path, to: &Path) -> Result<(), String> {
+    guard(boundary, to)?;
+    if std::fs::symlink_metadata(to).is_ok() && !is_plain_file(to) {
+        return Err(format!("{} exists and is not an ordinary file; refused", to.display()));
+    }
+    std::fs::copy(from, to).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Is `file` exactly `<name>.old.<digits>` (`Some(false)`) or `<name>.new.<digits>` (`Some(true)`)?
+pub(crate) fn exe_leftover(name: &str, file: &str) -> Option<bool> {
+    let rest = file.strip_prefix(name)?.strip_prefix('.')?;
+    let (kind, pid) = rest.split_once('.')?;
+    if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match kind {
+        "old" => Some(false),
+        "new" => Some(true),
+        _ => None,
+    }
 }
 
 /// Refuse any target that is not an absolute, ordinary folder to delete: a drive root, the
@@ -1689,7 +1991,7 @@ mod tests {
             let before = std::fs::read(root.join(file)).unwrap();
             let r = Resolved { root: root.clone(), source: Source::UserDefault };
             let notice = first_run_if_needed(&r).expect("an existing install gets one short notice");
-            assert!(notice.contains("was set up before first run existed; nothing was changed"), "{notice}");
+            assert!(notice.contains("already holds memb data") && notice.contains("Nothing was changed there except a marker file"), "{notice}");
             assert!(!notice.contains("daemon task:") && !notice.contains("first run: set up"), "{notice}");
             assert_eq!(std::fs::read(root.join(file)).unwrap(), before, "the existing file is untouched");
             assert!(root.join(MARKER).is_file(), "the marker makes it run once");
@@ -1719,7 +2021,169 @@ mod tests {
         assert!(first_run_if_needed(&env).is_none() && !tmp.join("env").exists());
         let legacy = Resolved { root: tmp.join("legacy"), source: Source::Legacy };
         assert!(first_run_if_needed(&legacy).is_none() && !tmp.join("legacy").exists());
-        std::env::remove_var("MEMB_NO_TASK_SETUP");
+        // (MEMB_NO_TASK_SETUP stays set for the rest of this test process: another unit test must
+        // never be able to reach the real Task Scheduler through a bootstrap while it is unset.)
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    // The lock tests below use a folder that already holds a database, so a run that gets the
+    // lock takes the existing-install branch and never reaches the program copy or the task.
+
+    fn populated(name: &str) -> (PathBuf, Resolved) {
+        let tmp = std::env::temp_dir().join(format!("memb_lock_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let root = tmp.join("data");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("memory.redb"), b"stand-in database").unwrap();
+        (tmp, Resolved { root, source: Source::UserDefault })
+    }
+
+    #[test]
+    fn a_lock_left_by_a_dead_run_is_taken_over() {
+        let (tmp, r) = populated("stale");
+        std::fs::write(r.root.join(LOCK), "999999 1").unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        let timing = LockTiming { stale: Duration::from_millis(5), wait: Duration::from_secs(5) };
+        let notice = first_run_with(&r, &timing).expect("the stale lock is taken over and the run proceeds");
+        assert!(notice.contains("already holds memb data"), "{notice}");
+        assert!(r.root.join(MARKER).is_file());
+        assert!(!r.root.join(LOCK).exists(), "the lock is released");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_live_lock_makes_a_second_starter_wait_and_change_nothing() {
+        let (tmp, r) = populated("live");
+        std::fs::write(r.root.join(LOCK), "1 1").unwrap();
+        let timing = LockTiming { stale: Duration::from_secs(3600), wait: Duration::from_millis(300) };
+        let began = Instant::now();
+        let notice = first_run_with(&r, &timing).expect("a starter that gave up waiting says so; it is never silent");
+        assert!(notice.contains("another memb process has been setting up") && !notice.contains("first run: set up"), "{notice}");
+        assert!(began.elapsed() >= Duration::from_millis(300), "it waited for the other process first");
+        assert!(!r.root.join(MARKER).exists() && !r.root.join(STARTED).exists(), "and changed nothing");
+        assert_eq!(std::fs::read_to_string(r.root.join(LOCK)).unwrap(), "1 1", "the other process's lock is left alone");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_lock_dated_in_the_future_counts_as_left_behind() {
+        let (tmp, r) = populated("future");
+        let lock = std::fs::File::create(r.root.join(LOCK)).unwrap();
+        lock.set_modified(SystemTime::now() + Duration::from_secs(86_400)).unwrap();
+        drop(lock);
+        // Long limits on purpose: only the future date can make this lock stale.
+        let timing = LockTiming { stale: Duration::from_secs(3600), wait: Duration::from_secs(5) };
+        let began = Instant::now();
+        let notice = first_run_with(&r, &timing).expect("the future-dated lock is taken over and the run proceeds");
+        assert!(notice.contains("already holds memb data"), "{notice}");
+        assert!(began.elapsed() < Duration::from_secs(4), "taken over at once, not waited out: {:?}", began.elapsed());
+        assert!(r.root.join(MARKER).is_file() && !r.root.join(LOCK).exists());
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_lock_that_is_a_folder_is_a_loud_error_and_nothing_is_changed() {
+        let (tmp, r) = populated("folderlock");
+        std::fs::create_dir_all(r.root.join(LOCK).join("inner")).unwrap();
+        let timing = LockTiming { stale: Duration::from_millis(1), wait: Duration::from_secs(2) };
+        let notice = first_run_with(&r, &timing).expect("a folder in the lock's place is reported");
+        assert!(notice.contains("is a folder or a link, not a lock file"), "{notice}");
+        assert!(r.root.join(LOCK).join("inner").is_dir(), "the folder is neither removed nor walked into");
+        assert!(!r.root.join(MARKER).exists());
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn leftover_names_are_matched_exactly() {
+        assert_eq!(exe_leftover("memb.exe", "memb.exe.old.123"), Some(false));
+        assert_eq!(exe_leftover("memb.exe", "memb.exe.new.9"), Some(true));
+        for no in ["memb.exe", "memb.exe.old", "memb.exe.old.", "memb.exe.old.abc", "memb.exe.old.12x", "memb.exe.older.1", "memb.exe.new.1.bak", "xmemb.exe.old.1", "memb.exe.old.-1", "memb.exe.old.1 "] {
+            assert_eq!(exe_leftover("memb.exe", no), None, "{no}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_program_copy_refuses_a_link_or_folder_in_the_way_and_touches_nothing_outside() {
+        use std::process::Stdio;
+        let tmp = std::env::temp_dir().join(format!("memb_bin_guard_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let victim = tmp.join("victim");
+        std::fs::create_dir_all(victim.join("sub")).unwrap();
+        std::fs::write(victim.join("keep.txt"), "must survive").unwrap();
+        let junction = |link: &Path, target: &Path| {
+            let ok = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success();
+            assert!(ok, "mklink");
+        };
+        let name = "memb.exe";
+        let pid = std::process::id();
+        // (1) our own staged name is a junction to the victim: the copy must not be written through it.
+        let bin = tmp.join("bin1");
+        std::fs::create_dir_all(&bin).unwrap();
+        junction(&bin.join(format!("{name}.new.{pid}")), &victim);
+        let err = crate::install_stable_exe(&bin).expect_err("a link in the way is refused");
+        assert!(err.contains("not an ordinary file"), "{err}");
+        // (2) our own aside name is a folder with content: neither removed nor walked into.
+        let bin2 = tmp.join("bin2");
+        std::fs::create_dir_all(bin2.join(format!("{name}.old.{pid}")).join("inner")).unwrap();
+        std::fs::write(bin2.join(format!("{name}.old.{pid}")).join("inner").join("x.txt"), "keep").unwrap();
+        assert!(crate::install_stable_exe(&bin2).is_err());
+        assert!(bin2.join(format!("{name}.old.{pid}")).join("inner").join("x.txt").is_file());
+        // (3) the bin folder itself is a junction.
+        let bin3 = tmp.join("bin3");
+        junction(&bin3, &victim);
+        assert!(crate::install_stable_exe(&bin3).unwrap_err().contains("is a link"));
+        // (4) the bin folder lies behind a junction: not even created.
+        let behind = tmp.join("behind");
+        junction(&behind, &victim);
+        assert!(crate::install_stable_exe(&behind.join("bin")).is_err());
+        assert!(!victim.join("bin").exists(), "nothing was created through the link");
+        // The victim is untouched through all of it.
+        assert_eq!(std::fs::read_to_string(victim.join("keep.txt")).unwrap(), "must survive");
+        assert!(victim.join("sub").is_dir());
+        let mut names: Vec<String> = std::fs::read_dir(&victim).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, vec!["keep.txt".to_string(), "sub".to_string()], "{names:?}");
+        for l in [bin.join(format!("{name}.new.{pid}")), bin3, behind] {
+            let _ = std::fs::remove_dir(l); // a junction goes as a link; the target is not touched
+        }
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_starter_that_waited_prints_nothing_once_the_winner_has_finished() {
+        let (tmp, r) = populated("winner");
+        std::fs::write(r.root.join(LOCK), "1 1").unwrap();
+        let root = r.root.clone();
+        let winner = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            std::fs::write(root.join(MARKER), "1").unwrap();
+            std::fs::remove_file(root.join(LOCK)).unwrap();
+        });
+        let timing = LockTiming { stale: Duration::from_secs(3600), wait: Duration::from_secs(10) };
+        assert!(first_run_with(&r, &timing).is_none(), "the winner prints the notice, not the waiting starter");
+        winner.join().unwrap();
+        assert!(!r.root.join(STARTED).exists());
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn the_lock_is_released_when_the_bootstrap_cannot_go_on_and_only_its_owner_removes_it() {
+        // A fresh-looking folder where the started marker cannot be written (a folder is in its way).
+        let tmp = std::env::temp_dir().join(format!("memb_lock_fail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let root = tmp.join("data");
+        std::fs::create_dir_all(root.join(STARTED)).unwrap();
+        let r = Resolved { root: root.clone(), source: Source::UserDefault };
+        let notice = first_run_with(&r, &LOCK_TIMING).expect("the failure is reported");
+        assert!(notice.contains("could not write its marker"), "{notice}");
+        assert!(!root.join(LOCK).exists(), "the lock is released on failure");
+        assert!(!root.join(MARKER).exists());
+        // A lock that was taken over belongs to its new owner: the old guard must not remove it.
+        let LockResult::Held(guard) = take_lock(&root, &LOCK_TIMING) else { panic!("the lock is free") };
+        std::fs::write(root.join(LOCK), "someone else").unwrap();
+        drop(guard);
+        assert_eq!(std::fs::read_to_string(root.join(LOCK)).unwrap(), "someone else");
         let _ = std::fs::remove_dir_all(tmp);
     }
 }

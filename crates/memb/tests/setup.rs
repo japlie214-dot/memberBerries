@@ -844,7 +844,7 @@ fn an_existing_install_without_the_marker_is_not_bootstrapped() {
     // `doctor` is a command that bootstraps a fresh folder; here it must only print the short notice.
     let out = p.run(&["doctor"], "");
     let (_, stderr) = text(&out);
-    assert!(stderr.contains("was set up before first run existed; nothing was changed"), "{stderr}");
+    assert!(stderr.contains("already holds memb data") && stderr.contains("Nothing was changed there except a marker file"), "{stderr}");
     assert!(!stderr.contains("first run: set up") && !stderr.contains("daemon task:"), "{stderr}");
     let mut after = snapshot(&p.home());
     let marker = after.iter().position(|(n, _)| n == "data\\.first-run-done" || n == "data/.first-run-done").expect("the marker was written");
@@ -855,7 +855,8 @@ fn an_existing_install_without_the_marker_is_not_bootstrapped() {
     assert_eq!(before, after, "no file in the existing install changed or appeared apart from the marker: before {:?}, after {:?}", names(&before), names(&after));
     assert!(!p.home().join("bin").exists(), "no stable program copy was made");
     // The notice is shown once.
-    assert!(!text(&p.run(&["doctor"], "")).1.contains("set up before first run"), "once only");
+    assert!(!text(&p.run(&["doctor"], "")).1.contains("already holds memb data"), "once only");
+    assert!(!p.data().join(".first-run-lock").exists() && !p.data().join(".first-run-started").exists(), "no lock left, and an existing install never gets the started marker");
 }
 
 /// T058: a byte-identical stable program is never replaced or moved aside (it may be the one the
@@ -904,9 +905,284 @@ fn an_existing_install_gets_no_task_and_no_copy_even_with_the_scheduler_on() {
     std::fs::write(p.data().join("config.toml"), "[curator]\ndaemon_enabled = false\n").unwrap();
     assert!(!task_exists(&p.task));
     let out = p.run(&["doctor"], "");
-    assert!(text(&out).1.contains("nothing was changed"), "{}", text(&out).1);
+    assert!(text(&out).1.contains("Nothing was changed there"), "{}", text(&out).1);
     assert!(!task_exists(&p.task), "no task was registered for an existing install");
     assert!(!p.home().join("bin").exists(), "no program was copied");
+}
+
+/// T059: a first run that died after it started (config written or not, nothing else done) is
+/// finished by the next run, not mistaken for an existing install.
+#[test]
+fn an_interrupted_first_run_is_finished_by_the_next_run() {
+    // Interrupted after config.toml was written: the started marker is there, the done marker is not.
+    let p = Profile::new("interrupted", false);
+    std::fs::create_dir_all(p.data()).unwrap();
+    let config = "[curator]\ndaemon_enabled = true\n";
+    std::fs::write(p.data().join("config.toml"), config).unwrap();
+    std::fs::write(p.data().join(".first-run-started"), "1").unwrap();
+    let out = p.run(&["doctor"], "");
+    let (_, stderr) = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("finished the set-up of") && stderr.contains("did not complete"), "{stderr}");
+    assert!(stderr.contains("config.toml was already there, is valid and is kept"), "{stderr}");
+    assert!(!stderr.contains("already holds memb data"), "not treated as an existing install: {stderr}");
+    assert!(p.data().join(".first-run-done").is_file(), "the done marker is written last");
+    assert_eq!(std::fs::read_to_string(p.data().join("config.toml")).unwrap(), config, "the config that was there is kept as it was");
+    assert!(!p.data().join(".first-run-lock").exists(), "the lock is released");
+    assert!(!text(&p.run(&["doctor"], "")).1.contains("first run"), "once only");
+
+    // Interrupted before anything but the started marker: the config is written now.
+    let q = Profile::new("startedonly", false);
+    std::fs::create_dir_all(q.data()).unwrap();
+    std::fs::write(q.data().join(".first-run-started"), "1").unwrap();
+    let out = q.run(&["doctor"], "");
+    let (_, stderr) = text(&out);
+    assert!(stderr.contains("finished the set-up of") && stderr.contains("wrote config.toml"), "{stderr}");
+    assert!(q.data().join("config.toml").is_file() && q.data().join(".first-run-done").is_file());
+}
+
+/// T059: a finished first run leaves the started and done markers and no lock, and a fresh
+/// folder's notice says it set the folder up (not that it was an existing install).
+#[test]
+fn a_fresh_first_run_leaves_both_markers_and_no_lock() {
+    let p = Profile::new("freshmarkers", false);
+    let out = p.run(&["doctor"], "");
+    let (_, stderr) = text(&out);
+    assert!(stderr.contains("memb first run: set up"), "{stderr}");
+    assert!(!stderr.contains("already holds memb data") && !stderr.contains("finished the set-up of"), "{stderr}");
+    for name in [".first-run-started", ".first-run-done", "config.toml"] {
+        assert!(p.data().join(name).is_file(), "{name}");
+    }
+    assert!(!p.data().join(".first-run-lock").exists());
+}
+
+/// T059: four memb processes starting at once on a fresh profile: exactly one bootstraps and
+/// prints the notice, none prints the wrong one, the markers and config are there once, and no
+/// lock is left. (The scheduler is off here; the ignored test below uses a throwaway task.)
+#[test]
+fn four_parallel_first_runs_give_one_bootstrap_and_one_notice() {
+    for round in 0..3 {
+        let p = Profile::new(&format!("parallel{round}"), false);
+        let outputs: Vec<(Option<i32>, String)> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..4).map(|_| s.spawn(|| { let o = p.run(&["doctor"], ""); (o.status.code(), text(&o).1) })).collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for (code, stderr) in &outputs {
+            assert_eq!(*code, Some(0), "{stderr}");
+            assert!(!stderr.contains("already holds memb data"), "a later starter must not claim an existing install: {stderr}");
+        }
+        let notices = outputs.iter().filter(|(_, e)| e.contains("memb first run: set up")).count();
+        assert_eq!(notices, 1, "exactly one process prints the notice: {outputs:?}");
+        assert!(p.data().join(".first-run-done").is_file() && p.data().join("config.toml").is_file());
+        assert!(!p.data().join(".first-run-lock").exists(), "no lock left");
+    }
+}
+
+/// T059: four processes installing the stable program at once into an empty folder all succeed
+/// and leave one byte-identical program and no temporary files.
+#[test]
+fn four_parallel_installs_of_the_stable_program_leave_one_identical_copy() {
+    let p = Profile::new("parinstall", false);
+    let bin = p.root.join("stablebin");
+    let envs = [("MEMB_BIN_DIR", bin.to_str().unwrap())];
+    let name = if cfg!(windows) { "memb.exe" } else { "memb" };
+    let codes: Vec<(Option<i32>, String)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..4).map(|_| s.spawn(|| { let o = p.run_with(&["daemon", "install-exe"], "", &envs, None, None); (o.status.code(), format!("{:?}", text(&o))) })).collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for (code, out) in &codes {
+        assert_eq!(*code, Some(0), "{out}");
+    }
+    assert_eq!(std::fs::read(bin.join(name)).unwrap(), std::fs::read(env!("CARGO_BIN_EXE_memb")).unwrap(), "the installed program is byte-identical to the source");
+    let names: Vec<String> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, vec![name.to_string()], "no temporary file left: {names:?}");
+}
+
+/// With the real Task Scheduler (throwaway name): four first runs at once register the task
+/// once, copy one identical program and print one notice. Run with
+/// `cargo test -p memb --test setup -- --ignored`.
+#[test]
+#[ignore = "touches the Task Scheduler with a throwaway name"]
+fn four_parallel_first_runs_register_one_task_and_copy_one_program() {
+    if !cfg!(windows) {
+        return;
+    }
+    let p = Profile::new("parsched", true);
+    assert!(!task_exists(&p.task));
+    let outputs: Vec<(Option<i32>, String)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..4).map(|_| s.spawn(|| { let o = p.run(&["doctor"], ""); (o.status.code(), text(&o).1) })).collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for (code, stderr) in &outputs {
+        assert_eq!(*code, Some(0), "{stderr}");
+    }
+    assert_eq!(outputs.iter().filter(|(_, e)| e.contains("memb first run: set up")).count(), 1, "{outputs:?}");
+    assert!(task_exists(&p.task), "the throwaway task was registered");
+    let names: Vec<String> = std::fs::read_dir(p.home().join("bin")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, vec!["memb.exe".to_string()], "one program and no temporary file: {names:?}");
+    assert_eq!(std::fs::read(p.home().join("bin").join("memb.exe")).unwrap(), std::fs::read(env!("CARGO_BIN_EXE_memb")).unwrap());
+}
+
+/// T059 / kb-qa F1: a lock whose modification time lies in the future is left behind, not live:
+/// the next start takes it over at once instead of waiting for it (and never getting it).
+#[test]
+fn a_future_dated_lock_is_taken_over_at_once() {
+    let p = Profile::new("futurelock", false);
+    std::fs::create_dir_all(p.data()).unwrap();
+    let lock = std::fs::File::create(p.data().join(".first-run-lock")).unwrap();
+    lock.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).unwrap();
+    drop(lock);
+    let began = std::time::Instant::now();
+    let out = p.run(&["doctor"], "");
+    let (_, stderr) = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(began.elapsed() < std::time::Duration::from_secs(15), "no 20 second wait: {:?}", began.elapsed());
+    assert!(stderr.contains("memb first run: set up"), "{stderr}");
+    assert!(p.data().join(".first-run-done").is_file() && !p.data().join(".first-run-lock").exists());
+}
+
+/// T059 / kb-qa F1: a folder where the lock file should be is a loud, accurate message, and the
+/// folder is not walked into or removed.
+#[test]
+fn a_lock_that_is_a_folder_is_reported_loudly_and_left_alone() {
+    let p = Profile::new("folderlock", false);
+    std::fs::create_dir_all(p.data().join(".first-run-lock").join("inner")).unwrap();
+    std::fs::write(p.data().join(".first-run-lock").join("inner").join("x.txt"), "keep").unwrap();
+    let out = p.run(&["doctor"], "");
+    let (_, stderr) = text(&out);
+    assert!(stderr.contains("is a folder or a link, not a lock file"), "{stderr}");
+    assert!(p.data().join(".first-run-lock").join("inner").join("x.txt").is_file());
+    assert!(!p.data().join(".first-run-done").exists(), "no bootstrap under a lock it cannot take");
+}
+
+/// T059 / kb-qa F2: look-alike names in the stable program folder: a folder, junctions and names
+/// that are not exactly `<name>.old.<digits>` are never walked into, followed or removed; only an
+/// ordinary leftover file with an exact name goes; the install still works.
+#[cfg(windows)]
+#[test]
+fn look_alike_folders_and_links_in_the_program_folder_are_never_touched() {
+    let p = Profile::new("binlookalike", false);
+    let bin = p.root.join("stablebin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let v1 = victim(&p);
+    let v2 = p.root.join("victim2");
+    std::fs::create_dir_all(v2.join("deep")).unwrap();
+    std::fs::write(v2.join("deep").join("other2.txt"), "must survive too").unwrap();
+    std::fs::create_dir_all(bin.join("memb.exe.old.123")).unwrap();
+    std::fs::write(bin.join("memb.exe.old.123").join("inner.txt"), "keep").unwrap();
+    junction(&bin.join("memb.exe.old.456"), &v1);
+    junction(&bin.join("memb.exe.new.789"), &v2);
+    std::fs::write(bin.join("memb.exe.old.55"), "an old copy").unwrap();
+    std::fs::write(bin.join("memb.exe.new.66"), "a copy another process may be making").unwrap();
+    for keep in ["memb.exe.old.abc", "memb.exe.oldx.1", "memb.exe.old.", "memb.exe.old.7.bak"] {
+        std::fs::write(bin.join(keep), "not ours").unwrap();
+    }
+    let before_v1 = snapshot(&v1);
+    let before_v2 = snapshot(&v2);
+    let envs = [("MEMB_BIN_DIR", bin.to_str().unwrap())];
+    let out = p.run_with(&["daemon", "install-exe"], "", &envs, None, None);
+    let (stdout, stderr) = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+    assert!(stdout.starts_with("Installed"), "{stdout}");
+    assert_eq!(snapshot(&v1), before_v1, "the first junction target is untouched");
+    assert_eq!(snapshot(&v2), before_v2, "the second junction target is untouched");
+    assert!(bin.join("memb.exe.old.123").join("inner.txt").is_file(), "a look-alike folder is not walked into or removed");
+    assert!(std::fs::symlink_metadata(bin.join("memb.exe.old.456")).is_ok() && std::fs::symlink_metadata(bin.join("memb.exe.new.789")).is_ok(), "look-alike links are left as they are");
+    assert!(!bin.join("memb.exe.old.55").exists(), "an ordinary leftover with an exact name is removed");
+    assert!(bin.join("memb.exe.new.66").exists(), "a fresh half-copy may belong to another process: kept");
+    for keep in ["memb.exe.old.abc", "memb.exe.oldx.1", "memb.exe.old.", "memb.exe.old.7.bak"] {
+        assert!(bin.join(keep).exists(), "{keep} is not an exact leftover name and stays");
+    }
+    assert_eq!(std::fs::read(bin.join("memb.exe")).unwrap(), std::fs::read(env!("CARGO_BIN_EXE_memb")).unwrap());
+    // Take the junctions away as links (the targets are not touched) before the profile is removed.
+    for link in ["memb.exe.old.456", "memb.exe.new.789"] {
+        let _ = std::fs::remove_dir(bin.join(link));
+    }
+}
+
+/// T059 / kb-qa F2: a program folder that is a link, or that lies behind one, is refused and
+/// nothing is created or written through the link.
+#[cfg(windows)]
+#[test]
+fn a_program_folder_that_is_a_link_or_behind_one_is_refused() {
+    let p = Profile::new("binlink", false);
+    let v = victim(&p);
+    let before = snapshot(&v);
+    let name = "memb.exe";
+    let link_bin = p.root.join("linkbin");
+    junction(&link_bin, &v);
+    let out = p.run_with(&["daemon", "install-exe"], "", &[("MEMB_BIN_DIR", link_bin.to_str().unwrap())], None, None);
+    assert_ne!(out.status.code(), Some(0), "{:?}", text(&out));
+    assert!(text(&out).1.contains("is a link"), "{}", text(&out).1);
+    let behind = p.root.join("behind");
+    junction(&behind, &v);
+    let deep = behind.join("bin");
+    let out = p.run_with(&["daemon", "install-exe"], "", &[("MEMB_BIN_DIR", deep.to_str().unwrap())], None, None);
+    assert_ne!(out.status.code(), Some(0), "{:?}", text(&out));
+    assert_eq!(snapshot(&v), before, "nothing was written through either link");
+    assert!(!v.join(name).exists() && !v.join("bin").exists());
+    for link in [&link_bin, &behind] {
+        let _ = std::fs::remove_dir(link);
+    }
+}
+
+fn example_config() -> String {
+    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../config.example.toml")).unwrap()
+}
+
+/// T059 / kb-qa F3: what a resumed first run does with a config.toml it finds. A cut-off beginning
+/// of the generated file (an interrupted write by an older memb) is saved as `config.toml.bad-*`
+/// and replaced; an empty one is rewritten; anything else that is not valid (a user's own typo) is
+/// left exactly as it is and the notice says so, loudly, instead of claiming it was kept.
+#[test]
+fn a_resumed_first_run_checks_the_config_it_finds() {
+    // (a) cut short in the middle of a table header
+    let p = Profile::new("cfgcut", false);
+    std::fs::create_dir_all(p.data()).unwrap();
+    // The text an older memb would have been writing: the generated config (the shipped example with
+    // the model download switched on), which a fresh profile's first run writes.
+    let generated = {
+        let g = Profile::new("cfggen", false);
+        let _ = g.run(&["doctor"], "");
+        std::fs::read_to_string(g.data().join("config.toml")).unwrap()
+    };
+    let example = example_config();
+    assert!(!example.is_empty());
+    let cut = &generated[..generated.find("[scroll]").unwrap() + 3];
+    std::fs::write(p.data().join("config.toml"), cut).unwrap();
+    std::fs::write(p.data().join(".first-run-started"), "1").unwrap();
+    let out = p.run(&["doctor"], "");
+    let (stdout, stderr) = text(&out);
+    assert!(stderr.contains("was cut short by an interrupted write") && stderr.contains("config.toml.bad-"), "{stderr}");
+    assert!(!stderr.contains("is valid and is kept"), "{stderr}");
+    let copies: Vec<PathBuf> = std::fs::read_dir(p.data()).unwrap().map(|e| e.unwrap().path()).filter(|f| f.file_name().unwrap().to_string_lossy().starts_with("config.toml.bad-")).collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), cut, "the cut-off text is kept");
+    assert!(stdout.contains("config: config.toml is valid"), "doctor is happy with the new file: {stdout}");
+    assert!(std::fs::read_to_string(p.data().join("config.toml")).unwrap().contains("[scroll]"));
+    assert!(!p.data().join("config.toml.tmp").exists(), "written through a temporary file that is renamed");
+
+    // (b) empty
+    let q = Profile::new("cfgempty", false);
+    std::fs::create_dir_all(q.data()).unwrap();
+    std::fs::write(q.data().join("config.toml"), "").unwrap();
+    std::fs::write(q.data().join(".first-run-started"), "1").unwrap();
+    let (_, stderr) = text(&q.run(&["doctor"], ""));
+    assert!(stderr.contains("config.toml was empty: wrote a complete one"), "{stderr}");
+    assert!(std::fs::read_to_string(q.data().join("config.toml")).unwrap().contains("[curator]"));
+
+    // (c) not valid, and not a cut-off of the generated file: the user's own text is never replaced
+    let r = Profile::new("cfguser", false);
+    std::fs::create_dir_all(r.data()).unwrap();
+    let mine = "[curator]\nno_such_setting = 1\n";
+    std::fs::write(r.data().join("config.toml"), mine).unwrap();
+    std::fs::write(r.data().join(".first-run-started"), "1").unwrap();
+    let (_, stderr) = text(&r.run(&["doctor"], ""));
+    assert!(stderr.contains("config.toml is NOT valid and was left as it is"), "{stderr}");
+    assert!(!stderr.contains("is valid and is kept"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(r.data().join("config.toml")).unwrap(), mine);
+    assert!(std::fs::read_dir(r.data()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with("config.toml.bad-")), "no copy when nothing was replaced");
+    assert!(r.data().join(".first-run-done").is_file(), "the set-up still finishes: the notice names the problem");
 }
 
 #[allow(dead_code)]

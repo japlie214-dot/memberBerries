@@ -1186,7 +1186,10 @@ fn stable_bin_dir() -> Result<PathBuf, String> {
 /// old file is moved aside first.
 fn install_stable_exe(bin: &Path) -> Result<(PathBuf, bool), String> {
     let src = env::current_exe().map_err(|_| "cannot locate this executable".to_string())?;
-    std::fs::create_dir_all(bin).map_err(|e| format!("cannot create {}: {e}", bin.display()))?;
+    // Every file operation below goes through the same path-safety layer as `memb uninstall`
+    // (setup::guard and friends): the folder must be an ordinary folder that is not a link and not
+    // behind one, nothing outside it is touched, a link is never followed, no folder is deleted.
+    setup::prepare_bin_dir(bin)?;
     let name = if cfg!(windows) { "memb.exe" } else { "memb" };
     let dest = bin.join(name);
     if let (Ok(a), Ok(b)) = (src.canonicalize(), dest.canonicalize()) {
@@ -1196,28 +1199,66 @@ fn install_stable_exe(bin: &Path) -> Result<(PathBuf, bool), String> {
     }
     // A byte-identical copy is already in place: leave it alone (never move aside or replace a
     // program that may be the one the daemon is running from).
-    if dest.is_file() && files_identical(&src, &dest) {
+    if setup::is_plain_file(&dest) && files_identical(&src, &dest) {
         return Ok((dest, false));
     }
-    let staged = bin.join(format!("{name}.new"));
-    let old = bin.join(format!("{name}.old"));
-    std::fs::copy(&src, &staged).map_err(|e| format!("cannot copy to {}: {e}", staged.display()))?;
-    let _ = std::fs::remove_file(&old);
-    let had_old = dest.exists();
+    if std::fs::symlink_metadata(&dest).is_ok() && !setup::is_plain_file(&dest) {
+        return Err(format!("{} exists and is not an ordinary file (a folder or a link); refused", dest.display()));
+    }
+    // Temporary names carry this process's id, so two memb processes installing at once never
+    // write or rename each other's half-copied file. Leftovers of earlier runs are removed when
+    // they can be: an aside copy (`.old.<pid>`; one the daemon still runs from cannot be deleted
+    // yet), and a half-copied file (`.new.<pid>`) only once it is clearly abandoned (created more
+    // than ten minutes ago), so a copy another process is making right now is never touched.
+    let pid = std::process::id();
+    let staged = bin.join(format!("{name}.new.{pid}"));
+    let old = bin.join(format!("{name}.old.{pid}"));
+    if let Ok(entries) = std::fs::read_dir(bin) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path == staged || path == old {
+                continue;
+            }
+            // Only names of exactly the form `<name>.old.<digits>` / `<name>.new.<digits>`, and
+            // only ordinary files: a folder or link that merely has such a name is left alone
+            // (never recursed into, never removed).
+            let Some(is_new) = setup::exe_leftover(name, &entry.file_name().to_string_lossy()) else { continue };
+            if !setup::is_plain_file(&path) {
+                continue;
+            }
+            let abandoned = || {
+                entry
+                    .metadata()
+                    .and_then(|m| m.created())
+                    .ok()
+                    .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
+                    .is_some_and(|age| age > std::time::Duration::from_secs(600))
+            };
+            if !is_new || abandoned() {
+                let _ = setup::remove_plain_file(bin, &path);
+            }
+        }
+    }
+    // Our own temporary names must be free: an ordinary leftover of this very pid (a reused id)
+    // is removed, anything else in the way (a folder, a link) is refused.
+    setup::remove_plain_file(bin, &staged)?;
+    setup::remove_plain_file(bin, &old)?;
+    setup::guarded_copy(bin, &src, &staged).map_err(|e| format!("cannot copy to {}: {e}", staged.display()))?;
+    let had_old = std::fs::symlink_metadata(&dest).is_ok();
     if had_old {
-        std::fs::rename(&dest, &old).map_err(|e| {
-            let _ = std::fs::remove_file(&staged);
+        setup::guarded_rename(bin, &dest, &old).map_err(|e| {
+            let _ = setup::remove_plain_file(bin, &staged);
             format!("cannot move the existing {} aside: {e}", dest.display())
         })?;
     }
-    if let Err(e) = std::fs::rename(&staged, &dest) {
+    if let Err(e) = setup::guarded_rename(bin, &staged, &dest) {
         if had_old {
-            let _ = std::fs::rename(&old, &dest);
+            let _ = setup::guarded_rename(bin, &old, &dest);
         }
-        let _ = std::fs::remove_file(&staged);
+        let _ = setup::remove_plain_file(bin, &staged);
         return Err(format!("cannot place {}: {e}", dest.display()));
     }
-    let _ = std::fs::remove_file(&old);
+    let _ = setup::remove_plain_file(bin, &old);
     Ok((dest, true))
 }
 
