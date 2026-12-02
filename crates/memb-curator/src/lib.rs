@@ -8,7 +8,7 @@ pub mod packets;
 pub mod quota;
 pub mod ledger;
 
-use memb_core::{Draft, Kind, NotePatch};
+use memb_core::{Draft, Form, NotePatch};
 use memb_embed::QuantizedVec;
 use memb_store::Store;
 use serde::{Deserialize, Serialize};
@@ -230,7 +230,7 @@ impl Proposal {
         &self.source_chunks
     }
     fn draft(&self) -> Result<Option<(Draft, Option<u64>)>, String> {
-        let (kind, title, desc, parents, properties, old) = match &self.action {
+        let (form, title, desc, parents, properties, old) = match &self.action {
             // Update and retract carry no new note; they are applied in place.
             CuratorAction::Defer {} | CuratorAction::Update { .. } | CuratorAction::Retract { .. } => return Ok(None),
             CuratorAction::KnowledgeUpsert {
@@ -238,20 +238,20 @@ impl Proposal {
                 desc,
                 parents,
                 properties,
-            } => (Kind::Fact, title, desc, parents, properties, None),
+            } => (Form::Fact, title, desc, parents, properties, None),
             CuratorAction::ClaimAdd {
                 title,
                 desc,
                 parents,
                 properties,
-            } => (Kind::Claim, title, desc, parents, properties, None),
+            } => (Form::Claim, title, desc, parents, properties, None),
             CuratorAction::ClaimSupersede {
                 old_id,
                 title,
                 desc,
                 parents,
                 properties,
-            } => (Kind::Claim, title, desc, parents, properties, Some(*old_id)),
+            } => (Form::Claim, title, desc, parents, properties, Some(*old_id)),
         };
         let mut properties = properties.clone();
         properties.insert(
@@ -265,7 +265,7 @@ impl Proposal {
         );
         Ok(Some((
             Draft {
-                kind,
+                form,
                 title: title.clone(),
                 desc: desc.clone(),
                 parents: parents.clone(),
@@ -379,7 +379,7 @@ mod tests {
             .remember(Draft {
                 title: "Synthetic topic".into(),
                 desc: "Synthetic description".into(),
-                kind: Kind::Topic,
+                form: Form::Topic,
                 parents: vec![],
                 properties: BTreeMap::new(),
             })
@@ -428,11 +428,11 @@ mod tests {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
         let store = Store::open(&root).unwrap();
-        let draft = |kind, title: &str, parents: Vec<u64>| Draft {
-            title: title.into(), desc: "Synthetic description".into(), kind, parents, properties: BTreeMap::new(),
+        let draft = |form, title: &str, parents: Vec<u64>| Draft {
+            title: title.into(), desc: "Synthetic description".into(), form, parents, properties: BTreeMap::new(),
         };
-        let topic = store.remember(draft(Kind::Topic, "Topic", vec![])).unwrap();
-        let know = store.remember(draft(Kind::Fact, "Knowledge", vec![topic.id])).unwrap();
+        let topic = store.remember(draft(Form::Topic, "Topic", vec![])).unwrap();
+        let know = store.remember(draft(Form::Fact, "Knowledge", vec![topic.id])).unwrap();
         let first = Proposal::prepare(
             serde_json::from_value(json!({"action":"UPDATE","id":know.id,"patch":{"desc":"Better description"}})).unwrap(),
             &[("s1".into(), "c1".into())],

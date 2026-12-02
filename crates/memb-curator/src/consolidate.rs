@@ -9,7 +9,7 @@
 //! carry curator provenance (`source_chunks`) are considered, because a proposal must cite
 //! its sources, and notes the user wrote by hand are never touched.
 use crate::CuratorAction;
-use memb_core::{Kind, Note, NoteStatus, NotePatch};
+use memb_core::{Form, Note, NoteStatus, NotePatch};
 use memb_embed::QuantizedVec;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -101,8 +101,8 @@ pub fn find_merges(notes: &BTreeMap<u64, Note>, vectors: &[(u64, QuantizedVec)],
             break;
         }
         let (Some(a), Some(b)) = (notes.get(&lo), notes.get(&hi)) else { continue };
-        let mergeable = |n: &Note| n.status == NoteStatus::Active && matches!(n.kind, Kind::Fact | Kind::Claim);
-        if !mergeable(a) || !mergeable(b) || a.kind != b.kind || used.contains(&lo) || used.contains(&hi) {
+        let mergeable = |n: &Note| n.status == NoteStatus::Active && matches!(n.form, Form::Fact | Form::Claim);
+        if !mergeable(a) || !mergeable(b) || a.form != b.form || used.contains(&lo) || used.contains(&hi) {
             continue;
         }
         let (sa, sb) = (sources_of(a), sources_of(b));
@@ -158,12 +158,12 @@ pub fn find_merges(notes: &BTreeMap<u64, Note>, vectors: &[(u64, QuantizedVec)],
 mod tests {
     use super::*;
 
-    fn note(id: u64, kind: Kind, parents: Vec<u64>, with_sources: bool) -> Note {
+    fn note(id: u64, form: Form, parents: Vec<u64>, with_sources: bool) -> Note {
         let mut properties = BTreeMap::new();
         if with_sources {
             properties.insert("source_chunks".to_owned(), json!([{"session_id": "s", "chunk_id": format!("c{id}")}]));
         }
-        Note { id, title: format!("n{id}"), desc: "d".into(), kind, status: NoteStatus::Active, parents, properties, supersedes: None, created_at_ms: 1, updated_at_ms: 10 + id }
+        Note { id, title: format!("n{id}"), desc: "d".into(), form, status: NoteStatus::Active, parents, properties, supersedes: None, created_at_ms: 1, updated_at_ms: 10 + id, pocket: "memory".into(), form_version: 1 }
     }
 
     fn unit(x: f32, y: f32) -> QuantizedVec {
@@ -174,11 +174,11 @@ mod tests {
     #[test]
     fn near_duplicates_of_the_same_kind_with_provenance_become_a_merge_plan() {
         let notes: BTreeMap<u64, Note> = [
-            note(1, Kind::Topic, vec![], false),
-            note(2, Kind::Fact, vec![1], true),
-            note(3, Kind::Fact, vec![1], true),
-            note(4, Kind::Fact, vec![1], true), // different content
-            note(5, Kind::Claim, vec![2], true),     // a claim: other kind, even if the vector matches
+            note(1, Form::Topic, vec![], false),
+            note(2, Form::Fact, vec![1], true),
+            note(3, Form::Fact, vec![1], true),
+            note(4, Form::Fact, vec![1], true), // different content
+            note(5, Form::Claim, vec![2], true),     // a claim: other kind, even if the vector matches
         ]
         .into_iter()
         .map(|n| (n.id, n))
@@ -207,11 +207,11 @@ mod tests {
     #[test]
     fn hand_written_notes_children_and_dissimilar_pairs_are_never_merged() {
         let mut notes: BTreeMap<u64, Note> = [
-            note(1, Kind::Topic, vec![], false),
-            note(2, Kind::Fact, vec![1], true),
-            note(3, Kind::Fact, vec![1], false), // no provenance: written by hand
-            note(4, Kind::Fact, vec![1], true),
-            note(5, Kind::Fact, vec![1], true),
+            note(1, Form::Topic, vec![], false),
+            note(2, Form::Fact, vec![1], true),
+            note(3, Form::Fact, vec![1], false), // no provenance: written by hand
+            note(4, Form::Fact, vec![1], true),
+            note(5, Form::Fact, vec![1], true),
         ]
         .into_iter()
         .map(|n| (n.id, n))
@@ -219,12 +219,12 @@ mod tests {
         let same = vec![(2, unit(1.0, 0.0)), (3, unit(1.0, 0.01))];
         assert!(find_merges(&notes, &same, 3).is_empty(), "a hand-written note is never touched");
         // 4 and 5 are duplicates, and 5 has a claim under it: 5 survives so no edge is lost.
-        notes.insert(6, note(6, Kind::Claim, vec![5], true));
+        notes.insert(6, note(6, Form::Claim, vec![5], true));
         let dup = vec![(4, unit(1.0, 0.0)), (5, unit(1.0, 0.02))];
         let plans = find_merges(&notes, &dup, 3);
         assert_eq!((plans[0].survivor, plans[0].duplicate), (5, 4));
         // Both with children: skipped.
-        notes.insert(7, note(7, Kind::Claim, vec![4], true));
+        notes.insert(7, note(7, Form::Claim, vec![4], true));
         assert!(find_merges(&notes, &dup, 3).is_empty());
         // Below the threshold: skipped.
         let apart = vec![(4, unit(1.0, 0.0)), (5, unit(0.8, 0.6))];
@@ -233,8 +233,8 @@ mod tests {
         assert!(find_merges(&notes, &dup, 0).is_empty());
         // Only the newest MAX_SCAN notes are compared: a duplicate pair that starts before
         // that window is not seen, one inside it is.
-        notes.insert(8, note(8, Kind::Fact, vec![1], true));
-        notes.insert(9, note(9, Kind::Fact, vec![1], true));
+        notes.insert(8, note(8, Form::Fact, vec![1], true));
+        notes.insert(9, note(9, Form::Fact, vec![1], true));
         let pair = vec![(8, unit(1.0, 0.0)), (9, unit(1.0, 0.02))];
         let filler = |n: usize| (0..n).map(|i| (1000 + i as u64, unit(0.0, 1.0)));
         let inside: Vec<_> = pair.iter().cloned().chain(filler(MAX_SCAN - 2)).collect();

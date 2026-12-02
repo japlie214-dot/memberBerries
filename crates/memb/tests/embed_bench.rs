@@ -5,7 +5,7 @@
 //!     cargo test --release -p memb --test embed_bench -- --ignored --nocapture
 //!
 //! The report is Markdown written to MEMB_BENCH_OUT (and printed).
-use memb_core::{Draft, Kind};
+use memb_core::{Draft, Form};
 use memb_embed::{apply_mrl, gemma::GemmaEmbedder, QuantizedVec};
 use memb_store::Store;
 use std::collections::BTreeMap;
@@ -138,7 +138,7 @@ fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
         .iter()
         .map(|(t, d)| {
             store
-                .remember(Draft { title: (*t).into(), desc: (*d).into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() })
+                .remember(Draft { title: (*t).into(), desc: (*d).into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
                 .unwrap()
                 .id
         })
@@ -204,7 +204,7 @@ fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
             .remember(Draft {
                 title: format!("synthetic note {i}"),
                 desc: format!("{} number {i} about subject {}", words(24), i % 41),
-                kind: Kind::Topic,
+                form: Form::Topic,
                 parents: vec![],
                 properties: BTreeMap::new(),
             })
@@ -373,7 +373,7 @@ fn snowflake_through_memb_search_live() {
     let store = Store::open(&root).unwrap();
     let ids: Vec<u64> = NOTES
         .iter()
-        .map(|(t, d)| store.remember(Draft { title: (*t).into(), desc: (*d).into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id)
+        .map(|(t, d)| store.remember(Draft { title: (*t).into(), desc: (*d).into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id)
         .collect();
     let to_idx = |id: u64| ids.iter().position(|x| *x == id).unwrap();
     std::env::remove_var("MEMB_GEMMA_MODEL_DIR");
@@ -465,7 +465,7 @@ fn floor_sweep(title: &str, backend: memb_rag::Backend, docs: &[QuantizedVec], o
     let store = Store::open(&root).unwrap();
     let ids: Vec<u64> = NOTES
         .iter()
-        .map(|(t, d)| store.remember(Draft { title: (*t).into(), desc: (*d).into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id)
+        .map(|(t, d)| store.remember(Draft { title: (*t).into(), desc: (*d).into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id)
         .collect();
     std::env::remove_var("MEMB_RETRIEVAL_TOP_K");
     std::env::remove_var("MEMB_RETRIEVAL_SCORE_FLOOR");

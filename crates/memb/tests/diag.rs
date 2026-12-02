@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
-use memb_core::{Draft, Kind};
+use memb_core::{Draft, Form};
 use memb_scroll::{Role, ScrollLimits};
 use memb_store::Store;
 use serde_json::Value;
@@ -36,7 +36,7 @@ impl Env {
             .remember(Draft {
                 title: format!("title {NOTE_MARKER}"),
                 desc: format!("desc {NOTE_MARKER}"),
-                kind: Kind::Topic,
+                form: Form::Topic,
                 parents: vec![],
                 properties: BTreeMap::new(),
             })

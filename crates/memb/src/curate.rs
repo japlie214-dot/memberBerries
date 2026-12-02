@@ -286,7 +286,7 @@ pub fn run_curate(
         .filter(|n| n.status == memb_core::NoteStatus::Active)
         .map(|n| PromptNote {
             id: n.id,
-            kind: format!("{:?}", n.kind).to_lowercase(),
+            form: format!("{:?}", n.form).to_lowercase(),
             title: n.title.clone(),
         })
         .collect();
@@ -410,12 +410,12 @@ fn is_cascade(store: &Store, action: &CuratorAction) -> Result<bool, String> {
     let CuratorAction::Retract { id, .. } = action else { return Ok(false) };
     let all = store.load_all_notes()?;
     let Some(target) = all.get(id) else { return Ok(false) };
-    Ok(match target.kind {
-        memb_core::Kind::Topic => true,
-        memb_core::Kind::Fact => all
+    Ok(match target.form {
+        memb_core::Form::Topic => true,
+        memb_core::Form::Fact => all
             .values()
             .any(|n| n.status == memb_core::NoteStatus::Active && n.parents.contains(id)),
-        memb_core::Kind::Claim => false,
+        memb_core::Form::Claim => false,
     })
 }
 
@@ -900,7 +900,7 @@ mod tests {
             .remember(memb_core::Draft {
                 title: title.into(),
                 desc: format!("{title} body"),
-                kind: memb_core::Kind::Fact,
+                form: memb_core::Form::Fact,
                 parents: vec![parent],
                 properties,
             })
@@ -918,11 +918,11 @@ mod tests {
         let (store, root) = temp_store("consolidate");
         let cfg = Config::default();
         let topic = store
-            .remember(memb_core::Draft { title: "topic".into(), desc: "t".into(), kind: memb_core::Kind::Topic, parents: vec![], properties: Default::default() })
+            .remember(memb_core::Draft { title: "topic".into(), desc: "t".into(), form: memb_core::Form::Topic, parents: vec![], properties: Default::default() })
             .unwrap()
             .id;
         let other_topic = store
-            .remember(memb_core::Draft { title: "other".into(), desc: "t".into(), kind: memb_core::Kind::Topic, parents: vec![], properties: Default::default() })
+            .remember(memb_core::Draft { title: "other".into(), desc: "t".into(), form: memb_core::Form::Topic, parents: vec![], properties: Default::default() })
             .unwrap()
             .id;
         let a = knowledge(&store, "use redb", topic, "c1");

@@ -66,7 +66,7 @@ print("stderr:", repr(err), "rc:", rc)
 found = {}
 for o, q in zip(out, ("orchard", "garage", "friday")):
     notes = text(o)["notes"]
-    found[q] = [(n["kind"], n["title"], n["desc"]) for n in notes]
+    found[q] = [(n["form"], n["title"], n["desc"]) for n in notes]
 print(json.dumps(found, indent=1))
 assert any(t == "Orchard" for _, t, _ in found["orchard"])
 assert ("topic", "Garage", "Tools and bikes") in found["garage"]

@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
-use memb_core::{Draft, Kind};
+use memb_core::{Draft, Form};
 use memb_scroll::{Role, ScrollLimits};
 use memb_store::Store;
 use serde_json::{json, Value};
@@ -69,7 +69,7 @@ impl Dir {
             .remember(Draft {
                 title: "Release process".into(),
                 desc: "How releases are cut".into(),
-                kind: Kind::Topic,
+                form: Form::Topic,
                 parents: vec![],
                 properties: Default::default(),
             })
@@ -244,7 +244,7 @@ fn curation_refuses_to_run_inside_a_curation_session_and_rejects_bad_arguments()
     assert_eq!(dir.run(&["proposals", "show", "9"], "").status.code(), Some(1));
 
     // The model command (MEMB_INTERNAL=1) cannot approve or reject proposals.
-    let topic = dir.store().remember(Draft { title: "T".into(), desc: "d".into(), kind: Kind::Topic, parents: vec![], properties: Default::default() }).unwrap().id;
+    let topic = dir.store().remember(Draft { title: "T".into(), desc: "d".into(), form: Form::Topic, parents: vec![], properties: Default::default() }).unwrap().id;
     dir.reply(&json!([{"action":"KNOWLEDGE_UPSERT","title":"Guarded","desc":"Needs a human","parents":[topic],"source_chunks":[CHUNK]}]));
     assert_eq!(json_line(&dir.run(&["curate"], "").stdout)["proposals"], json!([1]));
     for verb in ["apply", "reject"] {
@@ -392,7 +392,7 @@ fn linked_chunks_form_one_packet_that_is_judged_only_once() {
     // An existing knowledge note, and a second session's chunk (no directive in it).
     let store = dir.store();
     store
-        .remember(Draft { title: "Release gate".into(), desc: "The gate runs before tagging".into(), kind: Kind::Fact, parents: vec![topic], properties: Default::default() })
+        .remember(Draft { title: "Release gate".into(), desc: "The gate runs before tagging".into(), form: Form::Fact, parents: vec![topic], properties: Default::default() })
         .unwrap();
     let limits = ScrollLimits { max_messages: 10, retain_tail: 2, ..ScrollLimits::default() };
     for i in 0..10 {
@@ -481,8 +481,8 @@ fn the_kill_switch_and_cascade_rule_hold_back_automatic_edits() {
     let dir = Dir::new("rails", "auto_apply = true\n");
     let topic = dir.seed();
     let store = dir.store();
-    let know = store.remember(Draft { title: "Gate".into(), desc: "The gate".into(), kind: Kind::Fact, parents: vec![topic], properties: Default::default() }).unwrap();
-    let claim = store.remember(Draft { title: "Gate is strict".into(), desc: "It fails on warnings".into(), kind: Kind::Claim, parents: vec![know.id], properties: Default::default() }).unwrap();
+    let know = store.remember(Draft { title: "Gate".into(), desc: "The gate".into(), form: Form::Fact, parents: vec![topic], properties: Default::default() }).unwrap();
+    let claim = store.remember(Draft { title: "Gate is strict".into(), desc: "It fails on warnings".into(), form: Form::Claim, parents: vec![know.id], properties: Default::default() }).unwrap();
     drop(store);
     dir.reply(&json!([
         {"action":"RETRACT","id":know.id,"source_chunks":[CHUNK]},
@@ -561,7 +561,7 @@ fn real_agy_defers_a_throwaway_fact_and_proposes_a_durable_one() {
         .remember(Draft {
             title: "Release process".into(),
             desc: "How releases are cut".into(),
-            kind: Kind::Topic,
+            form: Form::Topic,
             parents: vec![],
             properties: Default::default(),
         })

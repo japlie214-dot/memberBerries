@@ -25,7 +25,7 @@ def remember():
     frames = [
         {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "s", "version": "1"}}},
         {"method": "notifications/initialized"},
-        {"id": 2, "method": "tools/call", "params": {"name": "remember", "arguments": {"title": "scarlet apples", "desc": "fresh fruit", "kind": "topic", "parents": [], "confirmed": True}}},
+        {"id": 2, "method": "tools/call", "params": {"name": "remember", "arguments": {"title": "scarlet apples", "desc": "fresh fruit", "form": "topic", "parents": [], "confirmed": True}}},
     ]
     req = "".join(json.dumps({"jsonrpc": "2.0", **f}) + "\n" for f in frames)
     run = subprocess.run([str(exe), "mcp"], input=req, capture_output=True, text=True, timeout=60, env=BASE, check=True)

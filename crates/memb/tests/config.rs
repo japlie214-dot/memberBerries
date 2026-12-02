@@ -74,7 +74,7 @@ impl Drop for Dir {
 }
 
 fn remember(title: &str) -> (&'static str, Value) {
-    ("remember", json!({"title": title, "desc": "synthetic text", "kind": "topic", "confirmed": true}))
+    ("remember", json!({"title": title, "desc": "synthetic text", "form": "topic", "confirmed": true}))
 }
 
 fn is_error(response: &Value) -> bool {
@@ -184,7 +184,7 @@ fn embedding_settings_come_from_config_and_the_environment_wins() {
 fn revisions_listing_shows_metadata_only_and_feeds_a_confirmed_rollback() {
     let d = Dir::new("revisions", None);
     let (r, _, ok) = d.mcp(&[
-        ("remember", json!({"title": "Orchard", "desc": "original wording", "kind": "topic", "confirmed": true})),
+        ("remember", json!({"title": "Orchard", "desc": "original wording", "form": "topic", "confirmed": true})),
         ("update", json!({"id": 1, "desc": "edited wording", "confirmed": true})),
     ]);
     assert!(ok && !is_error(&r[1]) && !is_error(&r[2]));

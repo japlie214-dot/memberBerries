@@ -84,7 +84,7 @@ pub fn classify(error: &str) -> ErrorKind {
         || m.starts_with("before-image does not satisfy")
         || has("cannot be rolled back")
         || has("sole-linked fact note")
-        || (has(" parent ") && has("must have kind"))
+        || (has(" parent ") && has("must have form"))
     {
         return ErrorKind::Invalid;
     }
@@ -270,7 +270,7 @@ mod tests {
             "revision 3 (`merge`) cannot be rolled back",
             "query exceeds 512 bytes",
             "topic 4 has 2 sole-linked fact note(s); pass migrate_to_topic_id or force_cascade=true",
-            "Fact parent 3 must have kind Topic, found Claim",
+            "Fact parent 3 must have form Topic, found Claim",
             "supersede is restricted to claim notes",
             "migrate_to_topic_id must reference a different active topic",
         ] {

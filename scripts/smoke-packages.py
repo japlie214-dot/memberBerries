@@ -108,7 +108,7 @@ def main(temp_parent):
                     assert check.returncode == 0, check.stdout + check.stderr
                     print("agy plugin validate --strict: ok")
         store = tmp / "data"
-        note = call(paths["memb.plugin"], store, "remember", {"title": "Orchard", "desc": "Check the hose each Friday", "kind": "topic", "parents": [], "confirmed": True})["note"]
+        note = call(paths["memb.plugin"], store, "remember", {"title": "Orchard", "desc": "Check the hose each Friday", "form": "topic", "parents": [], "confirmed": True})["note"]
         for name in ("memb-agy.zip", "memb-codex.zip"):
             assert call(paths[name], store, "search", {"query": "orchard"})["notes"] == [note]
         updated = call(paths["memb-agy.zip"], store, "update", {"id": note["id"], "properties": {"checked": "yes"}, "confirmed": True})["note"]

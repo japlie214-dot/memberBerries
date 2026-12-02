@@ -7,7 +7,7 @@
 //! Mirror output is create-only; it neither updates nor removes existing files,
 //! imports edits, nor guarantees an atomic multi-file snapshot.
 
-use memb_core::{Kind, Note, NoteStatus};
+use memb_core::{Form, Note, NoteStatus};
 use memb_store::{Revision, Store};
 use redb::{ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
@@ -164,7 +164,7 @@ pub fn plan_rollback(revision: &Revision, current: Option<&Note>) -> Result<Roll
     if revision.op != "update" { return Err("only single-note updates can be planned; grouped and lifecycle operations require store support".into()); }
     let before = revision.before.as_ref().ok_or("revision has no before image")?;
     let after = revision.after.as_ref().ok_or("revision has no after image")?;
-    if before.id != revision.note_id || after.id != revision.note_id || before.kind != after.kind || before.status != NoteStatus::Active || after.status != NoteStatus::Active || before.supersedes != after.supersedes || before.created_at_ms != after.created_at_ms {
+    if before.id != revision.note_id || after.id != revision.note_id || before.form != after.form || before.status != NoteStatus::Active || after.status != NoteStatus::Active || before.supersedes != after.supersedes || before.created_at_ms != after.created_at_ms {
         return Err("inconsistent or lifecycle revision".into());
     }
     if current != Some(after) { return Err("revision is stale or current note is missing".into()); }
@@ -196,8 +196,8 @@ pub fn write_obsidian_mirror(notes: &BTreeMap<u64, Note>, dir: &Path) -> Result<
     }
     let mut count = 0;
     for note in notes.values().filter(|n| n.status == NoteStatus::Active) {
-        let kind = match note.kind { Kind::Topic => "topic", Kind::Fact => "fact", Kind::Claim => "claim" };
-        let path = dir.join(format!("{kind}-{}.md", note.id));
+        let form = match note.form { Form::Topic => "topic", Form::Fact => "fact", Form::Claim => "claim" };
+        let path = dir.join(format!("{form}-{}.md", note.id));
         let properties = serde_json::to_string(&note.properties).map_err(|e| e.to_string())?;
         // JSON values are valid YAML scalars/collections and escape newlines.
         let title = serde_json::to_string(&note.title).map_err(|e| e.to_string())?;
@@ -207,12 +207,12 @@ pub fn write_obsidian_mirror(notes: &BTreeMap<u64, Note>, dir: &Path) -> Result<
             .get("source_chunks")
             .map(|v| format!("source_chunks: {}\n", serde_json::to_string(v).unwrap_or_default()))
             .unwrap_or_default();
-        let mut text = format!("---\nid: {}\nkind: {kind}\ntitle: {title}\n{source_chunks}properties: {properties}\n---\n\n# {}\n\n{}\n", note.id, note.title, note.desc);
+        let mut text = format!("---\nid: {}\nform: {form}\ntitle: {title}\n{source_chunks}properties: {properties}\n---\n\n# {}\n\n{}\n", note.id, note.title, note.desc);
         if !note.parents.is_empty() {
             text.push_str("\n## Parents\n");
             for parent in &note.parents {
                 if let Some(p) = notes.get(parent).filter(|p| p.status == NoteStatus::Active) {
-                    let k = match p.kind { Kind::Topic => "topic", Kind::Fact => "fact", Kind::Claim => "claim" };
+                    let k = match p.form { Form::Topic => "topic", Form::Fact => "fact", Form::Claim => "claim" };
                     text.push_str(&format!("- [[{k}-{}]]\n", p.id));
                 }
             }
@@ -224,7 +224,7 @@ pub fn write_obsidian_mirror(notes: &BTreeMap<u64, Note>, dir: &Path) -> Result<
         if !children.is_empty() {
             text.push_str("\n## Children\n");
             for c in children {
-                let k = match c.kind { Kind::Topic => "topic", Kind::Fact => "fact", Kind::Claim => "claim" };
+                let k = match c.form { Form::Topic => "topic", Form::Fact => "fact", Form::Claim => "claim" };
                 text.push_str(&format!("- [[{k}-{}]]\n", c.id));
             }
         }
@@ -241,7 +241,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn note(id: u64) -> Note {
-        Note { id, title: "Synthetic".into(), desc: "Test".into(), kind: Kind::Topic, status: NoteStatus::Active, parents: vec![], properties: BTreeMap::new(), supersedes: None, created_at_ms: 1, updated_at_ms: 1 }
+        Note { id, title: "Synthetic".into(), desc: "Test".into(), form: Form::Topic, status: NoteStatus::Active, parents: vec![], properties: BTreeMap::new(), supersedes: None, created_at_ms: 1, updated_at_ms: 1, pocket: "memory".into(), form_version: 1 }
     }
     #[test]
     fn configured_policy_moves_the_target_time_cooldown_and_catch_up() {
@@ -398,7 +398,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("memb-ops-mirror-links-{}-{unique}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let mut knowledge = note(2);
-        knowledge.kind = Kind::Fact;
+        knowledge.form = Form::Fact;
         knowledge.parents = vec![1];
         knowledge.properties.insert("source_chunks".into(), serde_json::json!([{"session_id": "s", "chunk_id": "c1"}]));
         let notes = BTreeMap::from([(1, note(1)), (2, knowledge)]);

@@ -5,7 +5,7 @@
 //!
 //!   MEMB_BENCH_GEMMA_DIR=<model dir> MEMB_BENCH_OUT=<report file> \
 //!     cargo test --release -p memb --test fusion_bench -- --ignored --nocapture
-use memb_core::{Draft, Kind};
+use memb_core::{Draft, Form};
 use memb_embed::{apply_mrl, gemma::GemmaEmbedder, QuantizedVec};
 use memb_rag::{hybrid_search_with, FusionParams};
 use memb_store::Store;
@@ -50,7 +50,7 @@ fn corpus_a(model: &GemmaEmbedder) -> Corpus {
     let (store, root) = open_store("a");
     let ids: Vec<u64> = NOTES
         .iter()
-        .map(|(t, d)| store.remember(Draft { title: (*t).into(), desc: (*d).into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id)
+        .map(|(t, d)| store.remember(Draft { title: (*t).into(), desc: (*d).into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id)
         .collect();
     let docs = NOTES.iter().zip(&ids).map(|((t, d), id)| (*id, embed_doc(model, t, d))).collect();
     let queries = QUERIES.iter().enumerate().map(|(i, q)| ((*q).to_string(), embed_query(model, q), Some(i))).collect();
@@ -69,15 +69,15 @@ fn corpus_b(model: &GemmaEmbedder) -> Corpus {
     let rank = |k: &str| match k { "topic" => 0, "knowledge" | "fact" => 1, _ => 2 };
     notes.sort_by_key(|n| rank(n["kind"].as_str().unwrap()));
     for n in notes {
-        let kind = match n["kind"].as_str().unwrap() { "topic" => Kind::Topic, "knowledge" | "fact" => Kind::Fact, _ => Kind::Claim };
+        let kind = match n["kind"].as_str().unwrap() { "topic" => Form::Topic, "knowledge" | "fact" => Form::Fact, _ => Form::Claim };
         let parents: Vec<u64> = n["parents"].as_array().unwrap().iter().map(|p| ids[by_name[p.as_str().unwrap()]]).collect();
         let (title, desc) = (n["title"].as_str().unwrap(), n["desc"].as_str().unwrap());
-        let id = store.remember(Draft { title: title.into(), desc: desc.into(), kind, parents, properties: BTreeMap::new() }).unwrap().id;
+        let id = store.remember(Draft { title: title.into(), desc: desc.into(), form: kind, parents, properties: BTreeMap::new() }).unwrap().id;
         by_name.insert(n["id"].as_str().unwrap().to_string(), ids.len());
         ids.push(id);
         texts.push((title.to_string(), desc.to_string()));
         // only knowledge and claim notes are in the vector index, like the shipped hot set
-        if kind != Kind::Topic {
+        if kind != Form::Topic {
             docs.push((id, embed_doc(model, title, desc)));
         }
     }

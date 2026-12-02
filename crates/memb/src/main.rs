@@ -1915,8 +1915,8 @@ fn validation_hint(error: &str) -> Option<&'static str> {
         "store reached its note limit (#)" => "the store reached its note limit",
         "query must not be empty" => "query must not be empty",
         "query exceeds # bytes" => "query is too long (512 bytes at most)",
-        other if other.starts_with("Fact parent # must have kind ") => "a fact's parents must be active topic notes",
-        other if other.starts_with("Claim parent # must have kind ") => "a claim's parents must be active fact notes",
+        other if other.starts_with("Fact parent # must have form ") => "a fact's parents must be active topic notes",
+        other if other.starts_with("Claim parent # must have form ") => "a claim's parents must be active fact notes",
         _ => return None,
     })
 }
@@ -2004,9 +2004,9 @@ fn argument_rule(tool: &str) -> &'static str {
     match tool {
         "search" => "search needs exactly one argument, \"query\": text of 1 to 512 bytes",
         "inspect" => "inspect needs exactly one argument, \"id\": a positive integer",
-        "remember" => "remember needs \"title\", \"desc\", \"kind\" (topic, fact or claim) and \"confirmed\": true; a fact or claim also needs \"parents\" (a list of note ids)",
+        "remember" => "remember needs \"title\", \"desc\", \"form\" (topic, fact or claim) and \"confirmed\": true; a fact or claim also needs \"parents\" (a list of note ids)",
         "update" => "update needs \"id\" (a positive integer), \"confirmed\": true and at least one of \"title\", \"desc\", \"parents\" or \"properties\"",
-        "supersede" => "supersede needs \"id\" (the claim to replace), the new claim's \"title\", \"desc\", \"kind\": \"claim\" and \"parents\", and \"confirmed\": true",
+        "supersede" => "supersede needs \"id\" (the claim to replace), the new claim's \"title\", \"desc\", \"form\": \"claim\" and \"parents\", and \"confirmed\": true",
         "retract" => "retract needs \"id\" (a positive integer) and \"confirmed\": true; optional \"migrate_to_topic_id\" (a positive integer) and \"force_cascade\" (true or false)",
         "scroll_chunk_read" => "scroll_chunk_read needs \"chunk_id\" (letters, digits, - _ .) and optionally \"offset\" and \"limit\" (1 to 50)",
         "curator_evidence" | "curator_preview" | "curator_apply" => "this curator tool needs the arguments in its schema (see tools/list); a call without them, or with extra ones, is refused",
@@ -2021,14 +2021,14 @@ fn error(id: Value, code: i32, message: &str) -> Value {
 fn tool_list() -> Vec<Value> {
     let id = json!({"type":"integer","minimum":1});
     let confirm = json!({"type":"boolean","const":true,"description":"True only after the user confirms the exact mutation and its effects."});
-    let draft = json!({"title":{"type":"string","maxLength":160},"desc":{"type":"string","maxLength":4096},"kind":{"enum":["topic","fact","claim","knowledge"],"description":"topic has no parents; fact needs 1 to 8 topic parents (ids); claim needs 1 to 8 fact parents (ids). `knowledge` is the old name of `fact`, still accepted."},"parents":{"type":"array","maxItems":8,"uniqueItems":true,"items":id},"properties":{"type":"object"}});
+    let draft = json!({"title":{"type":"string","maxLength":160},"desc":{"type":"string","maxLength":4096},"form":{"enum":["topic","fact","claim","knowledge"],"description":"topic has no parents; fact needs 1 to 8 topic parents (ids); claim needs 1 to 8 fact parents (ids). `knowledge` is the old name of `fact`, still accepted."},"parents":{"type":"array","maxItems":8,"uniqueItems":true,"items":id},"properties":{"type":"object"}});
     let mut tools = Vec::new();
     for (name, description, props, required, readonly, destructive) in [
         (
             "remember",
-            "Save an explicitly approved note. Save only durable facts, decisions and verified observations that will matter in later sessions. Do not save trivia, raw dumps (logs, code, tables, transcripts), task progress or TODOs, things easy to search for, temporary paths, or secrets; procedures belong in a skill or doc. A `warnings` entry in the result flags a note that looks like a dump or is very large; the note is still saved, so consider updating it. Kinds: `topic` (no parents), `fact` (pass `parents`: 1 to 8 topic note ids) and `claim` (pass `parents`: 1 to 8 fact note ids); create or search for the parent first.",
+            "Save an explicitly approved note. Save only durable facts, decisions and verified observations that will matter in later sessions. Do not save trivia, raw dumps (logs, code, tables, transcripts), task progress or TODOs, things easy to search for, temporary paths, or secrets; procedures belong in a skill or doc. A `warnings` entry in the result flags a note that looks like a dump or is very large; the note is still saved, so consider updating it. Forms: `topic` (no parents), `fact` (pass `parents`: 1 to 8 topic note ids) and `claim` (pass `parents`: 1 to 8 fact note ids); create or search for the parent first.",
             draft.clone(),
-            json!(["title", "desc", "kind", "confirmed"]),
+            json!(["title", "desc", "form", "confirmed"]),
             false,
             false,
         ),
@@ -2060,7 +2060,7 @@ fn tool_list() -> Vec<Value> {
             "supersede",
             "Replace an explicitly approved note, marking the old note superseded.",
             draft.clone(),
-            json!(["id", "title", "desc", "kind", "confirmed"]),
+            json!(["id", "title", "desc", "form", "confirmed"]),
             false,
             true,
         ),
@@ -2127,7 +2127,7 @@ mod ops_runtime_tests {
 #[cfg(test)]
 mod rollback_output_tests {
     use super::*;
-    use memb_core::{Draft, Kind, NotePatch};
+    use memb_core::{Draft, Form, NotePatch};
     use std::collections::BTreeMap;
 
     /// Accepts everything except the post-rollback confirmation line.
@@ -2152,7 +2152,7 @@ mod rollback_output_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir).unwrap();
         let note = store
-            .remember(Draft { title: "T".into(), desc: "before".into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() })
+            .remember(Draft { title: "T".into(), desc: "before".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
             .unwrap();
         store.update(note.id, NotePatch { desc: Some("after".into()), ..Default::default() }).unwrap();
         std::env::set_var("MEMB_DATA_DIR", &dir);
@@ -2245,7 +2245,7 @@ mod daemon_tests {
             .remember(memb_core::Draft {
                 title: "kept".into(),
                 desc: "a note the routine must never touch".into(),
-                kind: memb_core::Kind::Topic,
+                form: memb_core::Form::Topic,
                 parents: vec![],
                 properties: Default::default(),
             })
@@ -2360,7 +2360,7 @@ daemon_enabled = false
             std::fs::create_dir_all(&root).unwrap();
             let store = Store::open(&root).unwrap();
             // Note 1: the topic the proposal below hangs under.
-            store.remember(memb_core::Draft { title: "Topic".into(), desc: "A topic".into(), kind: memb_core::Kind::Topic, parents: vec![], properties: Default::default() }).unwrap();
+            store.remember(memb_core::Draft { title: "Topic".into(), desc: "A topic".into(), form: memb_core::Form::Topic, parents: vec![], properties: Default::default() }).unwrap();
             store.with_db(|db| {
                 for i in 0..45 {
                     // The first message is a standing directive: that alone puts the chunk in a packet.

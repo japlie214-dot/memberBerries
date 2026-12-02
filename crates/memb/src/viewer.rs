@@ -75,7 +75,7 @@ mod tests {
         let store = Store::open(&root).unwrap();
         for i in 0..13 {
             let draft = serde_json::from_value(
-                json!({"title":format!("Note {i}"),"desc":"Synthetic", "kind":"topic"}),
+                json!({"title":format!("Note {i}"),"desc":"Synthetic", "form":"topic"}),
             )
             .unwrap();
             store.remember(draft).unwrap();

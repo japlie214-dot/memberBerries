@@ -97,7 +97,7 @@ fn cli_search_falls_back_when_embedding_server_is_absent() {
     let mut client = Client::start(&root);
     let (error, _) = client.tool(
         "remember",
-        json!({"title":"Synthetic apple", "desc":"red fruit", "kind":"topic", "confirmed":true}),
+        json!({"title":"Synthetic apple", "desc":"red fruit", "form":"topic", "confirmed":true}),
     );
     assert!(!error);
     drop(client);
@@ -124,7 +124,7 @@ fn supervisor_configuration_does_not_contact_unrelated_listener() {
             .as_nanos()
     ));
     let mut client = Client::start(&root);
-    let (error, _) = client.tool("remember", json!({"title":"Synthetic apple", "desc":"private synthetic text", "kind":"topic", "confirmed":true}));
+    let (error, _) = client.tool("remember", json!({"title":"Synthetic apple", "desc":"private synthetic text", "form":"topic", "confirmed":true}));
     assert!(!error);
     drop(client);
     // An unrelated service is already listening. Executable/model paths alone
@@ -185,9 +185,9 @@ fn unified_graph_requires_consent_for_mutations() {
         a.rpc("resources/list", json!({}))["result"]["resources"],
         json!([])
     );
-    let draft = json!({"title":"Orchard","desc":"Synthetic example","kind":"topic","parents":[],"properties":{"source":"test"}});
+    let draft = json!({"title":"Orchard","desc":"Synthetic example","form":"topic","parents":[],"properties":{"source":"test"}});
     assert!(a.tool("remember", draft.clone()).0);
-    assert!(a.tool("remember", json!({"title":"secret","desc":"sk-1234567890abcdefghijkl","kind":"topic","confirmed":true})).0);
+    assert!(a.tool("remember", json!({"title":"secret","desc":"sk-1234567890abcdefghijkl","form":"topic","confirmed":true})).0);
     let mut approved = draft.clone();
     approved["confirmed"] = json!(true);
     let id = a.tool("remember", approved).1["note"]["id"]
@@ -211,16 +211,16 @@ fn unified_graph_requires_consent_for_mutations() {
         .as_array()
         .unwrap()
         .is_empty());
-    let knowledge = a.tool("remember", json!({"title":"Care","desc":"Synthetic","kind":"knowledge","parents":[id],"confirmed":true})).1["note"]["id"].as_u64().unwrap();
+    let knowledge = a.tool("remember", json!({"title":"Care","desc":"Synthetic","form":"knowledge","parents":[id],"confirmed":true})).1["note"]["id"].as_u64().unwrap();
     let denied = a.tool("retract", json!({"id":id,"confirmed":true}));
     assert!(denied.0);
     let message = denied.1.as_str().unwrap();
     assert!(message.contains("migrate_to_topic_id"));
     assert!(message.contains("force_cascade"));
     assert!(!message.contains("Orchard"));
-    let claim = a.tool("remember", json!({"title":"Water","desc":"Synthetic","kind":"claim","parents":[knowledge],"confirmed":true})).1["note"]["id"].as_u64().unwrap();
-    assert!(a.tool("supersede", json!({"id":claim,"title":"Replacement","desc":"Synthetic","kind":"claim","parents":[knowledge]})).0);
-    let replacement = a.tool("supersede", json!({"id":claim,"title":"Replacement","desc":"Synthetic","kind":"claim","parents":[knowledge],"confirmed":true}));
+    let claim = a.tool("remember", json!({"title":"Water","desc":"Synthetic","form":"claim","parents":[knowledge],"confirmed":true})).1["note"]["id"].as_u64().unwrap();
+    assert!(a.tool("supersede", json!({"id":claim,"title":"Replacement","desc":"Synthetic","form":"claim","parents":[knowledge]})).0);
+    let replacement = a.tool("supersede", json!({"id":claim,"title":"Replacement","desc":"Synthetic","form":"claim","parents":[knowledge],"confirmed":true}));
     assert!(!replacement.0);
     let replacement_id = replacement.1["note"]["id"].as_u64().unwrap();
     assert!(a.tool("retract", json!({"id":replacement_id})).0);
@@ -286,7 +286,7 @@ fn hooks_honor_the_capture_switch_exclusions_and_deduplicate() {
         !client
             .tool(
                 "remember",
-                json!({"title":"Orchard","desc":"Synthetic note","kind":"topic","confirmed":true})
+                json!({"title":"Orchard","desc":"Synthetic note","form":"topic","confirmed":true})
             )
             .0
     );
@@ -343,7 +343,7 @@ fn curator_proposals_require_preview_and_single_use_consent() {
     let topic = c
         .tool(
             "remember",
-            json!({"title":"Topic","desc":"Synthetic","kind":"topic","confirmed":true}),
+            json!({"title":"Topic","desc":"Synthetic","form":"topic","confirmed":true}),
         )
         .1["note"]["id"]
         .as_u64()
@@ -414,7 +414,7 @@ fn mirror_is_create_only() {
     assert!(
         !c.tool(
             "remember",
-            json!({"title":"Synthetic","desc":"Example","kind":"topic","confirmed":true})
+            json!({"title":"Synthetic","desc":"Example","form":"topic","confirmed":true})
         )
         .0
     );
@@ -430,9 +430,13 @@ fn mirror_is_create_only() {
     };
     assert!(run().status.success());
     let file = out.join("topic-1.md");
-    assert!(std::fs::read_to_string(&file)
-        .unwrap()
-        .contains("Synthetic"));
+    let mirrored = std::fs::read_to_string(&file).unwrap();
+    assert!(mirrored.contains("Synthetic"));
+    // The front matter names the note's type `form`, not the old `kind`.
+    assert!(mirrored.contains("
+form: topic
+") && !mirrored.contains("
+kind:"), "{mirrored}");
     std::fs::write(&file, "User-owned content").unwrap();
     assert!(!run().status.success());
     assert_eq!(
@@ -457,7 +461,7 @@ fn rollback_previews_requires_confirmation_and_rejects_conflicts() {
         !client
             .tool(
                 "remember",
-                json!({"title":"Original","desc":"Synthetic","kind":"topic","confirmed":true})
+                json!({"title":"Original","desc":"Synthetic","form":"topic","confirmed":true})
             )
             .0
     );
@@ -542,7 +546,7 @@ fn hygiene_warnings_never_block_or_change_what_is_stored() {
     // A normal note: saved, no warnings key.
     let (error, normal) = client.tool(
         "remember",
-        json!({"title":"Pump change","desc":"Water the orchard on Mondays after the pump change.","kind":"topic","confirmed":true}),
+        json!({"title":"Pump change","desc":"Water the orchard on Mondays after the pump change.","form":"topic","confirmed":true}),
     );
     assert!(!error);
     assert!(normal.get("warnings").is_none());
@@ -554,7 +558,7 @@ fn hygiene_warnings_never_block_or_change_what_is_stored() {
         .join("\n");
     let (error, saved) = client.tool(
         "remember",
-        json!({"title":"Worker log","desc":dump.clone(),"kind":"topic","confirmed":true}),
+        json!({"title":"Worker log","desc":dump.clone(),"form":"topic","confirmed":true}),
     );
     assert!(!error, "a dump must still be saved");
     assert!(saved["warnings"][0].as_str().unwrap().starts_with("looks like a raw dump"));
@@ -567,7 +571,7 @@ fn hygiene_warnings_never_block_or_change_what_is_stored() {
     let long = "A durable sentence about the orchard. ".repeat(60);
     let (error, big) = client.tool(
         "remember",
-        json!({"title":"Long note","desc":long.clone(),"kind":"topic","confirmed":true}),
+        json!({"title":"Long note","desc":long.clone(),"form":"topic","confirmed":true}),
     );
     assert!(!error);
     assert!(big["warnings"][0].as_str().unwrap().starts_with("large note"));
@@ -584,7 +588,7 @@ fn hygiene_warnings_never_block_or_change_what_is_stored() {
     // The secret check is unchanged: still rejected, nothing stored.
     let (error, _) = client.tool(
         "remember",
-        json!({"title":"Key","desc":"sk-1234567890abcdefghijkl","kind":"topic","confirmed":true}),
+        json!({"title":"Key","desc":"sk-1234567890abcdefghijkl","form":"topic","confirmed":true}),
     );
     assert!(error);
 
@@ -592,8 +596,78 @@ fn hygiene_warnings_never_block_or_change_what_is_stored() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Every key and string in a JSON value, to prove a word is nowhere in an advertised schema.
+fn json_words(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m {
+                out.push(k.clone());
+                json_words(x, out);
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| json_words(x, out)),
+        Value::String(t) => out.extend(t.split(|c: char| !c.is_alphanumeric() && c != '_').map(str::to_owned)),
+        _ => {}
+    }
+}
+
 #[test]
-fn fact_is_the_note_kind_the_old_name_still_works_and_validation_errors_say_what_is_wrong() {
+fn form_is_the_only_name_advertised_and_written_and_the_old_kind_name_is_still_accepted() {
+    let root = std::env::temp_dir().join(format!(
+        "memb-form-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    let mut client = Client::start(&root);
+
+    // Nothing the server advertises uses the old name: no schema key, required entry or description word.
+    let tools = client.rpc("tools/list", json!({}));
+    let mut words = vec![];
+    json_words(&tools["result"], &mut words);
+    assert!(!words.iter().any(|w| w == "kind"), "tools/list still advertises `kind`");
+    assert!(words.iter().any(|w| w == "form"));
+
+    // The new name works everywhere a draft is taken, and replies say `form`.
+    let (error, topic) = client.tool("remember", json!({"title":"Orchard","desc":"Synthetic","form":"topic","confirmed":true}));
+    assert!(!error);
+    assert_eq!(topic["note"]["form"], "topic");
+    assert!(topic["note"].get("kind").is_none(), "{topic}");
+    assert_eq!(topic["note"]["pocket"], "memory");
+    assert_eq!(topic["note"]["form_version"], 1);
+    let topic = topic["note"]["id"].as_u64().unwrap();
+
+    // The old name is accepted as input by remember and by supersede, and nothing echoes it back.
+    let (error, fact) = client.tool("remember", json!({"title":"Care","desc":"Synthetic","kind":"fact","parents":[topic],"confirmed":true}));
+    assert!(!error, "{fact}");
+    assert_eq!(fact["note"]["form"], "fact");
+    assert!(fact["note"].get("kind").is_none(), "{fact}");
+    let fact = fact["note"]["id"].as_u64().unwrap();
+    let (error, claim) = client.tool("remember", json!({"title":"Water","desc":"Synthetic","kind":"claim","parents":[fact],"confirmed":true}));
+    assert!(!error, "{claim}");
+    let claim = claim["note"]["id"].as_u64().unwrap();
+    let (error, replaced) = client.tool("supersede", json!({"id":claim,"title":"Water v2","desc":"Synthetic","kind":"claim","parents":[fact],"confirmed":true}));
+    assert!(!error, "{replaced}");
+    assert!(!replaced.to_string().contains("\"kind\""), "{replaced}");
+
+    // Both names together is a clear mistake, refused with the rule, not a crash or a guess.
+    let (error, both) = client.tool("remember", json!({"title":"Both","desc":"Synthetic","form":"topic","kind":"topic","confirmed":true}));
+    assert!(error, "{both}");
+    assert!(both.as_str().unwrap().contains("\"form\""), "{both}");
+
+    // Inspect and search show `form`, and so does the graph view.
+    let (error, inspected) = client.tool("inspect", json!({"id": fact}));
+    assert!(!error);
+    assert_eq!(inspected["note"]["form"], "fact");
+    assert!(!inspected.to_string().contains("\"kind\""), "{inspected}");
+    let (error, found) = client.tool("search", json!({"query":"Synthetic"}));
+    assert!(!error);
+    assert!(!found.to_string().contains("\"kind\""), "{found}");
+    assert!(found.to_string().contains("\"form\""), "{found}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn fact_is_a_note_form_the_old_name_still_works_and_validation_errors_say_what_is_wrong() {
     let root = std::env::temp_dir().join(format!(
         "memb-fact-{}-{}",
         std::process::id(),
@@ -607,38 +681,38 @@ fn fact_is_the_note_kind_the_old_name_still_works_and_validation_errors_say_what
     // The schema offers fact and still lists the old name; the description states the parent rules.
     let tools = client.rpc("tools/list", json!({}));
     let remember = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "remember").unwrap();
-    let kinds = remember["inputSchema"]["properties"]["kind"]["enum"].as_array().unwrap();
+    let kinds = remember["inputSchema"]["properties"]["form"]["enum"].as_array().unwrap();
     assert!(kinds.contains(&json!("fact")) && kinds.contains(&json!("knowledge")));
     let description = remember["description"].as_str().unwrap();
     assert!(description.contains("`fact`") && description.contains("topic note ids"));
 
-    let (error, topic) = client.tool("remember", json!({"title":"Orchard","desc":"Synthetic","kind":"topic","confirmed":true}));
+    let (error, topic) = client.tool("remember", json!({"title":"Orchard","desc":"Synthetic","form":"topic","confirmed":true}));
     assert!(!error);
     let topic = topic["note"]["id"].as_u64().unwrap();
 
     // A fact is stored and read back as `fact`.
-    let (error, fact) = client.tool("remember", json!({"title":"Care","desc":"Synthetic","kind":"fact","parents":[topic],"confirmed":true}));
+    let (error, fact) = client.tool("remember", json!({"title":"Care","desc":"Synthetic","form":"fact","parents":[topic],"confirmed":true}));
     assert!(!error);
-    assert_eq!(fact["note"]["kind"], "fact");
+    assert_eq!(fact["note"]["form"], "fact");
     let fact = fact["note"]["id"].as_u64().unwrap();
 
     // The old name is accepted as input, and what is stored and returned is `fact`.
-    let (error, old) = client.tool("remember", json!({"title":"Old name","desc":"Synthetic","kind":"knowledge","parents":[topic],"confirmed":true}));
+    let (error, old) = client.tool("remember", json!({"title":"Old name","desc":"Synthetic","form":"knowledge","parents":[topic],"confirmed":true}));
     assert!(!error);
-    assert_eq!(old["note"]["kind"], "fact");
+    assert_eq!(old["note"]["form"], "fact");
     let inspected = client.tool("inspect", json!({"id":old["note"]["id"]}));
-    assert_eq!(inspected.1["note"]["kind"], "fact");
+    assert_eq!(inspected.1["note"]["form"], "fact");
 
     // A claim under a fact works; the mistakes a model makes get the real reason, not the catch-all.
-    let (error, _) = client.tool("remember", json!({"title":"Water","desc":"Synthetic","kind":"claim","parents":[fact],"confirmed":true}));
+    let (error, _) = client.tool("remember", json!({"title":"Water","desc":"Synthetic","form":"claim","parents":[fact],"confirmed":true}));
     assert!(!error);
     let cases = [
-        (json!({"title":"No parent","desc":"Synthetic","kind":"fact","confirmed":true}), "a fact note needs 1 to 8 parent ids"),
-        (json!({"title":"No parent","desc":"Synthetic","kind":"claim","confirmed":true}), "a claim note needs 1 to 8 parent ids"),
-        (json!({"title":"Wrong parent","desc":"Synthetic","kind":"fact","parents":[fact],"confirmed":true}), "a fact's parents must be active topic notes"),
-        (json!({"title":"Wrong parent","desc":"Synthetic","kind":"claim","parents":[topic],"confirmed":true}), "a claim's parents must be active fact notes"),
-        (json!({"title":"Missing parent","desc":"Synthetic","kind":"fact","parents":[9999],"confirmed":true}), "a parent id does not refer to an existing note"),
-        (json!({"title":"Topic with parent","desc":"Synthetic","kind":"topic","parents":[topic],"confirmed":true}), "a topic note must not have parents"),
+        (json!({"title":"No parent","desc":"Synthetic","form":"fact","confirmed":true}), "a fact note needs 1 to 8 parent ids"),
+        (json!({"title":"No parent","desc":"Synthetic","form":"claim","confirmed":true}), "a claim note needs 1 to 8 parent ids"),
+        (json!({"title":"Wrong parent","desc":"Synthetic","form":"fact","parents":[fact],"confirmed":true}), "a fact's parents must be active topic notes"),
+        (json!({"title":"Wrong parent","desc":"Synthetic","form":"claim","parents":[topic],"confirmed":true}), "a claim's parents must be active fact notes"),
+        (json!({"title":"Missing parent","desc":"Synthetic","form":"fact","parents":[9999],"confirmed":true}), "a parent id does not refer to an existing note"),
+        (json!({"title":"Topic with parent","desc":"Synthetic","form":"topic","parents":[topic],"confirmed":true}), "a topic note must not have parents"),
     ];
     for (args, expected) in cases {
         let (error, message) = client.tool("remember", args);
@@ -650,19 +724,19 @@ fn fact_is_the_note_kind_the_old_name_still_works_and_validation_errors_say_what
 
     // A message never echoes what the caller sent: an oversized title is reported without the text.
     let long_title = "X".repeat(400);
-    let (error, message) = client.tool("remember", json!({"title":long_title,"desc":"Synthetic","kind":"topic","confirmed":true}));
+    let (error, message) = client.tool("remember", json!({"title":long_title,"desc":"Synthetic","form":"topic","confirmed":true}));
     assert!(error);
     let message = message.as_str().unwrap();
     assert!(message.contains("title is too long") && !message.contains("XXXX"), "{message}");
 
     let long_desc = "Y".repeat(5000);
-    let (error, message) = client.tool("remember", json!({"title":"Long","desc":long_desc,"kind":"topic","confirmed":true}));
+    let (error, message) = client.tool("remember", json!({"title":"Long","desc":long_desc,"form":"topic","confirmed":true}));
     assert!(error);
     let message = message.as_str().unwrap();
     assert!(message.contains("desc is too long") && !message.contains("YYYY"), "{message}");
 
     // Oversized properties get their own message; the properties parser's errors can quote input, so they keep the catch-all.
-    let (error, message) = client.tool("remember", json!({"title":"Props","desc":"Synthetic","kind":"topic","properties":{"k":"v".repeat(5000)},"confirmed":true}));
+    let (error, message) = client.tool("remember", json!({"title":"Props","desc":"Synthetic","form":"topic","properties":{"k":"v".repeat(5000)},"confirmed":true}));
     assert!(error);
     assert!(message.as_str().unwrap().contains("properties are too large"));
 

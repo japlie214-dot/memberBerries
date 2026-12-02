@@ -3,7 +3,7 @@ pub use kind::{classify, ErrorKind};
 
 use memb_core::{
     validate_desc, validate_parents_shape, validate_properties, validate_query, validate_title,
-    Draft, Kind, Note, NotePatch, NoteStatus,
+    Draft, Form, Note, NotePatch, NoteStatus, DEFAULT_FORM_VERSION, DEFAULT_POCKET,
 };
 use redb::{Database, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
@@ -50,6 +50,40 @@ pub struct Revision {
     pub after: Option<Note>,
 }
 
+/// How a note is written to the store. The note is written with `form`, and also with the old
+/// name `kind` (same value) so that a program from before 0.23.0, which requires `kind`, can
+/// still read a store a newer program wrote. A reader takes `form` and falls back to `kind`.
+/// Only the note's own top-level fields get the copy; its properties are never touched.
+fn stored_note_value(note: &Note) -> Result<serde_json::Value, String> {
+    let mut value = serde_json::to_value(note).map_err(|e| e.to_string())?;
+    if let Some(map) = value.as_object_mut() {
+        if let Some(form) = map.get("form").cloned() {
+            map.insert("kind".into(), form);
+        }
+    }
+    Ok(value)
+}
+
+fn stored_note(note: &Note) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(&stored_note_value(note)?).map_err(|e| e.to_string())
+}
+
+fn stored_rev(rev: &Revision) -> Result<Vec<u8>, String> {
+    let mut value = serde_json::to_value(rev).map_err(|e| e.to_string())?;
+    if let Some(map) = value.as_object_mut() {
+        for side in ["before", "after"] {
+            if let Some(note) = map.get(side).and_then(|n| n.as_object()).cloned() {
+                let mut note = note;
+                if let Some(form) = note.get("form").cloned() {
+                    note.insert("kind".into(), form);
+                }
+                map.insert(side.into(), serde_json::Value::Object(note));
+            }
+        }
+    }
+    serde_json::to_vec(&value).map_err(|e| e.to_string())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Counts {
     pub total: usize,
@@ -74,7 +108,9 @@ struct LegacyNote {
     title: String,
     #[serde(alias = "desc")]
     body: String,
-    kind: Kind,
+    /// The v1 file format called this field `kind`; that spelling is part of the old format.
+    #[serde(rename = "kind", alias = "form")]
+    form: Form,
     #[serde(default)]
     parents: Vec<u64>,
 }
@@ -333,15 +369,17 @@ impl Store {
                                 id: new_id,
                                 title: ln.title,
                                 desc: ln.body,
-                                kind: ln.kind,
+                                form: ln.form,
                                 status: NoteStatus::Active,
                                 parents,
                                 properties,
                                 supersedes: None,
                                 created_at_ms: ts,
                                 updated_at_ms: ts,
+                                pocket: DEFAULT_POCKET.to_string(),
+                                form_version: DEFAULT_FORM_VERSION,
                             };
-                            let bytes = serde_json::to_vec(&note).map_err(|e| e.to_string())?;
+                            let bytes = stored_note(&note).map_err(|e| e.to_string())?;
                             notes.insert(new_id, bytes.as_slice()).map_err(|e| e.to_string())?;
                             migrated_notes += 1;
                         }
@@ -392,13 +430,13 @@ impl Store {
 
     fn verify_parents_exist(
         all: &BTreeMap<u64, Note>,
-        kind: Kind,
+        form: Form,
         parents: &[u64],
     ) -> Result<(), String> {
-        let required = match kind {
-            Kind::Topic => return Ok(()),
-            Kind::Fact => Kind::Topic,
-            Kind::Claim => Kind::Fact,
+        let required = match form {
+            Form::Topic => return Ok(()),
+            Form::Fact => Form::Topic,
+            Form::Claim => Form::Fact,
         };
         for &pid in parents {
             let parent = all
@@ -407,10 +445,10 @@ impl Store {
             if parent.status != NoteStatus::Active {
                 return Err(format!("parent note {pid} is not active"));
             }
-            if parent.kind != required {
+            if parent.form != required {
                 return Err(format!(
-                    "{:?} parent {pid} must have kind {:?}, found {:?}",
-                    kind, required, parent.kind
+                    "{:?} parent {pid} must have form {:?}, found {:?}",
+                    form, required, parent.form
                 ));
             }
         }
@@ -437,7 +475,7 @@ impl Store {
         if existing.len() >= self.max_notes {
             return Err(format!("store reached its note limit ({})", self.max_notes));
         }
-        Self::verify_parents_exist(&existing, draft.kind, &draft.parents)?;
+        Self::verify_parents_exist(&existing, draft.form, &draft.parents)?;
 
         let ts = now_ms();
         let w = db.begin_write().map_err(|e| e.to_string())?;
@@ -453,15 +491,17 @@ impl Store {
                 id,
                 title: draft.title,
                 desc: draft.desc,
-                kind: draft.kind,
+                form: draft.form,
                 status: NoteStatus::Active,
                 parents: draft.parents,
                 properties: draft.properties,
                 supersedes: None,
                 created_at_ms: ts,
                 updated_at_ms: ts,
+                pocket: DEFAULT_POCKET.to_string(),
+                form_version: DEFAULT_FORM_VERSION,
             };
-            let bytes = serde_json::to_vec(&note).map_err(|e| e.to_string())?;
+            let bytes = stored_note(&note).map_err(|e| e.to_string())?;
             notes.insert(id, bytes.as_slice()).map_err(|e| e.to_string())?;
 
             let rev = Revision {
@@ -472,7 +512,7 @@ impl Store {
                 before: None,
                 after: Some(note.clone()),
             };
-            let rbytes = serde_json::to_vec(&rev).map_err(|e| e.to_string())?;
+            let rbytes = stored_rev(&rev).map_err(|e| e.to_string())?;
             revs.insert(rev_id, rbytes.as_slice()).map_err(|e| e.to_string())?;
             note
         };
@@ -500,8 +540,8 @@ impl Store {
             after.desc = validate_desc(&d).map_err(|e| e.to_string())?;
         }
         if let Some(ps) = patch.parents {
-            let valid = validate_parents_shape(after.kind, &ps).map_err(|e| e.to_string())?;
-            Self::verify_parents_exist(&existing, after.kind, &valid)?;
+            let valid = validate_parents_shape(after.form, &ps).map_err(|e| e.to_string())?;
+            Self::verify_parents_exist(&existing, after.form, &valid)?;
             after.parents = valid;
         }
         if let Some(pmap) = patch.properties {
@@ -523,7 +563,7 @@ impl Store {
             let mut revs = w.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
             let rev_id = Self::next_counter(&mut meta, "next_rev")?;
             if revs.get(rev_id).map_err(|e| e.to_string())?.is_some() { return Err("revision counter collision".into()); }
-            let bytes = serde_json::to_vec(&after).map_err(|e| e.to_string())?;
+            let bytes = stored_note(&after).map_err(|e| e.to_string())?;
             notes.insert(id, bytes.as_slice()).map_err(|e| e.to_string())?;
             let rev = Revision {
                 rev_id,
@@ -533,7 +573,7 @@ impl Store {
                 before: Some(before),
                 after: Some(after.clone()),
             };
-            let rbytes = serde_json::to_vec(&rev).map_err(|e| e.to_string())?;
+            let rbytes = stored_rev(&rev).map_err(|e| e.to_string())?;
             revs.insert(rev_id, rbytes.as_slice()).map_err(|e| e.to_string())?;
         }
         w.commit().map_err(|e| e.to_string())?;
@@ -603,7 +643,7 @@ impl Store {
         let before = revision.before.ok_or("revision has no before-image")?;
         let after = revision.after.ok_or("revision has no after-image")?;
         if before.id != revision.note_id || after.id != revision.note_id
-            || before.kind != after.kind || before.status != NoteStatus::Active
+            || before.form != after.form || before.status != NoteStatus::Active
             || after.status != NoteStatus::Active || before.created_at_ms != after.created_at_ms
             || before.supersedes != after.supersedes {
             return Err("inconsistent update revision".into());
@@ -611,7 +651,7 @@ impl Store {
         if all.get(&revision.note_id) != Some(&after) {
             return Err("rollback conflict: current note differs from revision after-image".into());
         }
-        let draft = Draft { title: before.title.clone(), desc: before.desc.clone(), kind: before.kind,
+        let draft = Draft { title: before.title.clone(), desc: before.desc.clone(), form: before.form,
             parents: before.parents.clone(), properties: before.properties.clone() };
         if draft.clone().validate().map_err(|e| e.to_string())? != draft {
             return Err("before-image does not satisfy current validation".into());
@@ -620,8 +660,8 @@ impl Store {
         restored.updated_at_ms = now_ms();
         all.insert(restored.id, restored.clone());
         for note in all.values().filter(|n| n.status == NoteStatus::Active) {
-            validate_parents_shape(note.kind, &note.parents).map_err(|e| e.to_string())?;
-            Self::verify_parents_exist(&all, note.kind, &note.parents)?;
+            validate_parents_shape(note.form, &note.parents).map_err(|e| e.to_string())?;
+            Self::verify_parents_exist(&all, note.form, &note.parents)?;
         }
         let w = db.begin_write().map_err(|e| e.to_string())?;
         {
@@ -630,12 +670,12 @@ impl Store {
             let mut revs = w.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
             let new_id = Self::next_counter(&mut meta, "next_rev")?;
             if revs.get(new_id).map_err(|e| e.to_string())?.is_some() { return Err("revision counter collision".into()); }
-            let bytes = serde_json::to_vec(&restored).map_err(|e| e.to_string())?;
+            let bytes = stored_note(&restored).map_err(|e| e.to_string())?;
             notes.insert(restored.id, bytes.as_slice()).map_err(|e| e.to_string())?;
             let record = Revision { rev_id: new_id, ts_ms: restored.updated_at_ms,
                 op: format!("rollback_update:{revision_id}"), note_id: restored.id,
                 before: Some(after), after: Some(restored.clone()) };
-            let bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
+            let bytes = stored_rev(&record).map_err(|e| e.to_string())?;
             revs.insert(new_id, bytes.as_slice()).map_err(|e| e.to_string())?;
         }
         w.commit().map_err(|e| e.to_string())?;
@@ -698,7 +738,7 @@ impl Store {
                 }
                 "update" | "supersede_old" | "retract" => {
                     let before = rev.before.clone().ok_or("revision has no before-image")?;
-                    if before.id != rev.note_id || before.kind != after.kind || before.created_at_ms != after.created_at_ms {
+                    if before.id != rev.note_id || before.form != after.form || before.created_at_ms != after.created_at_ms {
                         return Err("inconsistent revision".into());
                     }
                     before
@@ -710,8 +750,8 @@ impl Store {
             steps.push((rev.rev_id, rev.op.clone(), after, to));
         }
         for note in all.values().filter(|n| n.status == NoteStatus::Active) {
-            validate_parents_shape(note.kind, &note.parents).map_err(|e| e.to_string())?;
-            Self::verify_parents_exist(&all, note.kind, &note.parents)?;
+            validate_parents_shape(note.form, &note.parents).map_err(|e| e.to_string())?;
+            Self::verify_parents_exist(&all, note.form, &note.parents)?;
         }
         let w = db.begin_write().map_err(|e| e.to_string())?;
         {
@@ -721,11 +761,11 @@ impl Store {
             for (rev_id, op, from, to) in &steps {
                 let new_id = Self::next_counter(&mut meta, "next_rev")?;
                 if revs.get(new_id).map_err(|e| e.to_string())?.is_some() { return Err("revision counter collision".into()); }
-                let bytes = serde_json::to_vec(to).map_err(|e| e.to_string())?;
+                let bytes = stored_note(to).map_err(|e| e.to_string())?;
                 notes.insert(to.id, bytes.as_slice()).map_err(|e| e.to_string())?;
                 let record = Revision { rev_id: new_id, ts_ms: ts, op: format!("rollback_{op}:{rev_id}"),
                     note_id: to.id, before: Some(from.clone()), after: Some(to.clone()) };
-                let bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
+                let bytes = stored_rev(&record).map_err(|e| e.to_string())?;
                 revs.insert(new_id, bytes.as_slice()).map_err(|e| e.to_string())?;
             }
         }
@@ -744,10 +784,10 @@ impl Store {
             .ok_or_else(|| format!("note {old_id} not found"))?;
         if old_note.status != NoteStatus::Active { return Err("cannot supersede non-active note".into()); }
         if existing.len() >= self.max_notes { return Err(format!("store reached its note limit ({})", self.max_notes)); }
-        if old_note.kind != Kind::Claim || draft.kind != Kind::Claim {
+        if old_note.form != Form::Claim || draft.form != Form::Claim {
             return Err("supersede is restricted to claim notes".into());
         }
-        Self::verify_parents_exist(&existing, draft.kind, &draft.parents)?;
+        Self::verify_parents_exist(&existing, draft.form, &draft.parents)?;
 
         let ts = now_ms();
         let before_old = old_note.clone();
@@ -768,21 +808,23 @@ impl Store {
                 id: new_id,
                 title: draft.title,
                 desc: draft.desc,
-                kind: Kind::Claim,
+                form: Form::Claim,
                 status: NoteStatus::Active,
                 parents: draft.parents,
                 properties: draft.properties,
                 supersedes: Some(old_id),
                 created_at_ms: ts,
                 updated_at_ms: ts,
+                pocket: DEFAULT_POCKET.to_string(),
+                form_version: DEFAULT_FORM_VERSION,
             };
 
-            let ob = serde_json::to_vec(&old_note).map_err(|e| e.to_string())?;
-            let nb = serde_json::to_vec(&new_note).map_err(|e| e.to_string())?;
+            let ob = stored_note(&old_note).map_err(|e| e.to_string())?;
+            let nb = stored_note(&new_note).map_err(|e| e.to_string())?;
             notes.insert(old_id, ob.as_slice()).map_err(|e| e.to_string())?;
             notes.insert(new_id, nb.as_slice()).map_err(|e| e.to_string())?;
 
-            let r1 = serde_json::to_vec(&Revision {
+            let r1 = stored_rev(&Revision {
                 rev_id: rev_old,
                 ts_ms: ts,
                 op: "supersede_old".into(),
@@ -790,7 +832,7 @@ impl Store {
                 before: Some(before_old),
                 after: Some(old_note),
             }).map_err(|e| e.to_string())?;
-            let r2 = serde_json::to_vec(&Revision {
+            let r2 = stored_rev(&Revision {
                 rev_id: rev_new,
                 ts_ms: ts,
                 op: "supersede_new".into(),
@@ -823,21 +865,21 @@ impl Store {
         let ts = now_ms();
         let mut mutated: Vec<(Note, Note)> = Vec::new();
 
-        match target.kind {
-            Kind::Claim => {
+        match target.form {
+            Form::Claim => {
                 let mut updated = target.clone();
                 updated.status = NoteStatus::Retracted;
                 updated.updated_at_ms = ts;
                 mutated.push((target, updated));
             }
-            Kind::Fact => {
+            Form::Fact => {
                 let mut updated = target.clone();
                 updated.status = NoteStatus::Retracted;
                 updated.updated_at_ms = ts;
                 mutated.push((target, updated));
 
                 for child in all.values().filter(|n| {
-                    n.status == NoteStatus::Active && n.kind == Kind::Claim && n.parents.contains(&id)
+                    n.status == NoteStatus::Active && n.form == Form::Claim && n.parents.contains(&id)
                 }) {
                     let mut next = child.clone();
                     next.parents.retain(|&p| p != id);
@@ -848,12 +890,12 @@ impl Store {
                     mutated.push((child.clone(), next));
                 }
             }
-            Kind::Topic => {
+            Form::Topic => {
                 let sole_children: Vec<Note> = all
                     .values()
                     .filter(|n| {
                         n.status == NoteStatus::Active
-                            && n.kind == Kind::Fact
+                            && n.form == Form::Fact
                             && n.parents == vec![id]
                     })
                     .cloned()
@@ -870,11 +912,11 @@ impl Store {
                     let dest_topic = all
                         .get(&dest)
                         .ok_or_else(|| format!("migrate_to_topic_id {dest} does not exist"))?;
-                    if dest == id || dest_topic.kind != Kind::Topic || dest_topic.status != NoteStatus::Active {
+                    if dest == id || dest_topic.form != Form::Topic || dest_topic.status != NoteStatus::Active {
                         return Err("migrate_to_topic_id must reference a different active topic".into());
                     }
                     for child in all.values().filter(|n| {
-                        n.status == NoteStatus::Active && n.kind == Kind::Fact && n.parents.contains(&id)
+                        n.status == NoteStatus::Active && n.form == Form::Fact && n.parents.contains(&id)
                     }) {
                         let mut next = child.clone();
                         next.parents.retain(|&p| p != id);
@@ -887,7 +929,7 @@ impl Store {
                 } else {
                     let mut retracted_k = BTreeSet::new();
                     for child in all.values().filter(|n| {
-                        n.status == NoteStatus::Active && n.kind == Kind::Fact && n.parents.contains(&id)
+                        n.status == NoteStatus::Active && n.form == Form::Fact && n.parents.contains(&id)
                     }) {
                         let mut next = child.clone();
                         next.parents.retain(|&p| p != id);
@@ -900,7 +942,7 @@ impl Store {
                     }
                     for claim in all.values().filter(|n| {
                         n.status == NoteStatus::Active
-                            && n.kind == Kind::Claim
+                            && n.form == Form::Claim
                             && n.parents.iter().any(|p| retracted_k.contains(p))
                     }) {
                         let mut next = claim.clone();
@@ -928,9 +970,9 @@ impl Store {
             for (before, after) in &mutated {
                 let rev_id = Self::next_counter(&mut meta, "next_rev")?;
                 if revs.get(rev_id).map_err(|e| e.to_string())?.is_some() { return Err("revision counter collision".into()); }
-                let bytes = serde_json::to_vec(after).map_err(|e| e.to_string())?;
+                let bytes = stored_note(after).map_err(|e| e.to_string())?;
                 notes.insert(after.id, bytes.as_slice()).map_err(|e| e.to_string())?;
-                let rbytes = serde_json::to_vec(&Revision {
+                let rbytes = stored_rev(&Revision {
                     rev_id,
                     ts_ms: ts,
                     op: "retract".into(),
@@ -1033,15 +1075,15 @@ impl Store {
         for &id in ids {
             let Some(n) = get(id)? else { continue };
             let mut near = Vec::new();
-            match n.kind {
-                Kind::Claim => {
+            match n.form {
+                Form::Claim => {
                     for &pid in &n.parents {
-                        if get(pid)?.is_some_and(|p| p.kind == Kind::Fact) {
+                        if get(pid)?.is_some_and(|p| p.form == Form::Fact) {
                             near.push(pid);
                         }
                     }
                 }
-                Kind::Fact => {
+                Form::Fact => {
                     let kids: Vec<u64> = match adj.get(id).map_err(|e| e.to_string())? {
                         Some(v) => serde_json::from_slice(v.value()).map_err(|e| e.to_string())?,
                         None => Vec::new(),
@@ -1052,7 +1094,7 @@ impl Store {
                         }
                     }
                 }
-                Kind::Topic => {}
+                Form::Topic => {}
             }
             out.insert(id, near);
         }
@@ -1154,9 +1196,9 @@ impl Store {
         }
         let all = Self::load_all_notes_locked(db)?;
         let mut claims: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-        for c in all.values().filter(|c| c.status == NoteStatus::Active && c.kind == Kind::Claim) {
+        for c in all.values().filter(|c| c.status == NoteStatus::Active && c.form == Form::Claim) {
             for &pid in &c.parents {
-                if all.get(&pid).is_some_and(|p| p.status == NoteStatus::Active && p.kind == Kind::Fact) {
+                if all.get(&pid).is_some_and(|p| p.status == NoteStatus::Active && p.form == Form::Fact) {
                     claims.entry(pid).or_default().push(c.id);
                 }
             }
@@ -1228,8 +1270,8 @@ impl Store {
                 break;
             }
             let Some(n) = active(id)? else { continue };
-            match n.kind {
-                Kind::Claim => {
+            match n.form {
+                Form::Claim => {
                     for &pid in &n.parents {
                         if selected.len() >= max_total {
                             break;
@@ -1239,7 +1281,7 @@ impl Store {
                         }
                     }
                 }
-                Kind::Fact => {
+                Form::Fact => {
                     let kids: Vec<u64> = match adj.get(id).map_err(|e| e.to_string())? {
                         Some(v) => serde_json::from_slice(v.value()).map_err(|e| e.to_string())?,
                         None => Vec::new(),
@@ -1253,7 +1295,7 @@ impl Store {
                         }
                     }
                 }
-                Kind::Topic => {}
+                Form::Topic => {}
             }
         }
         let mut out = Vec::new();
@@ -1278,24 +1320,24 @@ impl Store {
                 break;
             }
             if let Some(n) = all.get(&id).filter(|n| n.status == NoteStatus::Active) {
-                match n.kind {
-                    Kind::Claim => {
+                match n.form {
+                    Form::Claim => {
                         for &pid in &n.parents {
                             if selected.len() >= max_total { break; }
                             if all.get(&pid).is_some_and(|p| p.status == NoteStatus::Active) && !selected.contains(&pid) { selected.push(pid); }
                         }
                     }
-                    Kind::Fact => {
+                    Form::Fact => {
                         for c in all.values().filter(|c| {
                             c.status == NoteStatus::Active
-                                && c.kind == Kind::Claim
+                                && c.form == Form::Claim
                                 && c.parents.contains(&id)
                         }).take(CLAIMS_PER_KNOWLEDGE) {
                             if selected.len() >= max_total { break; }
                             if !selected.contains(&c.id) { selected.push(c.id); }
                         }
                     }
-                    Kind::Topic => {}
+                    Form::Topic => {}
                 }
             }
         }
@@ -1345,7 +1387,7 @@ impl Store {
                     "id": n.id.to_string(),
                     "title": n.title,
                     "desc": n.desc,
-                    "kind": n.kind,
+                    "form": n.form,
                     "status": n.status,
                     "parents": n.parents.iter().map(u64::to_string).collect::<Vec<_>>(),
                     "properties": n.properties,
@@ -1362,10 +1404,10 @@ impl Store {
 fn count_notes(list: &[&Note]) -> Counts {
     let mut c = Counts { total: list.len(), topics: 0, facts: 0, claims: 0 };
     for n in list {
-        match n.kind {
-            Kind::Topic => c.topics += 1,
-            Kind::Fact => c.facts += 1,
-            Kind::Claim => c.claims += 1,
+        match n.form {
+            Form::Topic => c.topics += 1,
+            Form::Fact => c.facts += 1,
+            Form::Claim => c.claims += 1,
         }
     }
     c
@@ -1406,7 +1448,7 @@ mod tests {
     }
 
     fn topic(store: &Store, title: &str, desc: &str) -> u64 {
-        store.remember(Draft { title: title.into(), desc: desc.into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id
+        store.remember(Draft { title: title.into(), desc: desc.into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id
     }
 
     #[test]
@@ -1436,10 +1478,10 @@ mod tests {
         let dir = temp_dir("neighbors");
         let store = Store::open(&dir).unwrap();
         let topic_id = topic(&store, "Topic", "root");
-        let draft = |title: &str, kind, parents| Draft { title: title.into(), desc: "d".into(), kind, parents, properties: BTreeMap::new() };
-        let k = store.remember(draft("K", Kind::Fact, vec![topic_id])).unwrap().id;
-        let c1 = store.remember(draft("C1", Kind::Claim, vec![k])).unwrap().id;
-        let c2 = store.remember(draft("C2", Kind::Claim, vec![k])).unwrap().id;
+        let draft = |title: &str, form, parents| Draft { title: title.into(), desc: "d".into(), form, parents, properties: BTreeMap::new() };
+        let k = store.remember(draft("K", Form::Fact, vec![topic_id])).unwrap().id;
+        let c1 = store.remember(draft("C1", Form::Claim, vec![k])).unwrap().id;
+        let c2 = store.remember(draft("C2", Form::Claim, vec![k])).unwrap().id;
         let near = store.graph_neighbors(&[c1, k, topic_id, 9999]).unwrap();
         assert_eq!(near[&c1], vec![k]);
         assert_eq!(near[&k], vec![c1, c2]);
@@ -1458,7 +1500,7 @@ mod tests {
         }
         let store = Store::open(Path::new(&dir)).unwrap();
         store
-            .remember(Draft { title: "from the child".into(), desc: "text".into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() })
+            .remember(Draft { title: "from the child".into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
             .unwrap();
     }
 
@@ -1528,7 +1570,7 @@ mod tests {
         assert_fast_once_settled(&store, v0);
         SKIP_PUBLISH.with(|c| c.set(true)); // the commit happens, the publish does not
         let note = store
-            .remember(Draft { title: "committed, never published".into(), desc: "text".into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() })
+            .remember(Draft { title: "committed, never published".into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
             .unwrap();
         SKIP_PUBLISH.with(|c| c.set(false));
         assert!(fs::read_to_string(dir.join("kb.version")).unwrap().starts_with(&format!("v3 {v0} ")), "still the old record");
@@ -1544,7 +1586,7 @@ mod tests {
         let dir = temp_dir("garbled");
         let store = Store::open(&dir).unwrap();
         store
-            .remember(Draft { title: "n".into(), desc: "text".into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() })
+            .remember(Draft { title: "n".into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
             .unwrap();
         let v = store.kb_version().unwrap();
         for bad in ["", "garbage", "0", "v3 0 0 0 0", "v3 999 1 2 3", "v3 7 notanumber 1 2", "v3 1 2 3 4 5"] {
@@ -1559,7 +1601,7 @@ mod tests {
         store.kb_version().unwrap();
         let old = fs::read_to_string(dir.join("kb.version")).unwrap();
         store
-            .remember(Draft { title: "m".into(), desc: "text".into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() })
+            .remember(Draft { title: "m".into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
             .unwrap();
         fs::write(dir.join("kb.version"), old).unwrap();
         assert!(store.kb_version().unwrap() > v, "an old record does not validate against a newer database");
@@ -1574,7 +1616,7 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         for i in 0..500 {
             store
-                .remember(Draft { title: format!("note {i}"), desc: "some text about the thing ".repeat(8), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() })
+                .remember(Draft { title: format!("note {i}"), desc: "some text about the thing ".repeat(8), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
                 .unwrap();
         }
         let n = 50u32;
@@ -1608,7 +1650,7 @@ mod tests {
         let dir = temp_dir("revlist");
         let store = Store::open(&dir).unwrap();
         assert!(store.list_revisions(None, 10).unwrap().is_empty());
-        let topic = |title: &str| Draft { title: title.into(), desc: "text".into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() };
+        let topic = |title: &str| Draft { title: title.into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() };
         let a = store.remember(topic("A")).unwrap();
         let b = store.remember(topic("B")).unwrap();
         store.update(a.id, NotePatch { desc: Some("edited".into()), ..Default::default() }).unwrap();
@@ -1626,7 +1668,7 @@ mod tests {
     fn configured_note_limit_applies_to_remember_and_supersede_but_never_exceeds_the_hard_cap() {
         let dir = temp_dir("limit");
         let store = Store::open(&dir).unwrap().with_max_notes(2);
-        let topic = |title: &str| Draft { title: title.into(), desc: "text".into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() };
+        let topic = |title: &str| Draft { title: title.into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() };
         let a = store.remember(topic("A")).unwrap();
         store.remember(topic("B")).unwrap();
         assert!(store.remember(topic("C")).unwrap_err().contains("note limit (2)"));
@@ -1642,12 +1684,12 @@ mod tests {
     fn expansion_uses_the_adjacency_index_caps_claims_and_rebuilds_only_after_a_change() {
         let dir = temp_dir("adjacency");
         let store = Store::open(&dir).unwrap();
-        let note = |title: &str, kind: Kind, parents: Vec<u64>| Draft { title: title.into(), desc: "text".into(), kind, parents, properties: BTreeMap::new() };
-        let topic = store.remember(note("T", Kind::Topic, vec![])).unwrap();
-        let k = store.remember(note("K", Kind::Fact, vec![topic.id])).unwrap();
-        let other = store.remember(note("K2", Kind::Fact, vec![topic.id])).unwrap();
+        let note = |title: &str, form: Form, parents: Vec<u64>| Draft { title: title.into(), desc: "text".into(), form, parents, properties: BTreeMap::new() };
+        let topic = store.remember(note("T", Form::Topic, vec![])).unwrap();
+        let k = store.remember(note("K", Form::Fact, vec![topic.id])).unwrap();
+        let other = store.remember(note("K2", Form::Fact, vec![topic.id])).unwrap();
         let claims: Vec<u64> = (0..6)
-            .map(|i| store.remember(note(&format!("c{i}"), Kind::Claim, vec![k.id])).unwrap().id)
+            .map(|i| store.remember(note(&format!("c{i}"), Form::Claim, vec![k.id])).unwrap().id)
             .collect();
         let version = store.kb_version().unwrap();
         // The first expansion builds the index (one full read); later ones read no more than the few notes they need.
@@ -1683,10 +1725,10 @@ mod tests {
     fn rollback_update_checks_conflicts_dependencies_and_records_revision() {
         let dir = temp_dir("rollback");
         let store = Store::open(&dir).unwrap();
-        let topic = |title: &str| Draft { title: title.into(), desc: "text".into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() };
+        let topic = |title: &str| Draft { title: title.into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() };
         let a = store.remember(topic("A")).unwrap(); // revision 1
         let b = store.remember(topic("B")).unwrap(); // revision 2
-        let k = store.remember(Draft { title: "K".into(), desc: "text".into(), kind: Kind::Fact, parents: vec![a.id], properties: BTreeMap::new() }).unwrap(); // 3
+        let k = store.remember(Draft { title: "K".into(), desc: "text".into(), form: Form::Fact, parents: vec![a.id], properties: BTreeMap::new() }).unwrap(); // 3
         let updated = store.update(k.id, NotePatch { parents: Some(vec![b.id]), ..Default::default() }).unwrap(); // 4
         let preview = store.revision(4).unwrap().unwrap();
         assert_eq!(preview.before.as_ref().unwrap().parents, vec![a.id]);
@@ -1716,13 +1758,13 @@ mod tests {
     fn grouped_rollback_reverses_creations_supersessions_and_retractions() {
         let dir = temp_dir("group_rollback");
         let store = Store::open(&dir).unwrap();
-        let d = |title: &str, kind: Kind, parents: Vec<u64>| Draft { title: title.into(), desc: "text".into(), kind, parents, properties: BTreeMap::new() };
-        let t = store.remember(d("T", Kind::Topic, vec![])).unwrap();
-        let k = store.remember(d("K", Kind::Fact, vec![t.id])).unwrap();
-        let c = store.remember(d("C", Kind::Claim, vec![k.id])).unwrap();
+        let d = |title: &str, form: Form, parents: Vec<u64>| Draft { title: title.into(), desc: "text".into(), form, parents, properties: BTreeMap::new() };
+        let t = store.remember(d("T", Form::Topic, vec![])).unwrap();
+        let k = store.remember(d("K", Form::Fact, vec![t.id])).unwrap();
+        let c = store.remember(d("C", Form::Claim, vec![k.id])).unwrap();
         let mark = store.latest_revision_id().unwrap();
         // One "curation edit": supersede the claim.
-        let c2 = store.supersede(c.id, d("C2", Kind::Claim, vec![k.id])).unwrap();
+        let c2 = store.supersede(c.id, d("C2", Form::Claim, vec![k.id])).unwrap();
         let group: Vec<u64> = (mark + 1..=store.latest_revision_id().unwrap()).collect();
         assert_eq!(group.len(), 2);
         let back = store.rollback_revisions(&group).unwrap();
@@ -1738,9 +1780,9 @@ mod tests {
         assert_eq!(store.inspect(c.id).unwrap().unwrap().status, NoteStatus::Active);
         // A creation is undone, but not while something active hangs under it.
         let mark = store.latest_revision_id().unwrap();
-        let k2 = store.remember(d("K2", Kind::Fact, vec![t.id])).unwrap();
+        let k2 = store.remember(d("K2", Form::Fact, vec![t.id])).unwrap();
         let kid = (mark + 1..=store.latest_revision_id().unwrap()).collect::<Vec<_>>();
-        let child = store.remember(d("C3", Kind::Claim, vec![k2.id])).unwrap();
+        let child = store.remember(d("C3", Form::Claim, vec![k2.id])).unwrap();
         assert!(store.rollback_revisions(&kid).is_err());
         assert_eq!(store.inspect(k2.id).unwrap().unwrap().status, NoteStatus::Active);
         store.retract(child.id, None, false).unwrap();
@@ -1788,9 +1830,9 @@ mod tests {
     fn expansion_excludes_inactive_seeds_and_parents_and_obeys_limit() {
         let dir = temp_dir("active_search");
         let store = Store::open(&dir).unwrap();
-        let topic = store.remember(Draft { title: "topic".into(), desc: "searchword".into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap();
-        let knowledge = store.remember(Draft { title: "knowledge".into(), desc: "searchword".into(), kind: Kind::Fact, parents: vec![topic.id], properties: BTreeMap::new() }).unwrap();
-        let claim = store.remember(Draft { title: "claim".into(), desc: "searchword".into(), kind: Kind::Claim, parents: vec![knowledge.id], properties: BTreeMap::new() }).unwrap();
+        let topic = store.remember(Draft { title: "topic".into(), desc: "searchword".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap();
+        let knowledge = store.remember(Draft { title: "knowledge".into(), desc: "searchword".into(), form: Form::Fact, parents: vec![topic.id], properties: BTreeMap::new() }).unwrap();
+        let claim = store.remember(Draft { title: "claim".into(), desc: "searchword".into(), form: Form::Claim, parents: vec![knowledge.id], properties: BTreeMap::new() }).unwrap();
         store.retract(claim.id, None, false).unwrap();
         assert!(store.expand_one_hop(&[claim.id], 8).unwrap().is_empty());
         assert!(store.expand_one_hop(&[topic.id, knowledge.id], 1).unwrap().len() == 1);
@@ -1803,9 +1845,9 @@ mod tests {
         let dir = temp_dir("old_kind_name");
         {
             let store = Store::open(&dir).unwrap();
-            let topic = store.remember(Draft { title: "Orchard".into(), desc: "oldname".into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap();
-            let fact = store.remember(Draft { title: "Care".into(), desc: "oldname".into(), kind: Kind::Fact, parents: vec![topic.id], properties: BTreeMap::new() }).unwrap();
-            store.remember(Draft { title: "Water".into(), desc: "oldname".into(), kind: Kind::Claim, parents: vec![fact.id], properties: BTreeMap::new() }).unwrap();
+            let topic = store.remember(Draft { title: "Orchard".into(), desc: "oldname".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap();
+            let fact = store.remember(Draft { title: "Care".into(), desc: "oldname".into(), form: Form::Fact, parents: vec![topic.id], properties: BTreeMap::new() }).unwrap();
+            store.remember(Draft { title: "Water".into(), desc: "oldname".into(), form: Form::Claim, parents: vec![fact.id], properties: BTreeMap::new() }).unwrap();
             // Rewrite the stored fact the way a pre-0.19.0 build wrote it.
             store.with_db(|db| {
                 let w = db.begin_write().map_err(|e| e.to_string())?;
@@ -1813,8 +1855,15 @@ mod tests {
                     let mut t = w.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
                     let bytes = t.get(fact.id).map_err(|e| e.to_string())?.unwrap().value().to_vec();
                     let text = String::from_utf8(bytes).unwrap();
-                    assert!(text.contains("\"kind\":\"fact\""), "{text}");
-                    let old = text.replace("\"kind\":\"fact\"", "\"kind\":\"knowledge\"");
+                    assert!(text.contains("\"form\":\"fact\"") && text.contains("\"kind\":\"fact\""), "{text}");
+                    // A pre-0.19.0 record: only `kind`, spelled `knowledge`, and no pocket or form version.
+                    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    let m = v.as_object_mut().unwrap();
+                    m.remove("form");
+                    m.remove("pocket");
+                    m.remove("form_version");
+                    m.insert("kind".into(), json!("knowledge"));
+                    let old = serde_json::to_string(&v).unwrap();
                     t.insert(fact.id, old.as_bytes()).map_err(|e| e.to_string())?;
                 }
                 w.commit().map_err(|e| e.to_string())
@@ -1824,11 +1873,11 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         let found = store.search("oldname").unwrap();
         assert_eq!(found.len(), 3);
-        assert!(found.iter().any(|n| n.kind == Kind::Fact && n.title == "Care"));
+        assert!(found.iter().any(|n| n.form == Form::Fact && n.title == "Care"));
         let counts = count_notes(&found.iter().collect::<Vec<_>>());
         assert_eq!((counts.topics, counts.facts, counts.claims), (1, 1, 1));
         // The graph still links the fact to its claim, and an update writes the new name.
-        let fact_id = found.iter().find(|n| n.kind == Kind::Fact).unwrap().id;
+        let fact_id = found.iter().find(|n| n.form == Form::Fact).unwrap().id;
         assert_eq!(store.expand_one_hop(&[fact_id], 8).unwrap().len(), 2);
         store.update(fact_id, NotePatch { title: Some("Care v2".into()), desc: None, parents: None, properties: None }).unwrap();
         let raw = store
@@ -1839,7 +1888,129 @@ mod tests {
                 Ok(String::from_utf8(v).unwrap())
             })
             .unwrap();
-        assert!(raw.contains("\"kind\":\"fact\"") && !raw.contains("knowledge"), "{raw}");
+        assert!(raw.contains("\"form\":\"fact\"") && raw.contains("\"kind\":\"fact\"") && !raw.contains("knowledge"), "{raw}");
+        assert!(raw.contains("\"pocket\":\"memory\"") && raw.contains("\"form_version\":1"), "{raw}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Notes are written with `form` and, for the transition, a copy under the old name `kind`,
+    /// so a program from before 0.23.0 (which requires `kind`) still reads a newer store. The
+    /// copy never lands inside a note's properties, even if they have keys named like fields.
+    #[test]
+    fn stored_notes_carry_form_pocket_and_a_kind_copy_for_older_programs() {
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct OldNote { id: u64, title: String, desc: String, kind: memb_core::Form, #[serde(default)] properties: BTreeMap<String, serde_json::Value> }
+        let dir = temp_dir("dual_write");
+        let store = Store::open(&dir).unwrap();
+        let mut props = BTreeMap::new();
+        props.insert("form".to_string(), json!("custom"));
+        props.insert("desc".to_string(), json!("a property named like a field"));
+        let topic = store.remember(Draft { title: "T".into(), desc: "d".into(), form: Form::Topic, parents: vec![], properties: props.clone() }).unwrap();
+        let fact = store.remember(Draft { title: "F".into(), desc: "d".into(), form: Form::Fact, parents: vec![topic.id], properties: BTreeMap::new() }).unwrap();
+        store.update(fact.id, NotePatch { title: Some("F2".into()), desc: None, parents: None, properties: None }).unwrap();
+        let raw: Vec<(u64, Vec<u8>)> = store
+            .with_db(|db| {
+                let r = db.begin_read().map_err(|e| e.to_string())?;
+                let t = r.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+                let mut out = vec![];
+                for row in t.iter().map_err(|e| e.to_string())? {
+                    let (k, v) = row.map_err(|e| e.to_string())?;
+                    out.push((k.value(), v.value().to_vec()));
+                }
+                Ok(out)
+            })
+            .unwrap();
+        assert_eq!(raw.len(), 2);
+        for (id, bytes) in &raw {
+            let v: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(v["form"], v["kind"], "note {id}: {v}");
+            assert_eq!(v["pocket"], "memory");
+            assert_eq!(v["form_version"], 1);
+            let old: OldNote = serde_json::from_slice(bytes).expect("an older reader still parses the record");
+            assert_eq!(old.id, *id);
+        }
+        // The user's own property keys are untouched: no `kind` appears inside properties.
+        let t: serde_json::Value = serde_json::from_slice(&raw.iter().find(|(i, _)| *i == topic.id).unwrap().1).unwrap();
+        assert_eq!(t["properties"], json!({"form": "custom", "desc": "a property named like a field"}));
+        assert!(t["properties"].get("kind").is_none());
+        // Revisions carry the same copy on both sides, and read back.
+        let revs: Vec<Vec<u8>> = store
+            .with_db(|db| {
+                let r = db.begin_read().map_err(|e| e.to_string())?;
+                let t = r.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
+                let mut out = vec![];
+                for row in t.iter().map_err(|e| e.to_string())? {
+                    out.push(row.map_err(|e| e.to_string())?.1.value().to_vec());
+                }
+                Ok(out)
+            })
+            .unwrap();
+        assert_eq!(revs.len(), 3);
+        for bytes in &revs {
+            let rev: Revision = serde_json::from_slice(bytes).unwrap();
+            let v: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+            for (side, note) in [("before", &rev.before), ("after", &rev.after)] {
+                if let Some(n) = note {
+                    assert_eq!(v[side]["form"], v[side]["kind"], "{v}");
+                    assert_eq!(v[side]["form"], json!(n.form));
+                } else {
+                    assert!(v[side].is_null());
+                }
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A store written by 0.22.0 (field `kind` only, no pocket or form version) opens, reads,
+    /// updates and rolls back with the 0.23.0 reader.
+    #[test]
+    fn a_store_written_before_form_existed_reads_and_updates() {
+        let dir = temp_dir("pre_form_store");
+        let (topic_id, fact_id);
+        {
+            let store = Store::open(&dir).unwrap();
+            topic_id = store.remember(Draft { title: "Orchard".into(), desc: "trees".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id;
+            fact_id = store.remember(Draft { title: "Care".into(), desc: "water on Mondays".into(), form: Form::Fact, parents: vec![topic_id], properties: BTreeMap::new() }).unwrap().id;
+            // Rewrite every note and revision the way 0.22.0 wrote them: `kind` only.
+            store.with_db(|db| {
+                let w = db.begin_write().map_err(|e| e.to_string())?;
+                fn strip(v: &mut serde_json::Value) {
+                    if let Some(m) = v.as_object_mut() {
+                        m.remove("form");
+                        m.remove("pocket");
+                        m.remove("form_version");
+                    }
+                }
+                {
+                    let mut t = w.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+                    for id in [topic_id, fact_id] {
+                        let bytes = t.get(id).map_err(|e| e.to_string())?.unwrap().value().to_vec();
+                        let mut v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                        strip(&mut v);
+                        assert!(v.get("kind").is_some());
+                        t.insert(id, serde_json::to_vec(&v).unwrap().as_slice()).map_err(|e| e.to_string())?;
+                    }
+                    let mut r = w.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
+                    let rows: Vec<(u64, Vec<u8>)> = r.iter().map_err(|e| e.to_string())?.map(|x| { let (k, v) = x.unwrap(); (k.value(), v.value().to_vec()) }).collect();
+                    for (k, bytes) in rows {
+                        let mut v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                        for side in ["before", "after"] {
+                            if let Some(n) = v.get_mut(side) { strip(n); }
+                        }
+                        r.insert(k, serde_json::to_vec(&v).unwrap().as_slice()).map_err(|e| e.to_string())?;
+                    }
+                }
+                w.commit().map_err(|e| e.to_string())
+            })
+            .unwrap();
+        }
+        let store = Store::open(&dir).unwrap();
+        let found = store.search("Mondays").unwrap();
+        let fact = found.iter().find(|n| n.id == fact_id).expect("note present");
+        assert_eq!((fact.form, fact.pocket.as_str(), fact.form_version), (Form::Fact, "memory", 1));
+        let updated = store.update(fact_id, NotePatch { title: Some("Care v2".into()), desc: None, parents: None, properties: None }).unwrap();
+        assert_eq!(updated.form, Form::Fact);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1848,7 +2019,7 @@ mod tests {
         let dir = temp_dir("legacy_change");
         let a = Store::open(&dir).unwrap();
         let b = Store::open(&dir).unwrap();
-        let draft = Draft { title: "topic".into(), desc: "text".into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() };
+        let draft = Draft { title: "topic".into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() };
         let first = a.remember(draft.clone()).unwrap();
         let second = b.remember(draft).unwrap();
         assert_ne!(first.id, second.id);
@@ -1907,7 +2078,7 @@ mod tests {
         let store = Store::open(&dir).expect("migration must succeed");
         let all = store.load_all_notes().unwrap();
         assert_eq!(all.len(), 2);
-        let k = all.values().find(|n| n.kind == Kind::Fact).unwrap();
+        let k = all.values().find(|n| n.form == Form::Fact).unwrap();
         assert_eq!(k.desc, "Embedded KV store");
         assert_eq!(k.properties.get("legacy_project"), Some(&json!("alpha")));
         assert_eq!(k.parents.len(), 1);
@@ -1936,7 +2107,7 @@ mod tests {
 #[cfg(test)]
 mod compact_tests {
     use super::*;
-    use memb_core::{Draft, Kind};
+    use memb_core::{Draft, Form};
 
     #[test]
     fn compaction_keeps_every_note_and_revision_and_never_grows_the_file() {
@@ -1949,7 +2120,7 @@ mod compact_tests {
                 .remember(Draft {
                     title: format!("note {i}"),
                     desc: "x".repeat(2000),
-                    kind: Kind::Topic,
+                    form: Form::Topic,
                     parents: vec![],
                     properties: Default::default(),
                 })

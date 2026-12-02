@@ -12,7 +12,7 @@ pub const MAX_QUERY_BYTES: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Kind {
+pub enum Form {
     Topic,
     /// Written as `fact`. The old name `knowledge` is still accepted when reading stored notes
     /// and tool input (a store written before 0.19.0 keeps working); only `fact` is written.
@@ -36,7 +36,10 @@ pub struct Draft {
     pub title: String,
     #[serde(alias = "body")]
     pub desc: String,
-    pub kind: Kind,
+    /// The note's form: `topic`, `fact` or `claim`. The old field name `kind` is still accepted
+    /// in tool input and stored data; only `form` is written.
+    #[serde(alias = "kind")]
+    pub form: Form,
     #[serde(default)]
     pub parents: Vec<u64>,
     #[serde(default)]
@@ -54,12 +57,30 @@ pub struct NotePatch {
     pub properties: Option<BTreeMap<String, Value>>,
 }
 
+/// The pocket every note belongs to until pockets exist: the one built-in memory pocket.
+pub const DEFAULT_POCKET: &str = "memory";
+/// The version of the form a note was written under. Built-in forms are at version 1.
+pub const DEFAULT_FORM_VERSION: u32 = 1;
+
+fn default_pocket() -> String {
+    DEFAULT_POCKET.to_string()
+}
+
+fn default_form_version() -> u32 {
+    DEFAULT_FORM_VERSION
+}
+
+/// A stored note. `form` is written as `form`; a record written before 0.23.0 carries the same
+/// value under `kind`, which is still read (see `NoteWire`). `pocket` and `form_version` are
+/// reserved for pockets and custom forms: every note today is in the `memory` pocket at form
+/// version 1, and records written before 0.23.0 load with those defaults.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "NoteWire")]
 pub struct Note {
     pub id: u64,
     pub title: String,
     pub desc: String,
-    pub kind: Kind,
+    pub form: Form,
     #[serde(default)]
     pub status: NoteStatus,
     #[serde(default)]
@@ -72,6 +93,65 @@ pub struct Note {
     pub created_at_ms: u64,
     #[serde(default)]
     pub updated_at_ms: u64,
+    #[serde(default = "default_pocket")]
+    pub pocket: String,
+    #[serde(default = "default_form_version")]
+    pub form_version: u32,
+}
+
+/// What a stored note looks like on the wire. Both `form` and the old `kind` may be present
+/// (the store writes both so that an older program can still read a newer store); `form` wins
+/// and a disagreement is an error.
+#[derive(Deserialize)]
+struct NoteWire {
+    id: u64,
+    title: String,
+    desc: String,
+    #[serde(default)]
+    form: Option<Form>,
+    #[serde(default)]
+    kind: Option<Form>,
+    #[serde(default)]
+    status: NoteStatus,
+    #[serde(default)]
+    parents: Vec<u64>,
+    #[serde(default)]
+    properties: BTreeMap<String, Value>,
+    #[serde(default)]
+    supersedes: Option<u64>,
+    #[serde(default)]
+    created_at_ms: u64,
+    #[serde(default)]
+    updated_at_ms: u64,
+    #[serde(default = "default_pocket")]
+    pocket: String,
+    #[serde(default = "default_form_version")]
+    form_version: u32,
+}
+
+impl TryFrom<NoteWire> for Note {
+    type Error = String;
+    fn try_from(w: NoteWire) -> Result<Self, String> {
+        let form = match (w.form, w.kind) {
+            (Some(f), Some(k)) if f != k => return Err("a note has both form and kind and they disagree".into()),
+            (Some(f), _) | (None, Some(f)) => f,
+            (None, None) => return Err("missing field `form`".into()),
+        };
+        Ok(Note {
+            id: w.id,
+            title: w.title,
+            desc: w.desc,
+            form,
+            status: w.status,
+            parents: w.parents,
+            properties: w.properties,
+            supersedes: w.supersedes,
+            created_at_ms: w.created_at_ms,
+            updated_at_ms: w.updated_at_ms,
+            pocket: w.pocket,
+            form_version: w.form_version,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,24 +246,24 @@ pub fn validate_properties(props: &BTreeMap<String, Value>) -> Result<(), Valida
     Ok(())
 }
 
-pub fn validate_parents_shape(kind: Kind, parents: &[u64]) -> Result<Vec<u64>, ValidationError> {
+pub fn validate_parents_shape(form: Form, parents: &[u64]) -> Result<Vec<u64>, ValidationError> {
     if parents.len() > MAX_PARENTS { return Err(ValidationError("too many parents".into())); }
     let mut dedup = Vec::with_capacity(parents.len());
     for &p in parents {
         if dedup.contains(&p) { return Err(ValidationError("duplicate parent".into())); }
         dedup.push(p);
     }
-    match kind {
-        Kind::Topic => {
+    match form {
+        Form::Topic => {
             if !dedup.is_empty() {
                 return Err(ValidationError("topic notes must not have parents".into()));
             }
         }
-        Kind::Fact | Kind::Claim => {
+        Form::Fact | Form::Claim => {
             if dedup.is_empty() || dedup.len() > MAX_PARENTS {
                 return Err(ValidationError(format!(
                     "{:?} notes require 1..={MAX_PARENTS} parents",
-                    kind
+                    form
                 )));
             }
         }
@@ -195,12 +275,12 @@ impl Draft {
     pub fn validate(self) -> Result<Self, ValidationError> {
         let title = validate_title(&self.title)?;
         let desc = validate_desc(&self.desc)?;
-        let parents = validate_parents_shape(self.kind, &self.parents)?;
+        let parents = validate_parents_shape(self.form, &self.parents)?;
         validate_properties(&self.properties)?;
         Ok(Self {
             title,
             desc,
-            kind: self.kind,
+            form: self.form,
             parents,
             properties: self.properties,
         })
@@ -293,16 +373,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kind_is_written_as_fact_and_the_old_name_is_still_read() {
-        assert_eq!(serde_json::to_string(&Kind::Fact).unwrap(), "\"fact\"");
-        assert_eq!(serde_json::from_str::<Kind>("\"fact\"").unwrap(), Kind::Fact);
-        assert_eq!(serde_json::from_str::<Kind>("\"knowledge\"").unwrap(), Kind::Fact);
-        assert!(serde_json::from_str::<Kind>("\"fakt\"").is_err());
-        // A stored note written before 0.19.0 reads back and is rewritten as `fact`.
+    fn form_is_written_as_fact_and_the_old_names_are_still_read() {
+        assert_eq!(serde_json::to_string(&Form::Fact).unwrap(), "\"fact\"");
+        assert_eq!(serde_json::from_str::<Form>("\"fact\"").unwrap(), Form::Fact);
+        assert_eq!(serde_json::from_str::<Form>("\"knowledge\"").unwrap(), Form::Fact);
+        assert!(serde_json::from_str::<Form>("\"fakt\"").is_err());
+        // A stored note written before 0.19.0 (field `kind`, value `knowledge`) reads back and is
+        // rewritten as `form: fact`, in the memory pocket at form version 1.
         let old = r#"{"id":2,"title":"t","desc":"d","kind":"knowledge","status":"active","parents":[1],"properties":{},"supersedes":null,"created_at_ms":1,"updated_at_ms":1}"#;
         let note: Note = serde_json::from_str(old).unwrap();
-        assert_eq!(note.kind, Kind::Fact);
-        assert!(serde_json::to_string(&note).unwrap().contains("\"kind\":\"fact\""));
+        assert_eq!(note.form, Form::Fact);
+        let written = serde_json::to_string(&note).unwrap();
+        assert!(written.contains("\"form\":\"fact\"") && !written.contains("\"kind\""), "{written}");
+        assert!(written.contains("\"pocket\":\"memory\"") && written.contains("\"form_version\":1"), "{written}");
+        // A record carrying both names (the transition format the store writes) reads; a
+        // disagreement or neither name is an error.
+        let both = r#"{"id":2,"title":"t","desc":"d","form":"fact","kind":"fact","parents":[1]}"#;
+        assert_eq!(serde_json::from_str::<Note>(both).unwrap().form, Form::Fact);
+        let clash = r#"{"id":2,"title":"t","desc":"d","form":"fact","kind":"claim","parents":[1]}"#;
+        assert!(serde_json::from_str::<Note>(clash).is_err());
+        let neither = r#"{"id":2,"title":"t","desc":"d","parents":[1]}"#;
+        assert!(serde_json::from_str::<Note>(neither).is_err());
+        // Tool input: `form` is the name, `kind` is accepted, both together are refused.
+        let d1: Draft = serde_json::from_str(r#"{"title":"t","desc":"d","form":"topic"}"#).unwrap();
+        let d2: Draft = serde_json::from_str(r#"{"title":"t","desc":"d","kind":"topic"}"#).unwrap();
+        assert_eq!(d1, d2);
+        assert!(serde_json::from_str::<Draft>(r#"{"title":"t","desc":"d","form":"topic","kind":"topic"}"#).is_err());
+        assert!(!serde_json::to_string(&d1).unwrap().contains("kind"));
     }
 
     #[test]
@@ -357,7 +454,7 @@ mod tests {
         let d = Draft {
             title: "Unified Graph".into(),
             desc: "Single redb store without project scoping.".into(),
-            kind: Kind::Topic,
+            form: Form::Topic,
             parents: vec![],
             properties: props,
         };
@@ -382,7 +479,7 @@ mod tests {
         let d = Draft {
             title: "Bad Note".into(),
             desc: "Clean desc".into(),
-            kind: Kind::Topic,
+            form: Form::Topic,
             parents: vec![],
             properties: props,
         };

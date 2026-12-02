@@ -367,7 +367,7 @@ pub fn note_vectors(store: &Store) -> Result<Option<(String, Vec<(u64, Quantized
         .values()
         .filter(|n| {
             n.status == memb_core::NoteStatus::Active
-                && matches!(n.kind, memb_core::Kind::Fact | memb_core::Kind::Claim)
+                && matches!(n.form, memb_core::Form::Fact | memb_core::Form::Claim)
         })
         .collect();
     let keys: Vec<[u8; 32]> = wanted
@@ -928,7 +928,7 @@ fn fuse_with_params(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memb_core::{Draft, Kind};
+    use memb_core::{Draft, Form};
     use std::collections::BTreeMap;
 
     #[test]
@@ -1048,11 +1048,11 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         let store = Store::open(&root).unwrap();
-        let draft = |title: String, desc: String, kind: Kind, parents: Vec<u64>| Draft { title, desc, kind, parents, properties: BTreeMap::new() };
-        let topic = store.remember(draft("topic".into(), "root".into(), Kind::Topic, vec![])).unwrap();
+        let draft = |title: String, desc: String, form: Form, parents: Vec<u64>| Draft { title, desc, form, parents, properties: BTreeMap::new() };
+        let topic = store.remember(draft("topic".into(), "root".into(), Form::Topic, vec![])).unwrap();
         for i in 0..n {
             store
-                .remember(draft(format!("note {i}"), format!("description of note {i} about subject {}", i % 7), Kind::Fact, vec![topic.id]))
+                .remember(draft(format!("note {i}"), format!("description of note {i} about subject {}", i % 7), Form::Fact, vec![topic.id]))
                 .unwrap();
         }
         store
@@ -1199,7 +1199,7 @@ mod tests {
 
     #[test]
     fn the_hot_set_is_small_persistent_version_keyed_and_never_re_embeds_unchanged_notes() {
-        use memb_core::{Draft, Kind, NotePatch};
+        use memb_core::{Draft, Form, NotePatch};
         use std::collections::BTreeMap;
         use std::time::Instant;
         let root = std::env::temp_dir().join(format!(
@@ -1209,13 +1209,13 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         let store = Store::open(&root).unwrap();
-        let draft = |title: String, desc: String, kind: Kind, parents: Vec<u64>| Draft { title, desc, kind, parents, properties: BTreeMap::new() };
-        let topic = store.remember(draft("topic".into(), "root".into(), Kind::Topic, vec![])).unwrap();
+        let draft = |title: String, desc: String, form: Form, parents: Vec<u64>| Draft { title, desc, form, parents, properties: BTreeMap::new() };
+        let topic = store.remember(draft("topic".into(), "root".into(), Form::Topic, vec![])).unwrap();
         let mut ids = vec![topic.id];
         for i in 0..300 {
             ids.push(
                 store
-                    .remember(draft(format!("note {i}"), format!("description of note {i} about subject {}", i % 37), Kind::Fact, vec![topic.id]))
+                    .remember(draft(format!("note {i}"), format!("description of note {i} about subject {}", i % 37), Form::Fact, vec![topic.id]))
                     .unwrap()
                     .id,
             );
@@ -1280,7 +1280,7 @@ mod tests {
         assert_eq!(embedded.get(), 302);
         // A new note with the same text as an existing one is a content-hash hit, whatever its id.
         let twin = store
-            .remember(draft("note 20".into(), "description of note 20 about subject 20".into(), Kind::Fact, vec![topic.id]))
+            .remember(draft("note 20".into(), "description of note 20 about subject 20".into(), Form::Fact, vec![topic.id]))
             .unwrap();
         let (hot, source) = hot_set(&store, tag, embed).unwrap().unwrap();
         assert_eq!(source, HotSource::Rebuilt { embedded: 0 });
@@ -1294,7 +1294,7 @@ mod tests {
         let (_, source) = hot_set(&store, "other-model|768", embed).unwrap().unwrap();
         assert_eq!(source, HotSource::Rebuilt { embedded: 301 });
         // A note that cannot be embedded makes the whole set unavailable (the caller goes lexical).
-        store.remember(draft("fresh".into(), "unembeddable".into(), Kind::Fact, vec![topic.id])).unwrap();
+        store.remember(draft("fresh".into(), "unembeddable".into(), Form::Fact, vec![topic.id])).unwrap();
         assert!(hot_set(&store, tag, |_| None).unwrap().is_none());
         // Ranking from the persisted set finds the note by its own vector.
         let (hot, _) = hot_set(&store, tag, embed).unwrap().unwrap();
@@ -1315,7 +1315,7 @@ mod tests {
             .remember(memb_core::Draft {
                 title: "apples".into(),
                 desc: "fruit".into(),
-                kind: memb_core::Kind::Topic,
+                form: memb_core::Form::Topic,
                 parents: vec![],
                 properties: Default::default(),
             })
@@ -1392,7 +1392,7 @@ mod tests {
 
     #[test]
     fn snowflake_search_embeds_notes_in_batches_once_and_falls_back_to_lexical_when_it_fails() {
-        use memb_core::{Draft, Kind, NotePatch};
+        use memb_core::{Draft, Form, NotePatch};
         use std::collections::BTreeMap;
         let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let keys = ["MEMB_EMBED_DISABLE", "MEMB_GEMMA_MODEL_DIR", "MEMB_EMBED_PORT", "MEMB_EMBED_MODEL_ID", "MEMB_EMBED_MRL_DIM", "MEMB_SNOWFLAKE_ACCOUNT", "MEMB_SNOWFLAKE_USER", "MEMB_SNOWFLAKE_ROLE", "MEMB_SNOWFLAKE_WAREHOUSE", "MEMB_SNOWFLAKE_MODEL", "MEMB_SNOWFLAKE_KEY", "MEMB_SNOWFLAKE_BASE_URL"];
@@ -1411,7 +1411,7 @@ mod tests {
         for i in 0..20 {
             let title = if i < 4 { topics[i].to_string() } else { format!("filler note {i}") };
             let desc = if i < 4 { format!("all about {}", topics[i]) } else { format!("unrelated filler text number {i}") };
-            ids.push(store.remember(Draft { title, desc, kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id);
+            ids.push(store.remember(Draft { title, desc, form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id);
         }
         let (port, bodies, fail) = mock_snowflake();
         std::env::set_var("MEMB_SNOWFLAKE_ACCOUNT", "ab14212.ap-southeast-1");
@@ -1525,7 +1525,7 @@ mod tests {
             .join(format!("hot-100-{}", std::process::id()));
         assert!(!root.exists());
         let store = Store::open(&root).unwrap();
-        let draft = |title: String, desc: String| Draft { title, desc, kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() };
+        let draft = |title: String, desc: String| Draft { title, desc, form: Form::Topic, parents: vec![], properties: BTreeMap::new() };
         let target = store.remember(draft("scarlet apples".into(), "fresh red fruit from the orchard".into())).unwrap();
         for i in 0..99 {
             store.remember(draft(format!("database lock note {i}"), format!("how write lock number {i} is taken and released by the store"))).unwrap();
@@ -1564,7 +1564,7 @@ mod tests {
             .remember(Draft {
                 title: "scarlet apples".into(),
                 desc: "fresh fruit".into(),
-                kind: Kind::Topic,
+                form: Form::Topic,
                 parents: vec![],
                 properties: BTreeMap::new(),
             })
@@ -1667,7 +1667,7 @@ mod tests {
             .remember(Draft {
                 title: "scarlet apples".into(),
                 desc: "fresh fruit".into(),
-                kind: Kind::Topic,
+                form: Form::Topic,
                 parents: vec![],
                 properties: BTreeMap::new(),
             })
@@ -1778,7 +1778,7 @@ mod tests {
                 .remember(Draft {
                     title,
                     desc: "synthetic".into(),
-                    kind: Kind::Topic,
+                    form: Form::Topic,
                     parents: vec![],
                     properties: BTreeMap::new(),
                 })
@@ -1838,7 +1838,7 @@ mod tests {
         // Cosine against the query (1, 0) is the first component of a unit vector.
         let make = |title: &str, cosine: f32| {
             let note = store
-                .remember(Draft { title: title.into(), desc: "synthetic".into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() })
+                .remember(Draft { title: title.into(), desc: "synthetic".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
                 .unwrap();
             (note.id, QuantizedVec::from_f32(&[cosine, (1.0 - cosine * cosine).sqrt()]))
         };
@@ -1886,7 +1886,7 @@ mod tests {
         // A vector whose cosine is 0.5 survives an unmeasured backend and not the local one.
         let dir = std::env::temp_dir().join(format!("memb-rag-floor-backend-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let store = Store::open(&dir).unwrap();
-        let note = store.remember(Draft { title: "middling".into(), desc: "synthetic".into(), kind: Kind::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap();
+        let note = store.remember(Draft { title: "middling".into(), desc: "synthetic".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap();
         let index = vec![(note.id, QuantizedVec::from_f32(&[0.5, (1.0f32 - 0.25).sqrt()]))];
         let q = QuantizedVec::from_f32(&[1.0, 0.0]);
         let kept = |floor: f32| fuse_with(&store, "zzqq", Some(&q), &index, false, 5, floor).unwrap().len();
@@ -1912,7 +1912,7 @@ mod tests {
             .remember(Draft {
                 title: "Synthetic fruit".into(),
                 desc: "A red apple".into(),
-                kind: Kind::Topic,
+                form: Form::Topic,
                 parents: vec![],
                 properties: BTreeMap::new(),
             })

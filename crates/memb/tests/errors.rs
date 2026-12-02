@@ -115,7 +115,7 @@ fn probe_prints_every_reply() {
         ("retract missing note", json!({"name":"retract","arguments":{"id":9999,"confirmed":true}})),
         ("retract without confirmation", json!({"name":"retract","arguments":{"id":1}})),
         ("remember with a missing field", json!({"name":"remember","arguments":{"title":"t","confirmed":true}})),
-        ("remember with a wrong kind", json!({"name":"remember","arguments":{"title":"t","desc":"d","kind":"bogus","confirmed":true}})),
+        ("remember with a wrong kind", json!({"name":"remember","arguments":{"title":"t","desc":"d","form":"bogus","confirmed":true}})),
         ("search with a secret as query", json!({"name":"search","arguments":{"query":secret,"extra":1}})),
     ];
     for (label, params) in cases {
@@ -132,7 +132,7 @@ fn probe_prints_every_reply() {
 fn probe_prints_store_fault_replies() {
     let root = temp_root("probe-lock");
     let mut c = Client::start(&root);
-    let (e, _) = c.tool("remember", json!({"title":"First","desc":"alpha","kind":"topic","confirmed":true}));
+    let (e, _) = c.tool("remember", json!({"title":"First","desc":"alpha","form":"topic","confirmed":true}));
     assert!(!e);
     let lock = fs::OpenOptions::new().read(true).write(true).create(true).open(root.join("store.lock")).unwrap();
     lock.try_lock().unwrap();
@@ -146,7 +146,7 @@ fn probe_prints_store_fault_replies() {
 
     let root = temp_root("probe-damaged");
     let mut c = Client::start(&root);
-    let (e, _) = c.tool("remember", json!({"title":"First","desc":"alpha","kind":"topic","confirmed":true}));
+    let (e, _) = c.tool("remember", json!({"title":"First","desc":"alpha","form":"topic","confirmed":true}));
     assert!(!e);
     fs::write(root.join("memory.redb"), vec![0x5au8; 70_000]).unwrap();
     let (is_error, text) = c.tool("search", json!({"query":"alpha"}));
@@ -167,7 +167,7 @@ fn a_tool_called_without_arguments_or_with_the_wrong_shape_names_its_rule() {
     let cases: &[(&str, &str)] = &[
         ("search", "\"query\""),
         ("inspect", "\"id\""),
-        ("remember", "\"title\", \"desc\", \"kind\""),
+        ("remember", "\"title\", \"desc\", \"form\""),
         ("update", "\"id\""),
         ("supersede", "\"claim\""),
         ("retract", "\"confirmed\": true"),
@@ -188,7 +188,7 @@ fn a_tool_called_without_arguments_or_with_the_wrong_shape_names_its_rule() {
     let (is_error, text) = c.tool("search", json!({"query":"x","extra":1}));
     assert!(is_error && text.contains("\"query\""), "{text}");
     let (is_error, text) = c.tool("remember", json!({"title":"t","confirmed":true}));
-    assert!(is_error && text.contains("\"title\", \"desc\", \"kind\""), "{text}");
+    assert!(is_error && text.contains("\"title\", \"desc\", \"form\""), "{text}");
     let (is_error, text) = c.tool("retract", json!({"id":"one","confirmed":true}));
     assert!(is_error && text.starts_with("retract needs"), "{text}");
     // a caller's mistake is never a fault: nothing is logged
@@ -210,7 +210,7 @@ fn a_missing_or_inactive_note_says_so() {
         assert!(text.contains("was not found") && text.contains("search or inspect"), "{tool}: {text}");
     }
     // a retracted note cannot be updated
-    let (e, text) = c.tool("remember", json!({"title":"Gone","desc":"will be retracted","kind":"topic","confirmed":true}));
+    let (e, text) = c.tool("remember", json!({"title":"Gone","desc":"will be retracted","form":"topic","confirmed":true}));
     assert!(!e, "{text}");
     let id = serde_json::from_str::<Value>(&text).unwrap()["note"]["id"].as_u64().unwrap();
     let (e, _) = c.tool("retract", json!({"id":id,"confirmed":true}));
@@ -226,7 +226,7 @@ fn a_missing_or_inactive_note_says_so() {
 fn a_store_held_by_another_process_is_reported_busy_and_logged() {
     let root = temp_root("busy");
     let mut c = Client::start(&root);
-    let (e, _) = c.tool("remember", json!({"title":"First","desc":"alpha","kind":"topic","confirmed":true}));
+    let (e, _) = c.tool("remember", json!({"title":"First","desc":"alpha","form":"topic","confirmed":true}));
     assert!(!e);
     let lock = fs::OpenOptions::new().read(true).write(true).create(true).open(root.join("store.lock")).unwrap();
     lock.try_lock().unwrap();
@@ -248,12 +248,12 @@ fn a_store_held_by_another_process_is_reported_busy_and_logged() {
 fn a_damaged_store_file_is_reported_damaged_and_logged() {
     let root = temp_root("damaged");
     let mut c = Client::start(&root);
-    let (e, _) = c.tool("remember", json!({"title":"First","desc":"alpha","kind":"topic","confirmed":true}));
+    let (e, _) = c.tool("remember", json!({"title":"First","desc":"alpha","form":"topic","confirmed":true}));
     assert!(!e);
     fs::write(root.join("memory.redb"), vec![0x5au8; 70_000]).unwrap();
     for (tool, args) in [
         ("search", json!({"query":"alpha"})),
-        ("remember", json!({"title":"Third","desc":"gamma","kind":"topic","confirmed":true})),
+        ("remember", json!({"title":"Third","desc":"gamma","form":"topic","confirmed":true})),
     ] {
         let (is_error, text) = c.tool(tool, args);
         assert!(is_error, "{tool}");
@@ -270,7 +270,7 @@ fn a_damaged_store_file_is_reported_damaged_and_logged() {
 fn a_blocked_lock_path_is_reported_as_a_data_folder_problem() {
     let root = temp_root("folder");
     let mut c = Client::start(&root);
-    let (e, _) = c.tool("remember", json!({"title":"First","desc":"alpha","kind":"topic","confirmed":true}));
+    let (e, _) = c.tool("remember", json!({"title":"First","desc":"alpha","form":"topic","confirmed":true}));
     assert!(!e);
     let _ = fs::remove_file(root.join("store.lock"));
     fs::create_dir(root.join("store.lock")).unwrap();
@@ -293,7 +293,7 @@ fn no_error_reply_or_log_line_echoes_a_path_note_text_a_query_or_a_credential() 
     let note_text = "ZEBRA-PRIVATE-NOTE-TEXT-4711";
     let query_text = "QUOKKA-PRIVATE-QUERY-9182";
     let mut c = Client::start(&root);
-    let (e, _) = c.tool("remember", json!({"title":"First","desc":"alpha","kind":"topic","confirmed":true}));
+    let (e, _) = c.tool("remember", json!({"title":"First","desc":"alpha","form":"topic","confirmed":true}));
     assert!(!e);
     let mut replies: Vec<(String, String)> = Vec::new();
     let mut run = |c: &mut Client, label: &str, params: Value| {
@@ -303,10 +303,10 @@ fn no_error_reply_or_log_line_echoes_a_path_note_text_a_query_or_a_credential() 
     // caller mistakes carrying private text
     run(&mut c, "search extra", json!({"name":"search","arguments":{"query":query_text,"extra":secret}}));
     run(&mut c, "search number", json!({"name":"search","arguments":{"query":5,"note":note_text}}));
-    run(&mut c, "remember bad kind", json!({"name":"remember","arguments":{"title":note_text,"desc":note_text,"kind":secret,"confirmed":true}}));
-    run(&mut c, "remember extra field", json!({"name":"remember","arguments":{"title":note_text,"desc":note_text,"kind":"topic","confirmed":true,"x":query_text}}));
-    run(&mut c, "remember secret body", json!({"name":"remember","arguments":{"title":"t","desc":format!("key {secret} {note_text}"),"kind":"topic","confirmed":true}}));
-    run(&mut c, "remember bad properties", json!({"name":"remember","arguments":{"title":"t","desc":note_text,"kind":"topic","properties":[query_text],"confirmed":true}}));
+    run(&mut c, "remember bad kind", json!({"name":"remember","arguments":{"title":note_text,"desc":note_text,"form":secret,"confirmed":true}}));
+    run(&mut c, "remember extra field", json!({"name":"remember","arguments":{"title":note_text,"desc":note_text,"form":"topic","confirmed":true,"x":query_text}}));
+    run(&mut c, "remember secret body", json!({"name":"remember","arguments":{"title":"t","desc":format!("key {secret} {note_text}"),"form":"topic","confirmed":true}}));
+    run(&mut c, "remember bad properties", json!({"name":"remember","arguments":{"title":"t","desc":note_text,"form":"topic","properties":[query_text],"confirmed":true}}));
     run(&mut c, "update missing", json!({"name":"update","arguments":{"id":9999,"title":note_text,"desc":note_text,"confirmed":true}}));
     run(&mut c, "retract text id", json!({"name":"retract","arguments":{"id":note_text,"confirmed":true}}));
     run(&mut c, "inspect text id", json!({"name":"inspect","arguments":{"id":query_text}}));
@@ -314,11 +314,11 @@ fn no_error_reply_or_log_line_echoes_a_path_note_text_a_query_or_a_credential() 
     let lock = fs::OpenOptions::new().read(true).write(true).create(true).open(root.join("store.lock")).unwrap();
     lock.try_lock().unwrap();
     run(&mut c, "busy search", json!({"name":"search","arguments":{"query":query_text}}));
-    run(&mut c, "busy remember", json!({"name":"remember","arguments":{"title":note_text,"desc":note_text,"kind":"topic","confirmed":true}}));
+    run(&mut c, "busy remember", json!({"name":"remember","arguments":{"title":note_text,"desc":note_text,"form":"topic","confirmed":true}}));
     drop(lock);
     fs::write(root.join("memory.redb"), vec![0x5au8; 70_000]).unwrap();
     run(&mut c, "damaged search", json!({"name":"search","arguments":{"query":query_text}}));
-    run(&mut c, "damaged remember", json!({"name":"remember","arguments":{"title":note_text,"desc":note_text,"kind":"topic","confirmed":true}}));
+    run(&mut c, "damaged remember", json!({"name":"remember","arguments":{"title":note_text,"desc":note_text,"form":"topic","confirmed":true}}));
     drop(c);
     let log = log_text(&root);
     assert!(!log.is_empty(), "the faults were logged");
@@ -342,7 +342,7 @@ fn a_search_still_answers_when_the_embedding_model_is_unavailable() {
         false,
         &[("MEMB_GEMMA_MODEL_DIR", missing.to_str().unwrap()), ("MEMB_EMBED_PORT", "0"), ("MEMB_EMBED_SERVICE", "0")],
     );
-    let (e, _) = c.tool("remember", json!({"title":"Quokka facts","desc":"a small marsupial","kind":"topic","confirmed":true}));
+    let (e, _) = c.tool("remember", json!({"title":"Quokka facts","desc":"a small marsupial","form":"topic","confirmed":true}));
     assert!(!e);
     let (is_error, text) = c.tool("search", json!({"query":"quokka"}));
     assert!(!is_error, "search failed: {text}");
@@ -422,7 +422,7 @@ fn a_search_has_no_keyword_only_notice_when_the_embedding_backend_answers_and_ha
     let (port, stop) = fake_embedding_server();
     let port_text = port.to_string();
     let mut c = Client::start_with(&root, false, &[("MEMB_EMBED_PORT", &port_text), ("MEMB_EMBED_MODEL_ID", "test-model")]);
-    let (e, _) = c.tool("remember", json!({"title":"Quokka facts","desc":"a small marsupial","kind":"topic","confirmed":true}));
+    let (e, _) = c.tool("remember", json!({"title":"Quokka facts","desc":"a small marsupial","form":"topic","confirmed":true}));
     assert!(!e);
     // normal hybrid search: the backend answers, no notice
     let (is_error, text) = c.tool("search", json!({"query":"quokka marsupial"}));
@@ -447,7 +447,7 @@ fn a_search_has_no_keyword_only_notice_when_the_embedding_backend_answers_and_ha
 fn a_search_with_embeddings_switched_off_on_purpose_has_no_notice() {
     let root = temp_root("disabled-notice");
     let mut c = Client::start(&root); // start() sets MEMB_EMBED_DISABLE=1
-    let (e, _) = c.tool("remember", json!({"title":"Quokka facts","desc":"a small marsupial","kind":"topic","confirmed":true}));
+    let (e, _) = c.tool("remember", json!({"title":"Quokka facts","desc":"a small marsupial","form":"topic","confirmed":true}));
     assert!(!e);
     let (is_error, text) = c.tool("search", json!({"query":"quokka"}));
     assert!(!is_error, "{text}");
@@ -472,7 +472,7 @@ fn a_store_held_at_launch_gives_the_busy_sentence_logs_it_and_recovers_when_rele
     let (is_error, text) = c.tool("search", json!({"query":"alpha"}));
     assert!(is_error && text.starts_with(BUSY) && text.contains("retry the same call"), "{text}");
     assert!(!text.contains(&root_text) && !text.contains("AppData") && !text.contains("invalid startup configuration"), "{text}");
-    let (is_error, text) = c.tool("remember", json!({"title":"First","desc":"alpha","kind":"topic","confirmed":true}));
+    let (is_error, text) = c.tool("remember", json!({"title":"First","desc":"alpha","form":"topic","confirmed":true}));
     assert!(is_error && text.starts_with(BUSY), "{text}");
     // the protocol keeps working while the store is unavailable
     let listed = c.rpc("tools/list", json!({}));
@@ -483,7 +483,7 @@ fn a_store_held_at_launch_gives_the_busy_sentence_logs_it_and_recovers_when_rele
     assert!(!log.contains("alpha"), "no note text or query in the log: {log}");
     // released: the next call opens the store and works, and so does everything after it
     drop(lock);
-    let (is_error, text) = c.tool("remember", json!({"title":"First","desc":"alpha","kind":"topic","confirmed":true}));
+    let (is_error, text) = c.tool("remember", json!({"title":"First","desc":"alpha","form":"topic","confirmed":true}));
     assert!(!is_error, "{text}");
     let (is_error, text) = c.tool("search", json!({"query":"alpha"}));
     assert!(!is_error && serde_json::from_str::<Value>(&text).unwrap()["notes"].as_array().unwrap().len() == 1, "{text}");
@@ -499,7 +499,7 @@ fn a_damaged_store_file_at_launch_gives_the_damaged_sentence_and_logs_it() {
     let mut c = Client::start(&root);
     for (tool, args) in [
         ("search", json!({"query":"alpha ZEBRA-PRIVATE-4711"})),
-        ("remember", json!({"title":"ZEBRA-PRIVATE-4711","desc":"x","kind":"topic","confirmed":true})),
+        ("remember", json!({"title":"ZEBRA-PRIVATE-4711","desc":"x","form":"topic","confirmed":true})),
     ] {
         let (is_error, text) = c.tool(tool, args);
         assert!(is_error && text.starts_with(DAMAGED), "{tool}: {text}");

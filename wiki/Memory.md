@@ -8,13 +8,15 @@ When a note looks like one of those, `remember`, `supersede` and `update` still 
 
 Since v0.4 all notes live in one unified local graph. There is no project slug, no `project` argument and no `MEMB_PROJECT`; every client using the same data directory sees every note. Organize by structure instead. IDs are local to the store. If you upgrade from v0.3, the migration copies each legacy project into the unified graph and IDs may change; see [Inspector](Inspector.md) for the migration warning.
 
+A note's type is its `form`: `topic`, `fact` or `claim`. Before 0.23.0 the field was called `kind`; tool input and stored notes that still use `kind` are read as before, and only `form` is advertised and written to replies and mirror files. Each note also records the `pocket` it lives in (always `memory` today) and the `form_version` it was written under (always 1 today); both are reserved for custom forms and extra pockets, and a note written before 0.23.0 loads with those defaults. For now the store also writes a copy of the form under the old name `kind` inside each stored note, so a program from before 0.23.0 can still read a store that a newer one wrote; the copy never appears in a tool reply and is meant to be dropped in a later release.
+
 A `topic` has no parents. A `fact` note has one to eight topic parents, and a `claim` has one to eight fact parents. Before 0.19.0 a fact was called `knowledge`; the old name is still accepted when you save a note and when an old store is read, and only `fact` is written (a mirror folder from an older version should be emptied first, because the mirror refuses to overwrite files). Parents must already exist and are distinct. Put structured metadata (for example `confidence`, `source_chunks`, `repo`) in `properties` and keep `desc` short and readable.
 
 ## Tool reference
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `remember` | `title`, `desc`, `kind`, `parents`, optional `properties`, `confirmed: true` | The saved note with its assigned ID. Preview and approve first. |
+| `remember` | `title`, `desc`, `form`, `parents`, optional `properties`, `confirmed: true` | The saved note with its assigned ID. Preview and approve first. |
 | `search` | `query` (max 512 bytes) | Ranked notes: lexical, plus vector ranking combined by score when an embedding backend is configured; lexical alone otherwise. |
 | `inspect` | positive integer `id` | The exact note (any status) or null. |
 | `update` | `id`, any of `title`, `desc`, `parents`, `properties`, `confirmed: true` | The updated note. `properties` merge; a null value removes a key. Each change records a revision. |
