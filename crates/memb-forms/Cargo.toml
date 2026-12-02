@@ -1,0 +1,14 @@
+[package]
+name = "memb-forms"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+memb-core = { path = "../memb-core" }
+redb.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+memb-store = { path = "../memb-store" }

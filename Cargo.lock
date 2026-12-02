@@ -505,6 +505,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "memb-forms"
+version = "0.26.0"
+dependencies = [
+ "memb-core",
+ "memb-store",
+ "redb",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "memb-ops"
 version = "0.26.0"
 dependencies = [
