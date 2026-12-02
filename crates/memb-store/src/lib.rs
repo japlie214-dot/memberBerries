@@ -2,8 +2,9 @@ mod kind;
 pub use kind::{classify, ErrorKind};
 
 use memb_core::{
-    validate_desc, validate_parents_shape, validate_properties, validate_query, validate_title,
-    Draft, Form, Node, NodePatch, NodeStatus, DEFAULT_FORM_VERSION, DEFAULT_POCKET,
+    normalize_edges, validate_desc, validate_properties, validate_query, validate_title, Draft,
+    Edge, EdgeDir, EdgeSpec, Form, Node, NodePatch, NodeStatus, DEFAULT_FORM_VERSION,
+    DEFAULT_POCKET, LEGACY_EDGE_LABEL,
 };
 use redb::{Database, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
@@ -56,12 +57,18 @@ pub struct Revision {
 /// name `kind` (same value) so that a program from before 0.23.0, which requires `kind`, can
 /// still read a store a newer program wrote. A reader takes `form` and falls back to `kind`.
 /// Only the node's own top-level fields get the copy; its properties are never touched.
+///
+/// The node is also written with `parents`, the ids its out-edges point at (derived from `edges`),
+/// so that a program from before 0.25.0, which knows only parents, can still read the store.
+/// A program that rewrites the node loses the edge labels (they read back as the form's default)
+/// and keeps the targets.
 fn stored_node_value(node: &Node) -> Result<serde_json::Value, String> {
     let mut value = serde_json::to_value(node).map_err(|e| e.to_string())?;
     if let Some(map) = value.as_object_mut() {
         if let Some(form) = map.get("form").cloned() {
             map.insert("kind".into(), form);
         }
+        map.insert("parents".into(), serde_json::to_value(node.parent_ids()).map_err(|e| e.to_string())?);
     }
     Ok(value)
 }
@@ -73,17 +80,22 @@ fn stored_node(node: &Node) -> Result<Vec<u8>, String> {
 fn stored_rev(rev: &Revision) -> Result<Vec<u8>, String> {
     let mut value = serde_json::to_value(rev).map_err(|e| e.to_string())?;
     if let Some(map) = value.as_object_mut() {
-        for side in ["before", "after"] {
-            if let Some(node) = map.get(side).and_then(|n| n.as_object()).cloned() {
-                let mut node = node;
-                if let Some(form) = node.get("form").cloned() {
-                    node.insert("kind".into(), form);
-                }
-                map.insert(side.into(), serde_json::Value::Object(node));
+        for (side, node) in [("before", &rev.before), ("after", &rev.after)] {
+            if let Some(node) = node {
+                map.insert(side.into(), stored_node_value(node)?);
             }
         }
     }
     serde_json::to_vec(&value).map_err(|e| e.to_string())
+}
+
+/// One thing `Store::graph_check` found: the node, its form and the rule it breaks (a fixed
+/// sentence with ids and numbers only, never node text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GraphIssue {
+    pub id: u64,
+    pub form: Form,
+    pub rule: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -375,7 +387,17 @@ impl Store {
                                 desc: ln.body,
                                 form: ln.form,
                                 status: NodeStatus::Active,
-                                parents,
+                                // The v1 project file carries parents only: they become out-edges
+                                // with the form's default label. No form rule is checked here (it
+                                // never was); `memb graph check` lists what would not pass.
+                                edges: parents
+                                    .into_iter()
+                                    .map(|to| Edge {
+                                        to,
+                                        label: ln.form.default_edge_label().unwrap_or(LEGACY_EDGE_LABEL).to_string(),
+                                        dir: EdgeDir::Out,
+                                    })
+                                    .collect(),
                                 properties,
                                 supersedes: None,
                                 created_at_ms: ts,
@@ -432,31 +454,45 @@ impl Store {
         Ok(out)
     }
 
-    fn verify_parents_exist(
+    /// The rule on the other end of an edge: every target exists, is active and has the form the
+    /// declaring form points at (a fact points at topics, a claim at facts).
+    fn verify_edge_targets(
         all: &BTreeMap<u64, Node>,
         form: Form,
-        parents: &[u64],
+        edges: &[Edge],
     ) -> Result<(), String> {
         let required = match form {
             Form::Topic => return Ok(()),
             Form::Fact => Form::Topic,
             Form::Claim => Form::Fact,
         };
-        for &pid in parents {
-            let parent = all
+        for edge in edges {
+            let pid = edge.to;
+            let target = all
                 .get(&pid)
-                .ok_or_else(|| format!("parent node {pid} does not exist"))?;
-            if parent.status != NodeStatus::Active {
-                return Err(format!("parent node {pid} is not active"));
+                .ok_or_else(|| format!("edge target node {pid} does not exist"))?;
+            if target.status != NodeStatus::Active {
+                return Err(format!("edge target node {pid} is not active"));
             }
-            if parent.form != required {
+            if target.form != required {
                 return Err(format!(
-                    "{:?} parent {pid} must have form {:?}, found {:?}",
-                    form, required, parent.form
+                    "{:?} edge target {pid} must have form {:?}, found {:?}",
+                    form, required, target.form
                 ));
             }
         }
         Ok(())
+    }
+
+    /// Re-checks the stored edges of a node that is being restored or kept (a rollback): the same
+    /// shape rules a new node gets, then its targets.
+    fn verify_stored_edges(all: &BTreeMap<u64, Node>, node: &Node) -> Result<(), String> {
+        let specs: Vec<EdgeSpec> = node.edges.iter().map(EdgeSpec::from).collect();
+        let normal = normalize_edges(node.form, &specs).map_err(|e| e.to_string())?;
+        if normal != node.edges {
+            return Err("before-image does not satisfy current validation".into());
+        }
+        Self::verify_edge_targets(all, node.form, &node.edges)
     }
 
     fn next_counter(meta: &mut redb::Table<&str, &[u8]>, key: &str) -> Result<u64, String> {
@@ -479,7 +515,7 @@ impl Store {
         if existing.len() >= self.max_nodes {
             return Err(format!("store reached its node limit ({})", self.max_nodes));
         }
-        Self::verify_parents_exist(&existing, draft.form, &draft.parents)?;
+        Self::verify_edge_targets(&existing, draft.form, &draft.edges)?;
 
         let ts = now_ms();
         let w = db.begin_write().map_err(|e| e.to_string())?;
@@ -497,7 +533,7 @@ impl Store {
                 desc: draft.desc,
                 form: draft.form,
                 status: NodeStatus::Active,
-                parents: draft.parents,
+                edges: draft.edges,
                 properties: draft.properties,
                 supersedes: None,
                 created_at_ms: ts,
@@ -543,10 +579,10 @@ impl Store {
         if let Some(d) = patch.desc {
             after.desc = validate_desc(&d).map_err(|e| e.to_string())?;
         }
-        if let Some(ps) = patch.parents {
-            let valid = validate_parents_shape(after.form, &ps).map_err(|e| e.to_string())?;
-            Self::verify_parents_exist(&existing, after.form, &valid)?;
-            after.parents = valid;
+        if let Some(specs) = patch.edges {
+            let valid = normalize_edges(after.form, &specs).map_err(|e| e.to_string())?;
+            Self::verify_edge_targets(&existing, after.form, &valid)?;
+            after.edges = valid;
         }
         if let Some(pmap) = patch.properties {
             for (k, v) in pmap {
@@ -656,16 +692,17 @@ impl Store {
             return Err("rollback conflict: current node differs from revision after-image".into());
         }
         let draft = Draft { title: before.title.clone(), desc: before.desc.clone(), form: before.form,
-            parents: before.parents.clone(), properties: before.properties.clone() };
-        if draft.clone().validate().map_err(|e| e.to_string())? != draft {
+            edges: before.edges.iter().map(EdgeSpec::from).collect(), properties: before.properties.clone() };
+        let checked = draft.clone().validate().map_err(|e| e.to_string())?;
+        if checked.title != before.title || checked.desc != before.desc || checked.edges != before.edges
+            || checked.properties != before.properties {
             return Err("before-image does not satisfy current validation".into());
         }
         let mut restored = before;
         restored.updated_at_ms = now_ms();
         all.insert(restored.id, restored.clone());
         for node in all.values().filter(|n| n.status == NodeStatus::Active) {
-            validate_parents_shape(node.form, &node.parents).map_err(|e| e.to_string())?;
-            Self::verify_parents_exist(&all, node.form, &node.parents)?;
+            Self::verify_stored_edges(&all, node)?;
         }
         let w = db.begin_write().map_err(|e| e.to_string())?;
         {
@@ -754,8 +791,7 @@ impl Store {
             steps.push((rev.rev_id, rev.op.clone(), after, to));
         }
         for node in all.values().filter(|n| n.status == NodeStatus::Active) {
-            validate_parents_shape(node.form, &node.parents).map_err(|e| e.to_string())?;
-            Self::verify_parents_exist(&all, node.form, &node.parents)?;
+            Self::verify_stored_edges(&all, node)?;
         }
         let w = db.begin_write().map_err(|e| e.to_string())?;
         {
@@ -791,7 +827,7 @@ impl Store {
         if old_node.form != Form::Claim || draft.form != Form::Claim {
             return Err("supersede is restricted to claim nodes".into());
         }
-        Self::verify_parents_exist(&existing, draft.form, &draft.parents)?;
+        Self::verify_edge_targets(&existing, draft.form, &draft.edges)?;
 
         let ts = now_ms();
         let before_old = old_node.clone();
@@ -814,7 +850,7 @@ impl Store {
                 desc: draft.desc,
                 form: Form::Claim,
                 status: NodeStatus::Active,
-                parents: draft.parents,
+                edges: draft.edges,
                 properties: draft.properties,
                 supersedes: Some(old_id),
                 created_at_ms: ts,
@@ -883,11 +919,11 @@ impl Store {
                 mutated.push((target, updated));
 
                 for child in all.values().filter(|n| {
-                    n.status == NodeStatus::Active && n.form == Form::Claim && n.parents.contains(&id)
+                    n.status == NodeStatus::Active && n.form == Form::Claim && n.has_edge_to(id)
                 }) {
                     let mut next = child.clone();
-                    next.parents.retain(|&p| p != id);
-                    if next.parents.is_empty() {
+                    next.remove_edges_to(id);
+                    if next.edges.is_empty() {
                         next.status = NodeStatus::Retracted;
                     }
                     next.updated_at_ms = ts;
@@ -900,7 +936,7 @@ impl Store {
                     .filter(|n| {
                         n.status == NodeStatus::Active
                             && n.form == Form::Fact
-                            && n.parents == vec![id]
+                            && n.parent_ids() == vec![id]
                     })
                     .cloned()
                     .collect();
@@ -920,24 +956,21 @@ impl Store {
                         return Err("migrate_to_topic_id must reference a different active topic".into());
                     }
                     for child in all.values().filter(|n| {
-                        n.status == NodeStatus::Active && n.form == Form::Fact && n.parents.contains(&id)
+                        n.status == NodeStatus::Active && n.form == Form::Fact && n.has_edge_to(id)
                     }) {
                         let mut next = child.clone();
-                        next.parents.retain(|&p| p != id);
-                        if !next.parents.contains(&dest) {
-                            next.parents.push(dest);
-                        }
+                        next.retarget_edges(id, dest);
                         next.updated_at_ms = ts;
                         mutated.push((child.clone(), next));
                     }
                 } else {
                     let mut retracted_k = BTreeSet::new();
                     for child in all.values().filter(|n| {
-                        n.status == NodeStatus::Active && n.form == Form::Fact && n.parents.contains(&id)
+                        n.status == NodeStatus::Active && n.form == Form::Fact && n.has_edge_to(id)
                     }) {
                         let mut next = child.clone();
-                        next.parents.retain(|&p| p != id);
-                        if next.parents.is_empty() {
+                        next.remove_edges_to(id);
+                        if next.edges.is_empty() {
                             next.status = NodeStatus::Retracted;
                             retracted_k.insert(next.id);
                         }
@@ -947,11 +980,11 @@ impl Store {
                     for claim in all.values().filter(|n| {
                         n.status == NodeStatus::Active
                             && n.form == Form::Claim
-                            && n.parents.iter().any(|p| retracted_k.contains(p))
+                            && n.edges.iter().any(|e| retracted_k.contains(&e.to))
                     }) {
                         let mut next = claim.clone();
-                        next.parents.retain(|p| !retracted_k.contains(p));
-                        if next.parents.is_empty() {
+                        next.edges.retain(|e| !retracted_k.contains(&e.to));
+                        if next.edges.is_empty() {
                             next.status = NodeStatus::Retracted;
                         }
                         next.updated_at_ms = ts;
@@ -1081,7 +1114,7 @@ impl Store {
             let mut near = Vec::new();
             match n.form {
                 Form::Claim => {
-                    for &pid in &n.parents {
+                    for pid in n.parent_ids() {
                         if get(pid)?.is_some_and(|p| p.form == Form::Fact) {
                             near.push(pid);
                         }
@@ -1201,7 +1234,7 @@ impl Store {
         let all = Self::load_all_nodes_locked(db)?;
         let mut claims: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for c in all.values().filter(|c| c.status == NodeStatus::Active && c.form == Form::Claim) {
-            for &pid in &c.parents {
+            for pid in c.parent_ids() {
                 if all.get(&pid).is_some_and(|p| p.status == NodeStatus::Active && p.form == Form::Fact) {
                     claims.entry(pid).or_default().push(c.id);
                 }
@@ -1276,7 +1309,7 @@ impl Store {
             let Some(n) = active(id)? else { continue };
             match n.form {
                 Form::Claim => {
-                    for &pid in &n.parents {
+                    for pid in n.parent_ids() {
                         if selected.len() >= max_total {
                             break;
                         }
@@ -1326,7 +1359,7 @@ impl Store {
             if let Some(n) = all.get(&id).filter(|n| n.status == NodeStatus::Active) {
                 match n.form {
                     Form::Claim => {
-                        for &pid in &n.parents {
+                        for pid in n.parent_ids() {
                             if selected.len() >= max_total { break; }
                             if all.get(&pid).is_some_and(|p| p.status == NodeStatus::Active) && !selected.contains(&pid) { selected.push(pid); }
                         }
@@ -1335,7 +1368,7 @@ impl Store {
                         for c in all.values().filter(|c| {
                             c.status == NodeStatus::Active
                                 && c.form == Form::Claim
-                                && c.parents.contains(&id)
+                                && c.has_edge_to(id)
                         }).take(CLAIMS_PER_KNOWLEDGE) {
                             if selected.len() >= max_total { break; }
                             if !selected.contains(&c.id) { selected.push(c.id); }
@@ -1377,6 +1410,54 @@ impl Store {
         Ok(json!({ "counts": counts, "nodes": page, "next": next }))
     }
 
+    /// Reads every node and lists what breaks the built-in edge rules: an active topic that
+    /// declares edges, an active fact or claim with none (or more than 8, or two to one target, or
+    /// an edge that does not point out), an edge to a node that is missing, inactive or of the
+    /// wrong form, and a stored node whose `parents` copy disagrees with its `edges`. Nothing is
+    /// written. Such nodes can exist in a store migrated from a v1 project file (whose parents were
+    /// never checked against the form rules); they stay readable either way.
+    pub fn graph_check(&self) -> Result<(usize, Vec<GraphIssue>), String> {
+        let _lock = acquire_os_lock(&self.root)?;
+        let db = self.open_db()?;
+        let all = Self::load_all_nodes_locked(&db)?;
+        let mut issues = Vec::new();
+        for n in all.values().filter(|n| n.status == NodeStatus::Active) {
+            let specs: Vec<EdgeSpec> = n.edges.iter().map(EdgeSpec::from).collect();
+            let problem = match normalize_edges(n.form, &specs) {
+                Err(e) => Some(e.to_string()),
+                Ok(_) => Self::verify_edge_targets(&all, n.form, &n.edges).err(),
+            };
+            if let Some(rule) = problem {
+                issues.push(GraphIssue { id: n.id, form: n.form, rule });
+            }
+        }
+        let r = db.begin_read().map_err(|e| e.to_string())?;
+        let table = r.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
+        for item in table.iter().map_err(|e| e.to_string())? {
+            let (k, v) = item.map_err(|e| e.to_string())?;
+            let Ok(raw) = serde_json::from_slice::<Value>(v.value()) else { continue };
+            let (Some(edges), Some(parents)) = (raw.get("edges").and_then(Value::as_array), raw.get("parents").and_then(Value::as_array)) else { continue };
+            let mut derived: Vec<u64> = Vec::new();
+            for e in edges {
+                let out = e.get("dir").is_none_or(|d| d == "out");
+                if let (true, Some(to)) = (out, e.get("to").and_then(Value::as_u64)) {
+                    if !derived.contains(&to) {
+                        derived.push(to);
+                    }
+                }
+            }
+            let stored: Vec<u64> = parents.iter().filter_map(Value::as_u64).collect();
+            if derived != stored {
+                if let Some(n) = all.get(&k.value()) {
+                    issues.push(GraphIssue { id: n.id, form: n.form, rule: "the stored parents list and the edges disagree (the edges win)".into() });
+                }
+            }
+        }
+        issues.sort_by_key(|i| i.id);
+        let checked = all.values().filter(|n| n.status == NodeStatus::Active).count();
+        Ok((checked, issues))
+    }
+
     pub fn graph(&self, include_inactive: bool) -> Result<Value, String> {
         let all = self.load_all_nodes()?;
         let list: Vec<&Node> = all
@@ -1393,7 +1474,14 @@ impl Store {
                     "desc": n.desc,
                     "form": n.form,
                     "status": n.status,
-                    "parents": n.parents.iter().map(u64::to_string).collect::<Vec<_>>(),
+                    "parents": n.parent_ids().iter().map(u64::to_string).collect::<Vec<_>>(),
+                    "edges": n.edges.iter().map(|e| {
+                        let mut edge = json!({"to": e.to.to_string(), "label": e.label});
+                        if e.dir != EdgeDir::Out {
+                            edge["dir"] = json!(e.dir);
+                        }
+                        edge
+                    }).collect::<Vec<_>>(),
                     "properties": n.properties,
                     "supersedes": n.supersedes.map(|s| s.to_string()),
                     "created_at_ms": n.created_at_ms,
@@ -1452,7 +1540,7 @@ mod tests {
     }
 
     fn topic(store: &Store, title: &str, desc: &str) -> u64 {
-        store.remember(Draft { title: title.into(), desc: desc.into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id
+        store.remember(Draft { title: title.into(), desc: desc.into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() }).unwrap().id
     }
 
     #[test]
@@ -1482,7 +1570,7 @@ mod tests {
         let dir = temp_dir("neighbors");
         let store = Store::open(&dir).unwrap();
         let topic_id = topic(&store, "Topic", "root");
-        let draft = |title: &str, form, parents| Draft { title: title.into(), desc: "d".into(), form, parents, properties: BTreeMap::new() };
+        let draft = |title: &str, form, parents: Vec<u64>| Draft { title: title.into(), desc: "d".into(), form, edges: memb_core::edges_to(&parents), properties: BTreeMap::new() };
         let k = store.remember(draft("K", Form::Fact, vec![topic_id])).unwrap().id;
         let c1 = store.remember(draft("C1", Form::Claim, vec![k])).unwrap().id;
         let c2 = store.remember(draft("C2", Form::Claim, vec![k])).unwrap().id;
@@ -1504,7 +1592,7 @@ mod tests {
         }
         let store = Store::open(Path::new(&dir)).unwrap();
         store
-            .remember(Draft { title: "from the child".into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
+            .remember(Draft { title: "from the child".into(), desc: "text".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() })
             .unwrap();
     }
 
@@ -1574,7 +1662,7 @@ mod tests {
         assert_fast_once_settled(&store, v0);
         SKIP_PUBLISH.with(|c| c.set(true)); // the commit happens, the publish does not
         let node = store
-            .remember(Draft { title: "committed, never published".into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
+            .remember(Draft { title: "committed, never published".into(), desc: "text".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() })
             .unwrap();
         SKIP_PUBLISH.with(|c| c.set(false));
         assert!(fs::read_to_string(dir.join("kb.version")).unwrap().starts_with(&format!("v3 {v0} ")), "still the old record");
@@ -1590,7 +1678,7 @@ mod tests {
         let dir = temp_dir("garbled");
         let store = Store::open(&dir).unwrap();
         store
-            .remember(Draft { title: "n".into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
+            .remember(Draft { title: "n".into(), desc: "text".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() })
             .unwrap();
         let v = store.kb_version().unwrap();
         for bad in ["", "garbage", "0", "v3 0 0 0 0", "v3 999 1 2 3", "v3 7 notanumber 1 2", "v3 1 2 3 4 5"] {
@@ -1605,7 +1693,7 @@ mod tests {
         store.kb_version().unwrap();
         let old = fs::read_to_string(dir.join("kb.version")).unwrap();
         store
-            .remember(Draft { title: "m".into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
+            .remember(Draft { title: "m".into(), desc: "text".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() })
             .unwrap();
         fs::write(dir.join("kb.version"), old).unwrap();
         assert!(store.kb_version().unwrap() > v, "an old record does not validate against a newer database");
@@ -1620,7 +1708,7 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         for i in 0..500 {
             store
-                .remember(Draft { title: format!("node {i}"), desc: "some text about the thing ".repeat(8), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
+                .remember(Draft { title: format!("node {i}"), desc: "some text about the thing ".repeat(8), form: Form::Topic, edges: vec![], properties: BTreeMap::new() })
                 .unwrap();
         }
         let n = 50u32;
@@ -1654,7 +1742,7 @@ mod tests {
         let dir = temp_dir("revlist");
         let store = Store::open(&dir).unwrap();
         assert!(store.list_revisions(None, 10).unwrap().is_empty());
-        let topic = |title: &str| Draft { title: title.into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() };
+        let topic = |title: &str| Draft { title: title.into(), desc: "text".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() };
         let a = store.remember(topic("A")).unwrap();
         let b = store.remember(topic("B")).unwrap();
         store.update(a.id, NodePatch { desc: Some("edited".into()), ..Default::default() }).unwrap();
@@ -1672,7 +1760,7 @@ mod tests {
     fn configured_node_limit_applies_to_remember_and_supersede_but_never_exceeds_the_hard_cap() {
         let dir = temp_dir("limit");
         let store = Store::open(&dir).unwrap().with_max_nodes(2);
-        let topic = |title: &str| Draft { title: title.into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() };
+        let topic = |title: &str| Draft { title: title.into(), desc: "text".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() };
         let a = store.remember(topic("A")).unwrap();
         store.remember(topic("B")).unwrap();
         assert!(store.remember(topic("C")).unwrap_err().contains("node limit (2)"));
@@ -1688,7 +1776,7 @@ mod tests {
     fn expansion_uses_the_adjacency_index_caps_claims_and_rebuilds_only_after_a_change() {
         let dir = temp_dir("adjacency");
         let store = Store::open(&dir).unwrap();
-        let node = |title: &str, form: Form, parents: Vec<u64>| Draft { title: title.into(), desc: "text".into(), form, parents, properties: BTreeMap::new() };
+        let node = |title: &str, form: Form, parents: Vec<u64>| Draft { title: title.into(), desc: "text".into(), form, edges: memb_core::edges_to(&parents), properties: BTreeMap::new() };
         let topic = store.remember(node("T", Form::Topic, vec![])).unwrap();
         let k = store.remember(node("K", Form::Fact, vec![topic.id])).unwrap();
         let other = store.remember(node("K2", Form::Fact, vec![topic.id])).unwrap();
@@ -1729,23 +1817,23 @@ mod tests {
     fn rollback_update_checks_conflicts_dependencies_and_records_revision() {
         let dir = temp_dir("rollback");
         let store = Store::open(&dir).unwrap();
-        let topic = |title: &str| Draft { title: title.into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() };
+        let topic = |title: &str| Draft { title: title.into(), desc: "text".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() };
         let a = store.remember(topic("A")).unwrap(); // revision 1
         let b = store.remember(topic("B")).unwrap(); // revision 2
-        let k = store.remember(Draft { title: "K".into(), desc: "text".into(), form: Form::Fact, parents: vec![a.id], properties: BTreeMap::new() }).unwrap(); // 3
-        let updated = store.update(k.id, NodePatch { parents: Some(vec![b.id]), ..Default::default() }).unwrap(); // 4
+        let k = store.remember(Draft { title: "K".into(), desc: "text".into(), form: Form::Fact, edges: memb_core::edges_to(&[a.id]), properties: BTreeMap::new() }).unwrap(); // 3
+        let updated = store.update(k.id, NodePatch { edges: Some(memb_core::edges_to(&[b.id])), ..Default::default() }).unwrap(); // 4
         let preview = store.revision(4).unwrap().unwrap();
-        assert_eq!(preview.before.as_ref().unwrap().parents, vec![a.id]);
+        assert_eq!(preview.before.as_ref().unwrap().parent_ids(), vec![a.id]);
         assert_eq!(preview.after.as_ref(), Some(&updated));
         assert!(store.revision(999).unwrap().is_none());
         assert_eq!(store.inspect(k.id).unwrap().unwrap(), updated);
         let restored = store.rollback_revision(4).unwrap(); // 5
-        assert_eq!(restored.parents, vec![a.id]);
+        assert_eq!(restored.parent_ids(), vec![a.id]);
         assert!(store.rollback_revision(4).unwrap_err().contains("conflict"));
-        store.update(k.id, NodePatch { parents: Some(vec![b.id]), ..Default::default() }).unwrap(); // 6
+        store.update(k.id, NodePatch { edges: Some(memb_core::edges_to(&[b.id])), ..Default::default() }).unwrap(); // 6
         store.retract(a.id, None, false).unwrap(); // 7
         assert!(store.rollback_revision(6).is_err());
-        assert_eq!(store.inspect(k.id).unwrap().unwrap().parents, vec![b.id]);
+        assert_eq!(store.inspect(k.id).unwrap().unwrap().parent_ids(), vec![b.id]);
         assert!(store.rollback_revision(7).unwrap_err().contains("unsupported"));
         store.with_db(|db| {
             let r = db.begin_read().map_err(|e| e.to_string())?;
@@ -1762,7 +1850,7 @@ mod tests {
     fn grouped_rollback_reverses_creations_supersessions_and_retractions() {
         let dir = temp_dir("group_rollback");
         let store = Store::open(&dir).unwrap();
-        let d = |title: &str, form: Form, parents: Vec<u64>| Draft { title: title.into(), desc: "text".into(), form, parents, properties: BTreeMap::new() };
+        let d = |title: &str, form: Form, parents: Vec<u64>| Draft { title: title.into(), desc: "text".into(), form, edges: memb_core::edges_to(&parents), properties: BTreeMap::new() };
         let t = store.remember(d("T", Form::Topic, vec![])).unwrap();
         let k = store.remember(d("K", Form::Fact, vec![t.id])).unwrap();
         let c = store.remember(d("C", Form::Claim, vec![k.id])).unwrap();
@@ -1834,9 +1922,9 @@ mod tests {
     fn expansion_excludes_inactive_seeds_and_parents_and_obeys_limit() {
         let dir = temp_dir("active_search");
         let store = Store::open(&dir).unwrap();
-        let topic = store.remember(Draft { title: "topic".into(), desc: "searchword".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap();
-        let knowledge = store.remember(Draft { title: "knowledge".into(), desc: "searchword".into(), form: Form::Fact, parents: vec![topic.id], properties: BTreeMap::new() }).unwrap();
-        let claim = store.remember(Draft { title: "claim".into(), desc: "searchword".into(), form: Form::Claim, parents: vec![knowledge.id], properties: BTreeMap::new() }).unwrap();
+        let topic = store.remember(Draft { title: "topic".into(), desc: "searchword".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() }).unwrap();
+        let knowledge = store.remember(Draft { title: "knowledge".into(), desc: "searchword".into(), form: Form::Fact, edges: memb_core::edges_to(&[topic.id]), properties: BTreeMap::new() }).unwrap();
+        let claim = store.remember(Draft { title: "claim".into(), desc: "searchword".into(), form: Form::Claim, edges: memb_core::edges_to(&[knowledge.id]), properties: BTreeMap::new() }).unwrap();
         store.retract(claim.id, None, false).unwrap();
         assert!(store.expand_one_hop(&[claim.id], 8).unwrap().is_empty());
         assert!(store.expand_one_hop(&[topic.id, knowledge.id], 1).unwrap().len() == 1);
@@ -1849,9 +1937,9 @@ mod tests {
         let dir = temp_dir("old_kind_name");
         {
             let store = Store::open(&dir).unwrap();
-            let topic = store.remember(Draft { title: "Orchard".into(), desc: "oldname".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap();
-            let fact = store.remember(Draft { title: "Care".into(), desc: "oldname".into(), form: Form::Fact, parents: vec![topic.id], properties: BTreeMap::new() }).unwrap();
-            store.remember(Draft { title: "Water".into(), desc: "oldname".into(), form: Form::Claim, parents: vec![fact.id], properties: BTreeMap::new() }).unwrap();
+            let topic = store.remember(Draft { title: "Orchard".into(), desc: "oldname".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() }).unwrap();
+            let fact = store.remember(Draft { title: "Care".into(), desc: "oldname".into(), form: Form::Fact, edges: memb_core::edges_to(&[topic.id]), properties: BTreeMap::new() }).unwrap();
+            store.remember(Draft { title: "Water".into(), desc: "oldname".into(), form: Form::Claim, edges: memb_core::edges_to(&[fact.id]), properties: BTreeMap::new() }).unwrap();
             // Rewrite the stored fact the way a pre-0.19.0 build wrote it.
             store.with_db(|db| {
                 let w = db.begin_write().map_err(|e| e.to_string())?;
@@ -1883,7 +1971,7 @@ mod tests {
         // The graph still links the fact to its claim, and an update writes the new name.
         let fact_id = found.iter().find(|n| n.form == Form::Fact).unwrap().id;
         assert_eq!(store.expand_one_hop(&[fact_id], 8).unwrap().len(), 2);
-        store.update(fact_id, NodePatch { title: Some("Care v2".into()), desc: None, parents: None, properties: None }).unwrap();
+        store.update(fact_id, NodePatch { title: Some("Care v2".into()), desc: None, edges: None, properties: None }).unwrap();
         let raw = store
             .with_db(|db| {
                 let r = db.begin_read().map_err(|e| e.to_string())?;
@@ -1910,9 +1998,9 @@ mod tests {
         let mut props = BTreeMap::new();
         props.insert("form".to_string(), json!("custom"));
         props.insert("desc".to_string(), json!("a property named like a field"));
-        let topic = store.remember(Draft { title: "T".into(), desc: "d".into(), form: Form::Topic, parents: vec![], properties: props.clone() }).unwrap();
-        let fact = store.remember(Draft { title: "F".into(), desc: "d".into(), form: Form::Fact, parents: vec![topic.id], properties: BTreeMap::new() }).unwrap();
-        store.update(fact.id, NodePatch { title: Some("F2".into()), desc: None, parents: None, properties: None }).unwrap();
+        let topic = store.remember(Draft { title: "T".into(), desc: "d".into(), form: Form::Topic, edges: vec![], properties: props.clone() }).unwrap();
+        let fact = store.remember(Draft { title: "F".into(), desc: "d".into(), form: Form::Fact, edges: memb_core::edges_to(&[topic.id]), properties: BTreeMap::new() }).unwrap();
+        store.update(fact.id, NodePatch { title: Some("F2".into()), desc: None, edges: None, properties: None }).unwrap();
         let raw: Vec<(u64, Vec<u8>)> = store
             .with_db(|db| {
                 let r = db.begin_read().map_err(|e| e.to_string())?;
@@ -1981,8 +2069,8 @@ mod tests {
         let (topic_id, fact_id);
         {
             let store = Store::open(&dir).unwrap();
-            topic_id = store.remember(Draft { title: "Orchard".into(), desc: "trees".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id;
-            fact_id = store.remember(Draft { title: "Care".into(), desc: "water on Mondays".into(), form: Form::Fact, parents: vec![topic_id], properties: BTreeMap::new() }).unwrap().id;
+            topic_id = store.remember(Draft { title: "Orchard".into(), desc: "trees".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() }).unwrap().id;
+            fact_id = store.remember(Draft { title: "Care".into(), desc: "water on Mondays".into(), form: Form::Fact, edges: memb_core::edges_to(&[topic_id]), properties: BTreeMap::new() }).unwrap().id;
             // Rewrite every node and revision the way 0.22.0 wrote them: `kind` only.
             store.with_db(|db| {
                 let w = db.begin_write().map_err(|e| e.to_string())?;
@@ -2020,7 +2108,7 @@ mod tests {
         let found = store.search("Mondays").unwrap();
         let fact = found.iter().find(|n| n.id == fact_id).expect("node present");
         assert_eq!((fact.form, fact.pocket.as_str(), fact.form_version), (Form::Fact, "memory", 1));
-        let updated = store.update(fact_id, NodePatch { title: Some("Care v2".into()), desc: None, parents: None, properties: None }).unwrap();
+        let updated = store.update(fact_id, NodePatch { title: Some("Care v2".into()), desc: None, edges: None, properties: None }).unwrap();
         assert_eq!(updated.form, Form::Fact);
         fs::remove_dir_all(dir).unwrap();
     }
@@ -2030,7 +2118,7 @@ mod tests {
         let dir = temp_dir("legacy_change");
         let a = Store::open(&dir).unwrap();
         let b = Store::open(&dir).unwrap();
-        let draft = Draft { title: "topic".into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() };
+        let draft = Draft { title: "topic".into(), desc: "text".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() };
         let first = a.remember(draft.clone()).unwrap();
         let second = b.remember(draft).unwrap();
         assert_ne!(first.id, second.id);
@@ -2092,7 +2180,7 @@ mod tests {
         let k = all.values().find(|n| n.form == Form::Fact).unwrap();
         assert_eq!(k.desc, "Embedded KV store");
         assert_eq!(k.properties.get("legacy_project"), Some(&json!("alpha")));
-        assert_eq!(k.parents.len(), 1);
+        assert_eq!(k.edges.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2132,7 +2220,7 @@ mod compact_tests {
                     title: format!("node {i}"),
                     desc: "x".repeat(2000),
                     form: Form::Topic,
-                    parents: vec![],
+                    edges: vec![],
                     properties: Default::default(),
                 })
                 .unwrap();
@@ -2152,5 +2240,306 @@ mod compact_tests {
         assert!(again_after <= again_before);
         drop(store);
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod edge_store_tests {
+    use super::*;
+    use memb_core::{edges_to, EdgeDir, EdgeSpec};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        loop {
+            let p = std::env::temp_dir().join(format!("memb_edge_{}_{}_{}_{}", tag, std::process::id(), now_ms(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+            match fs::create_dir(&p) {
+                Ok(()) => return p,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("cannot create test directory: {e}"),
+            }
+        }
+    }
+
+    fn draft(title: &str, form: Form, edges: Vec<EdgeSpec>) -> Draft {
+        Draft { title: title.into(), desc: "text".into(), form, edges, properties: BTreeMap::new() }
+    }
+
+    fn spec(to: u64, label: &str) -> EdgeSpec {
+        EdgeSpec { to, label: Some(label.into()), dir: EdgeDir::Out }
+    }
+
+    fn edge(to: u64, label: &str) -> Edge {
+        Edge { to, label: label.into(), dir: EdgeDir::Out }
+    }
+
+    /// The stored bytes of a node, as a program from before 0.25.0 would read them.
+    fn raw(store: &Store, id: u64) -> Value {
+        store
+            .with_db(|db| {
+                let r = db.begin_read().map_err(|e| e.to_string())?;
+                let t = r.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
+                let bytes = t.get(id).map_err(|e| e.to_string())?.unwrap().value().to_vec();
+                Ok(serde_json::from_slice::<Value>(&bytes).unwrap())
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn labelled_edges_are_stored_with_a_derived_parents_copy_and_replies_carry_edges_only() {
+        let dir = temp_dir("stored");
+        let store = Store::open(&dir).unwrap();
+        let t1 = store.remember(draft("T1", Form::Topic, vec![])).unwrap().id;
+        let t2 = store.remember(draft("T2", Form::Topic, vec![])).unwrap().id;
+        let f = store.remember(draft("F", Form::Fact, vec![spec(t2, "in"), EdgeSpec::to(t1)])).unwrap();
+        assert_eq!(f.edges, vec![edge(t2, "in"), edge(t1, "about")], "the given label, then the form's default, in the order given");
+        let stored = raw(&store, f.id);
+        assert_eq!(stored["edges"], json!([{"to": t2, "label": "in"}, {"to": t1, "label": "about"}]));
+        assert_eq!(stored["parents"], json!([t2, t1]), "the derived copy an older program reads");
+        assert_eq!(stored["kind"], json!("fact"));
+        let reply = serde_json::to_value(&f).unwrap();
+        assert!(reply.get("parents").is_none(), "a node as a reply never carries parents");
+        assert!(reply.get("edges").is_some());
+        let topic_stored = raw(&store, t1);
+        assert_eq!(topic_stored["edges"], json!([]));
+        assert_eq!(topic_stored["parents"], json!([]));
+        // The revision records carry the same two spellings, so an older program can roll back.
+        let rev = store.list_revisions(Some(f.id), 1).unwrap().remove(0);
+        let rev_raw: Value = store
+            .with_db(|db| {
+                let r = db.begin_read().map_err(|e| e.to_string())?;
+                let t = r.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
+                let bytes = t.get(rev.rev_id).map_err(|e| e.to_string())?.unwrap().value().to_vec();
+                Ok(serde_json::from_slice::<Value>(&bytes).unwrap())
+            })
+            .unwrap();
+        assert_eq!(rev_raw["after"]["parents"], json!([t2, t1]));
+        assert_eq!(rev_raw["after"]["edges"][0]["label"], json!("in"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_fact_needs_topic_targets_and_a_claim_needs_fact_targets_on_every_write_path() {
+        let dir = temp_dir("targets");
+        let store = Store::open(&dir).unwrap();
+        let topic = store.remember(draft("T", Form::Topic, vec![])).unwrap().id;
+        let fact = store.remember(draft("F", Form::Fact, edges_to(&[topic]))).unwrap().id;
+        let claim = store.remember(draft("C", Form::Claim, vec![spec(fact, "cites")])).unwrap().id;
+        let other_topic = store.remember(draft("T2", Form::Topic, vec![])).unwrap().id;
+
+        // remember
+        assert!(store.remember(draft("bad", Form::Fact, edges_to(&[fact]))).unwrap_err().starts_with("Fact edge target"));
+        assert!(store.remember(draft("bad", Form::Claim, edges_to(&[topic]))).unwrap_err().starts_with("Claim edge target"));
+        assert_eq!(store.remember(draft("bad", Form::Fact, edges_to(&[9999]))).unwrap_err(), "edge target node 9999 does not exist");
+        // update
+        let patch = |edges: Vec<EdgeSpec>| NodePatch { edges: Some(edges), ..Default::default() };
+        assert!(store.update(fact, patch(edges_to(&[claim]))).unwrap_err().starts_with("Fact edge target"));
+        assert!(store.update(claim, patch(edges_to(&[topic]))).unwrap_err().starts_with("Claim edge target"));
+        assert_eq!(store.update(fact, patch(vec![])).unwrap_err(), "Fact nodes require 1..=8 edges");
+        let moved = store.update(fact, patch(vec![spec(other_topic, "inside")])).unwrap();
+        assert_eq!(moved.edges, vec![edge(other_topic, "inside")], "labels survive an update");
+        // supersede
+        assert!(store.supersede(claim, draft("new", Form::Claim, edges_to(&[topic]))).unwrap_err().starts_with("Claim edge target"));
+        let replacement = store.supersede(claim, draft("new", Form::Claim, vec![spec(fact, "rests on")])).unwrap();
+        assert_eq!(replacement.edges, vec![edge(fact, "rests on")]);
+        // an inactive target
+        store.retract(replacement.id, None, false).unwrap();
+        let sole = store.remember(draft("lonely", Form::Topic, vec![])).unwrap().id;
+        store.retract(sole, None, false).unwrap();
+        assert_eq!(store.remember(draft("bad", Form::Fact, edges_to(&[sole]))).unwrap_err(), format!("edge target node {sole} is not active"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_update_that_leaves_edges_alone_does_not_recheck_them_and_the_edges_survive() {
+        let dir = temp_dir("keep");
+        let store = Store::open(&dir).unwrap();
+        let topic = store.remember(draft("T", Form::Topic, vec![])).unwrap().id;
+        let fact = store.remember(draft("F", Form::Fact, vec![spec(topic, "mine")])).unwrap().id;
+        let renamed = store.update(fact, NodePatch { title: Some("F2".into()), ..Default::default() }).unwrap();
+        assert_eq!(renamed.edges, vec![edge(topic, "mine")]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rollback_restores_labelled_edges() {
+        let dir = temp_dir("rollback");
+        let store = Store::open(&dir).unwrap();
+        let a = store.remember(draft("A", Form::Topic, vec![])).unwrap().id;
+        let b = store.remember(draft("B", Form::Topic, vec![])).unwrap().id;
+        let k = store.remember(draft("K", Form::Fact, vec![spec(a, "mine")])).unwrap().id;
+        store.update(k, NodePatch { edges: Some(vec![spec(b, "other")]), ..Default::default() }).unwrap();
+        let rev = store.latest_revision_id().unwrap();
+        let restored = store.rollback_revision(rev).unwrap();
+        assert_eq!(restored.edges, vec![edge(a, "mine")]);
+        assert_eq!(store.inspect(k).unwrap().unwrap().edges, vec![edge(a, "mine")]);
+        store.update(k, NodePatch { edges: Some(vec![spec(b, "other")]), ..Default::default() }).unwrap();
+        let group = store.latest_revision_id().unwrap();
+        let back = store.rollback_revisions(&[group]).unwrap();
+        assert_eq!(back[0].edges, vec![edge(a, "mine")]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_record_with_only_parents_loads_with_default_labels_and_keeps_its_targets() {
+        let dir = temp_dir("oldrecord");
+        let store = Store::open(&dir).unwrap();
+        let topic = store.remember(draft("T", Form::Topic, vec![])).unwrap().id;
+        let fact = store.remember(draft("F", Form::Fact, vec![spec(topic, "mine")])).unwrap().id;
+        let claim = store.remember(draft("C", Form::Claim, edges_to(&[fact]))).unwrap().id;
+        // Make the records look like an older program wrote them: no `edges` key at all.
+        store
+            .with_db(|db| {
+                let w = db.begin_write().map_err(|e| e.to_string())?;
+                {
+                    let mut t = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
+                    for id in [topic, fact, claim] {
+                        let bytes = t.get(id).map_err(|e| e.to_string())?.unwrap().value().to_vec();
+                        let mut v: Value = serde_json::from_slice(&bytes).unwrap();
+                        v.as_object_mut().unwrap().remove("edges");
+                        t.insert(id, serde_json::to_vec(&v).unwrap().as_slice()).map_err(|e| e.to_string())?;
+                    }
+                }
+                w.commit().map_err(|e| e.to_string())
+            })
+            .unwrap();
+        let all = store.load_all_nodes().unwrap();
+        assert_eq!(all[&fact].edges, vec![edge(topic, "about")], "the label was lost with the old write, the target was not");
+        assert_eq!(all[&claim].edges, vec![edge(fact, "cites")]);
+        assert!(all[&topic].edges.is_empty());
+        assert_eq!(store.graph_check().unwrap().1, vec![], "an old record is a valid graph");
+        // Writing the node again stores edges in the new form.
+        store.update(fact, NodePatch { title: Some("F2".into()), ..Default::default() }).unwrap();
+        assert_eq!(raw(&store, fact)["edges"], json!([{"to": topic, "label": "about"}]));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn retract_cascades_work_on_edges_and_keep_labels_when_a_fact_moves_topics() {
+        let dir = temp_dir("cascade");
+        let store = Store::open(&dir).unwrap();
+        let t1 = store.remember(draft("T1", Form::Topic, vec![])).unwrap().id;
+        let t2 = store.remember(draft("T2", Form::Topic, vec![])).unwrap().id;
+        let f = store.remember(draft("F", Form::Fact, vec![spec(t1, "mine")])).unwrap().id;
+        let both = store.remember(draft("Both", Form::Fact, vec![spec(t1, "left"), spec(t2, "right")])).unwrap().id;
+        let c = store.remember(draft("C", Form::Claim, vec![spec(f, "refutes")])).unwrap().id;
+        // Migrating the topic's sole-linked fact keeps its label; a fact already under the target just loses the old edge.
+        store.retract(t1, Some(t2), false).unwrap();
+        let moved = store.inspect(f).unwrap().unwrap();
+        assert_eq!(moved.edges, vec![edge(t2, "mine")], "re-pointed, label kept");
+        let other = store.inspect(both).unwrap().unwrap();
+        assert_eq!(other.edges, vec![edge(t2, "right")], "it already pointed at the destination");
+        assert_eq!(other.status, NodeStatus::Active);
+        // Retracting the fact takes the edge out of its claim, and a claim left with none is retracted.
+        store.retract(f, None, false).unwrap();
+        let claim = store.inspect(c).unwrap().unwrap();
+        assert!(claim.edges.is_empty());
+        assert_eq!(claim.status, NodeStatus::Retracted);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_topic_with_a_sole_linked_fact_still_needs_a_decision() {
+        let dir = temp_dir("sole");
+        let store = Store::open(&dir).unwrap();
+        let t = store.remember(draft("T", Form::Topic, vec![])).unwrap().id;
+        store.remember(draft("F", Form::Fact, vec![spec(t, "mine")])).unwrap();
+        let err = store.retract(t, None, false).unwrap_err();
+        assert!(err.ends_with("sole-linked fact node(s); pass migrate_to_topic_id or force_cascade=true"), "{err}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_migrated_v1_project_gets_default_labelled_edges_and_graph_check_lists_what_breaks_the_rules() {
+        let dir = temp_dir("graphcheck");
+        {
+            let db = Database::create(dir.join("memory.redb")).unwrap();
+            let w = db.begin_write().unwrap();
+            {
+                let mut tbl = w.open_table(LEGACY_PROJECTS_TABLE).unwrap();
+                // 1 topic; 2 a fact under it; 3 a claim under the fact (fine); 4 a claim directly under
+                // the topic (breaks the claim rule); 5 a fact with no parent; 6 a topic with a parent.
+                let payload = json!({
+                    "next": 7,
+                    "notes": {
+                        "1": {"id": 1, "title": "Topic", "body": "b", "kind": "topic", "parents": []},
+                        "2": {"id": 2, "title": "Fact", "body": "b", "kind": "knowledge", "parents": [1]},
+                        "3": {"id": 3, "title": "Claim ok", "body": "b", "kind": "claim", "parents": [2]},
+                        "4": {"id": 4, "title": "Claim bad", "body": "b", "kind": "claim", "parents": [1]},
+                        "5": {"id": 5, "title": "Fact bare", "body": "b", "kind": "knowledge", "parents": []},
+                        "6": {"id": 6, "title": "Topic bad", "body": "b", "kind": "topic", "parents": [1]}
+                    }
+                });
+                tbl.insert("old", serde_json::to_vec(&payload).unwrap().as_slice()).unwrap();
+            }
+            w.commit().unwrap();
+        }
+        let store = Store::open(&dir).expect("the migration copies parents without a form check, as it always did");
+        let all = store.load_all_nodes().unwrap();
+        let by_title = |t: &str| all.values().find(|n| n.title == t).unwrap().clone();
+        assert_eq!(by_title("Fact").edges[0].label, "about");
+        assert_eq!(by_title("Claim ok").edges[0].label, "cites");
+        assert_eq!(by_title("Topic bad").edges[0].label, LEGACY_EDGE_LABEL);
+        let before = store.load_all_nodes().unwrap();
+        let (checked, issues) = store.graph_check().unwrap();
+        assert_eq!(checked, 6);
+        let found: Vec<(String, String)> = issues.iter().map(|i| (all[&i.id].title.clone(), i.rule.clone())).collect();
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(found.iter().any(|(t, r)| t == "Claim bad" && r.starts_with("Claim edge target") && r.contains("must have form Fact")), "{found:?}");
+        assert!(found.iter().any(|(t, r)| t == "Fact bare" && r == "Fact nodes require 1..=8 edges"), "{found:?}");
+        assert!(found.iter().any(|(t, r)| t == "Topic bad" && r == "topic nodes must not have edges"), "{found:?}");
+        assert!(issues.iter().all(|i| !i.rule.contains("Claim bad") && !i.rule.contains("Fact bare")), "a rule never carries node text");
+        assert_eq!(store.load_all_nodes().unwrap(), before, "graph check changes nothing");
+        // They stay readable and editable (read never validates; an update that leaves edges alone does not recheck them) ...
+        let bad = by_title("Claim bad").id;
+        assert!(store.update(bad, NodePatch { title: Some("Claim bad v2".into()), ..Default::default() }).is_ok());
+        // ... and writing their edges runs the rules.
+        let topic = by_title("Topic").id;
+        assert!(store.update(bad, NodePatch { edges: Some(edges_to(&[topic])), ..Default::default() }).is_err());
+        assert!(store.update(bad, NodePatch { edges: Some(edges_to(&[by_title("Fact").id])), ..Default::default() }).is_ok());
+        assert_eq!(store.graph_check().unwrap().1.len(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn graph_check_reports_a_parents_list_that_disagrees_with_the_edges() {
+        let dir = temp_dir("mismatch");
+        let store = Store::open(&dir).unwrap();
+        let t1 = store.remember(draft("T1", Form::Topic, vec![])).unwrap().id;
+        let t2 = store.remember(draft("T2", Form::Topic, vec![])).unwrap().id;
+        let f = store.remember(draft("F", Form::Fact, edges_to(&[t1]))).unwrap().id;
+        assert!(store.graph_check().unwrap().1.is_empty());
+        store
+            .with_db(|db| {
+                let w = db.begin_write().map_err(|e| e.to_string())?;
+                {
+                    let mut t = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
+                    let bytes = t.get(f).map_err(|e| e.to_string())?.unwrap().value().to_vec();
+                    let mut v: Value = serde_json::from_slice(&bytes).unwrap();
+                    v["parents"] = json!([t2]);
+                    t.insert(f, serde_json::to_vec(&v).unwrap().as_slice()).map_err(|e| e.to_string())?;
+                }
+                w.commit().map_err(|e| e.to_string())
+            })
+            .unwrap();
+        let issues = store.graph_check().unwrap().1;
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].id, f);
+        assert!(issues[0].rule.contains("disagree"));
+        assert_eq!(store.inspect(f).unwrap().unwrap().edges, vec![edge(t1, "about")], "the edges win");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_expansion_and_the_adjacency_follow_edges() {
+        let dir = temp_dir("expand");
+        let store = Store::open(&dir).unwrap();
+        let topic = store.remember(draft("T", Form::Topic, vec![])).unwrap().id;
+        let fact = store.remember(draft("fact searchword", Form::Fact, vec![spec(topic, "mine")])).unwrap().id;
+        let claim = store.remember(draft("claim searchword", Form::Claim, vec![spec(fact, "refutes")])).unwrap().id;
+        let near = store.expand_one_hop(&[claim], 8).unwrap();
+        assert!(near.iter().any(|n| n.id == fact), "a claim pulls in the fact it points at, whatever the label");
+        let near = store.expand_one_hop(&[fact], 8).unwrap();
+        assert!(near.iter().any(|n| n.id == claim), "a fact pulls in the claims that point at it");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

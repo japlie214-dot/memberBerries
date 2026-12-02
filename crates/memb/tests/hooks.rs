@@ -136,7 +136,7 @@ fn retrieval_output_matches_each_hosts_contract_and_is_deduplicated() {
             title: "orchard irrigation".into(),
             desc: "water the orchard each friday morning".into(),
             form: Form::Topic,
-            parents: vec![],
+            edges: vec![],
             properties: BTreeMap::new(),
         })
         .unwrap();
@@ -172,7 +172,7 @@ fn a_long_slash_command_is_captured_but_never_retrieves_and_an_updated_node_come
             title: "orchard irrigation".into(),
             desc: "water the orchard each friday morning".into(),
             form: Form::Topic,
-            parents: vec![],
+            edges: vec![],
             properties: BTreeMap::new(),
         })
         .unwrap();
@@ -350,7 +350,7 @@ fn t019_seed() {
                 title: format!("orchard irrigation topic {i}"),
                 desc: format!("water the orchard row {i} each friday morning and check the drip lines for leaks"),
                 form: Form::Topic,
-                parents: vec![],
+                edges: vec![],
                 properties: BTreeMap::new(),
             })
             .unwrap();
@@ -379,7 +379,7 @@ fn a_hook_never_injects_more_than_the_configured_budget_and_skipped_nodes_come_l
                 title: format!("orchard irrigation plot {i}"),
                 desc: format!("orchard irrigation schedule for plot {i}: {}", "water each friday morning before the heat. ".repeat(11)),
                 form: Form::Topic,
-                parents: vec![],
+                edges: vec![],
                 properties: BTreeMap::new(),
             })
             .unwrap();
@@ -410,7 +410,7 @@ fn a_hook_never_injects_more_than_the_configured_budget_and_skipped_nodes_come_l
     // A node larger than the whole budget is never injected.
     let store = Store::open(&e.data).unwrap();
     store
-        .remember(Draft { title: "huge zebra manual".into(), desc: format!("zebra paddock manual {}", "x ".repeat(2000)), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
+        .remember(Draft { title: "huge zebra manual".into(), desc: format!("zebra paddock manual {}", "x ".repeat(2000)), form: Form::Topic, edges: vec![], properties: BTreeMap::new() })
         .unwrap();
     drop(store);
     std::fs::write(e.data.join("config.toml"), "[retrieval]\nmax_inject_tokens = 50\n").unwrap();

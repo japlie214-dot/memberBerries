@@ -145,6 +145,29 @@ fn main() {
         }
         std::process::exit(run_routine_now());
     }
+    if args.first().is_some_and(|a| a == "graph") {
+        if args.as_slice() != ["graph", "check"] {
+            eprintln!("Usage: memb graph check   (lists nodes that break the built-in edge rules; changes nothing)");
+            std::process::exit(2);
+        }
+        match settings().and_then(|store| store.graph_check()) {
+            Ok((checked, issues)) => {
+                for issue in &issues {
+                    println!("node {} ({:?}): {}", issue.id, issue.form, issue.rule);
+                }
+                if issues.is_empty() {
+                    println!("graph check: {checked} active node(s) checked, no problems found");
+                } else {
+                    println!("graph check: {checked} active node(s) checked, {} problem(s) found; the nodes stay readable and are checked again only when their edges are written", issues.len());
+                }
+                std::process::exit(if issues.is_empty() { 0 } else { 1 });
+            }
+            Err(_) => {
+                eprintln!("memb: could not read the store; run `memb doctor`");
+                std::process::exit(1);
+            }
+        }
+    }
     if args.first().is_some_and(|a| a == "revisions" || a == "history") {
         let parsed = match args.as_slice() {
             [_] => Some((None, 20)),
@@ -406,7 +429,7 @@ fn revision_summary(r: &memb_store::Revision) -> Value {
         (Some(b), Some(a)) => [
             ("title", b.title != a.title),
             ("desc", b.desc != a.desc),
-            ("parents", b.parents != a.parents),
+            ("edges", b.edges != a.edges),
             ("properties", b.properties != a.properties),
             ("status", b.status != a.status),
         ]
@@ -1905,18 +1928,22 @@ fn validation_hint(error: &str) -> Option<&'static str> {
         "desc exceeds # UTF-# bytes" => "desc is too long; shorten it or split the node (4096 UTF-8 bytes at most)",
         "desc contains control characters" => "desc contains control characters",
         "properties JSON exceeds # bytes" => "properties are too large",
-        "too many parents" => "too many parents (8 at most)",
-        "duplicate parent" => "a parent id is listed twice",
-        "topic nodes must not have parents" => "a topic node must not have parents",
-        "Fact nodes require #..=# parents" => "a fact node needs 1 to 8 parent ids, all of them active topic nodes",
-        "Claim nodes require #..=# parents" => "a claim node needs 1 to 8 parent ids, all of them active fact nodes",
-        "parent node # does not exist" => "a parent id does not refer to an existing node; search or inspect to find the right id",
-        "parent node # is not active" => "a parent node is not active (it was retracted or superseded)",
+        "too many edges" => "too many edges (32 at most)",
+        "duplicate edge" => "the same edge is listed twice",
+        "duplicate edge target" => "an edge target is listed twice; a fact or claim has one edge to each target",
+        "topic nodes must not have edges" => "a topic node must not have edges",
+        "Fact nodes require #..=# edges" => "a fact node needs 1 to 8 edges, all of them to active topic nodes",
+        "Claim nodes require #..=# edges" => "a claim node needs 1 to 8 edges, all of them to active fact nodes",
+        "edges of a fact or claim must point out of it" => "the edges of a fact or claim must point out of it (leave \"dir\" out, or use \"out\")",
+        "edge label must be # to # characters" => "an edge label must be 1 to 10 characters",
+        "edge label must not contain control characters" => "an edge label must not contain control characters or line breaks",
+        "edge target node # does not exist" => "an edge target does not refer to an existing node; search or inspect to find the right id",
+        "edge target node # is not active" => "an edge target is not active (it was retracted or superseded)",
         "store reached its node limit (#)" => "the store reached its node limit",
         "query must not be empty" => "query must not be empty",
         "query exceeds # bytes" => "query is too long (512 bytes at most)",
-        other if other.starts_with("Fact parent # must have form ") => "a fact's parents must be active topic nodes",
-        other if other.starts_with("Claim parent # must have form ") => "a claim's parents must be active fact nodes",
+        other if other.starts_with("Fact edge target # must have form ") => "a fact's edges must point at active topic nodes",
+        other if other.starts_with("Claim edge target # must have form ") => "a claim's edges must point at active fact nodes",
         _ => return None,
     })
 }
@@ -1930,7 +1957,7 @@ fn kind_sentence(kind: memb_store::ErrorKind) -> &'static str {
         DataFolder => "memb cannot use its data folder (it is missing, not writable, or its lock file is blocked); run `memb doctor` to see which, fix it, then retry",
         Damaged => "memb's store file looks damaged or inconsistent; retrying will not help. Run `memb doctor` and see memb.log in the data folder",
         LimitReached => "the store reached its node limit",
-        NotFound => "that node, or a parent or revision it refers to, was not found; search or inspect to find the right id",
+        NotFound => "that node, or an edge target or revision it refers to, was not found; search or inspect to find the right id",
         NotActive => "that node is not active (it was retracted or superseded); search for the current node",
         Invalid => "memb refused that request (an input or a rule it enforces); check the arguments against the tool's schema (properties must be a JSON object within the size limit)",
         Internal => "memb failed on an unexpected internal error; the details are in memb.log in the data folder (run `memb doctor`). Retrying only helps if the problem was temporary",
@@ -2004,9 +2031,9 @@ fn argument_rule(tool: &str) -> &'static str {
     match tool {
         "search" => "search needs exactly one argument, \"query\": text of 1 to 512 bytes",
         "inspect" => "inspect needs exactly one argument, \"id\": a positive integer",
-        "remember" => "remember needs \"title\", \"desc\", \"form\" (topic, fact or claim) and \"confirmed\": true; a fact or claim also needs \"parents\" (a list of node ids)",
-        "update" => "update needs \"id\" (a positive integer), \"confirmed\": true and at least one of \"title\", \"desc\", \"parents\" or \"properties\"",
-        "supersede" => "supersede needs \"id\" (the claim to replace), the new claim's \"title\", \"desc\", \"form\": \"claim\" and \"parents\", and \"confirmed\": true",
+        "remember" => "remember needs \"title\", \"desc\", \"form\" (topic, fact or claim) and \"confirmed\": true; a fact or claim also needs \"edges\" (a list of {\"to\": node id, \"label\": up to 10 characters, optional})",
+        "update" => "update needs \"id\" (a positive integer), \"confirmed\": true and at least one of \"title\", \"desc\", \"edges\" or \"properties\"",
+        "supersede" => "supersede needs \"id\" (the claim to replace), the new claim's \"title\", \"desc\", \"form\": \"claim\" and \"edges\", and \"confirmed\": true",
         "retract" => "retract needs \"id\" (a positive integer) and \"confirmed\": true; optional \"migrate_to_topic_id\" (a positive integer) and \"force_cascade\" (true or false)",
         "scroll_chunk_read" => "scroll_chunk_read needs \"chunk_id\" (letters, digits, - _ .) and optionally \"offset\" and \"limit\" (1 to 50)",
         "curator_evidence" | "curator_preview" | "curator_apply" => "this curator tool needs the arguments in its schema (see tools/list); a call without them, or with extra ones, is refused",
@@ -2021,12 +2048,14 @@ fn error(id: Value, code: i32, message: &str) -> Value {
 fn tool_list() -> Vec<Value> {
     let id = json!({"type":"integer","minimum":1});
     let confirm = json!({"type":"boolean","const":true,"description":"True only after the user confirms the exact mutation and its effects."});
-    let draft = json!({"title":{"type":"string","maxLength":160},"desc":{"type":"string","maxLength":4096},"form":{"enum":["topic","fact","claim","knowledge"],"description":"topic has no parents; fact needs 1 to 8 topic parents (ids); claim needs 1 to 8 fact parents (ids). `knowledge` is the old name of `fact`, still accepted."},"parents":{"type":"array","maxItems":8,"uniqueItems":true,"items":id},"properties":{"type":"object"}});
+    let edge = json!({"type":"object","additionalProperties":false,"required":["to"],"properties":{"to":id,"label":{"type":"string","minLength":1,"maxLength":10,"description":"Free text, 1 to 10 characters; left out it is the form's default (`about` for a fact, `cites` for a claim). The edge points out of this node."}}});
+    let edges = json!({"type":"array","maxItems":8,"items":edge});
+    let draft = json!({"title":{"type":"string","maxLength":160},"desc":{"type":"string","maxLength":4096},"form":{"enum":["topic","fact","claim","knowledge"],"description":"topic has no edges; fact needs 1 to 8 edges to topic nodes; claim needs 1 to 8 edges to fact nodes. `knowledge` is the old name of `fact`, still accepted."},"edges":edges.clone(),"properties":{"type":"object"}});
     let mut tools = Vec::new();
     for (name, description, props, required, readonly, destructive) in [
         (
             "remember",
-            "Save an explicitly approved node. Save only durable facts, decisions and verified observations that will matter in later sessions. Do not save trivia, raw dumps (logs, code, tables, transcripts), task progress or TODOs, things easy to search for, temporary paths, or secrets; procedures belong in a skill or doc. A `warnings` entry in the result flags a node that looks like a dump or is very large; the node is still saved, so consider updating it. Forms: `topic` (no parents), `fact` (pass `parents`: 1 to 8 topic node ids) and `claim` (pass `parents`: 1 to 8 fact node ids); create or search for the parent first.",
+            "Save an explicitly approved node. Save only durable facts, decisions and verified observations that will matter in later sessions. Do not save trivia, raw dumps (logs, code, tables, transcripts), task progress or TODOs, things easy to search for, temporary paths, or secrets; procedures belong in a skill or doc. A `warnings` entry in the result flags a node that looks like a dump or is very large; the node is still saved, so consider updating it. Forms: `topic` (no edges), `fact` (pass `edges`: 1 to 8 edges to topic nodes, label `about` unless you give one) and `claim` (pass `edges`: 1 to 8 edges to fact nodes, label `cites` unless you give one); create or search for the target first. A label is free text of 1 to 10 characters.",
             draft.clone(),
             json!(["title", "desc", "form", "confirmed"]),
             false,
@@ -2051,7 +2080,7 @@ fn tool_list() -> Vec<Value> {
         (
             "update",
             "Update an explicitly approved node; properties merge and null removes a key.",
-            json!({"id":id,"title":{"type":"string"},"desc":{"type":"string"},"parents":{"type":"array","items":id},"properties":{"type":"object"}}),
+            json!({"id":id,"title":{"type":"string"},"desc":{"type":"string"},"edges":edges,"properties":{"type":"object"}}),
             json!(["id", "confirmed"]),
             false,
             false,
@@ -2152,7 +2181,7 @@ mod rollback_output_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir).unwrap();
         let node = store
-            .remember(Draft { title: "T".into(), desc: "before".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
+            .remember(Draft { title: "T".into(), desc: "before".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() })
             .unwrap();
         store.update(node.id, NodePatch { desc: Some("after".into()), ..Default::default() }).unwrap();
         std::env::set_var("MEMB_DATA_DIR", &dir);
@@ -2246,7 +2275,7 @@ mod daemon_tests {
                 title: "kept".into(),
                 desc: "a node the routine must never touch".into(),
                 form: memb_core::Form::Topic,
-                parents: vec![],
+                edges: vec![],
                 properties: Default::default(),
             })
             .unwrap();
@@ -2360,7 +2389,7 @@ daemon_enabled = false
             std::fs::create_dir_all(&root).unwrap();
             let store = Store::open(&root).unwrap();
             // Node 1: the topic the proposal below hangs under.
-            store.remember(memb_core::Draft { title: "Topic".into(), desc: "A topic".into(), form: memb_core::Form::Topic, parents: vec![], properties: Default::default() }).unwrap();
+            store.remember(memb_core::Draft { title: "Topic".into(), desc: "A topic".into(), form: memb_core::Form::Topic, edges: vec![], properties: Default::default() }).unwrap();
             store.with_db(|db| {
                 for i in 0..45 {
                     // The first message is a standing directive: that alone puts the chunk in a packet.

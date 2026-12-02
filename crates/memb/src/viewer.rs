@@ -45,13 +45,20 @@ pub fn snapshot(store: &Store, args: &Value) -> Result<Value, &'static str> {
             if let Some(id) = node.get("id").and_then(Value::as_u64) {
                 node["id"] = Value::String(id.to_string());
             }
-            if let Some(parents) = node.get_mut("parents").and_then(Value::as_array_mut) {
-                for parent in parents {
-                    if let Some(id) = parent.as_u64() {
-                        *parent = Value::String(id.to_string());
-                    }
-                }
-            }
+            // The page draws one line per out-edge; it reads them as `parents` (string ids).
+            let parents: Vec<Value> = node
+                .get("edges")
+                .and_then(Value::as_array)
+                .map(|edges| {
+                    edges
+                        .iter()
+                        .filter(|e| e.get("dir").is_none_or(|d| d == "out"))
+                        .filter_map(|e| e.get("to").and_then(Value::as_u64))
+                        .map(|id| Value::String(id.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            node["parents"] = Value::Array(parents);
         }
     }
     Ok(page)
@@ -89,6 +96,37 @@ mod tests {
         assert!(second["next"].is_null());
         let search = snapshot(&store, &json!({"query":"Node 12"})).unwrap();
         assert_eq!(search["nodes"][0]["id"], "13");
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_page_gets_one_parents_entry_per_out_edge_as_string_ids() {
+        let root = std::env::temp_dir().join(format!(
+            "memb-viewer-edges-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = Store::open(&root).unwrap();
+        let topic = store
+            .remember(serde_json::from_value(json!({"title":"Topic","desc":"Synthetic","form":"topic"})).unwrap())
+            .unwrap();
+        store
+            .remember(
+                serde_json::from_value(
+                    json!({"title":"Fact","desc":"Synthetic","form":"fact","edges":[{"to":topic.id,"label":"inside"}]}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let page = snapshot(&store, &json!({})).unwrap();
+        let nodes = page["nodes"].as_array().unwrap();
+        assert_eq!(nodes[0]["parents"], json!([]), "a topic points at nothing");
+        assert_eq!(nodes[1]["parents"], json!([topic.id.to_string()]));
+        assert_eq!(nodes[1]["edges"][0]["label"], "inside", "the page data keeps the label");
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }

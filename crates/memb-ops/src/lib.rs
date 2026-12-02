@@ -7,7 +7,7 @@
 //! Mirror output is create-only; it neither updates nor removes existing files,
 //! imports edits, nor guarantees an atomic multi-file snapshot.
 
-use memb_core::{Form, Node, NodeStatus};
+use memb_core::{EdgeDir, Form, Node, NodeStatus};
 use memb_store::{Revision, Store};
 use redb::{ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
@@ -176,6 +176,15 @@ pub fn rollback_revision(_store: &Store, _rev_id: u64) -> Result<String, String>
     Err("rollback unavailable: store lacks an atomic, graph-validated, versioned rollback API".into())
 }
 
+/// An edge label as it appears in a mirror file: the characters a Markdown or wiki-link reader
+/// would act on are replaced, so a label can never open a link, a tag, a table cell or a code span.
+fn mirror_label(label: &str) -> String {
+    label
+        .chars()
+        .map(|c| if "[]|#^`<>*_~\\!()$%&{}=+\"'".contains(c) { '\u{b7}' } else { c })
+        .collect()
+}
+
 /// Create mirror files for active nodes in an existing caller-selected directory.
 /// Existing files (including symlinks) are never opened or overwritten. A failure
 /// may leave earlier newly-created files in place. Use a dedicated empty directory.
@@ -208,18 +217,19 @@ pub fn write_obsidian_mirror(nodes: &BTreeMap<u64, Node>, dir: &Path) -> Result<
             .map(|v| format!("source_chunks: {}\n", serde_json::to_string(v).unwrap_or_default()))
             .unwrap_or_default();
         let mut text = format!("---\nid: {}\nform: {form}\ntitle: {title}\n{source_chunks}properties: {properties}\n---\n\n# {}\n\n{}\n", node.id, node.title, node.desc);
-        if !node.parents.is_empty() {
-            text.push_str("\n## Parents\n");
-            for parent in &node.parents {
-                if let Some(p) = nodes.get(parent).filter(|p| p.status == NodeStatus::Active) {
+        if !node.edges.is_empty() {
+            text.push_str("\n## Edges\n");
+            for edge in &node.edges {
+                if let Some(p) = nodes.get(&edge.to).filter(|p| p.status == NodeStatus::Active) {
                     let k = match p.form { Form::Topic => "topic", Form::Fact => "fact", Form::Claim => "claim" };
-                    text.push_str(&format!("- [[{k}-{}]]\n", p.id));
+                    let arrow = match edge.dir { EdgeDir::Out => "->", EdgeDir::In => "<-", EdgeDir::Both => "<->" };
+                    text.push_str(&format!("- {} {arrow} [[{k}-{}]]\n", mirror_label(&edge.label), p.id));
                 }
             }
         }
         let children: Vec<&Node> = nodes
             .values()
-            .filter(|c| c.status == NodeStatus::Active && c.parents.contains(&node.id))
+            .filter(|c| c.status == NodeStatus::Active && c.has_edge_to(node.id))
             .collect();
         if !children.is_empty() {
             text.push_str("\n## Children\n");
@@ -241,7 +251,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn node(id: u64) -> Node {
-        Node { id, title: "Synthetic".into(), desc: "Test".into(), form: Form::Topic, status: NodeStatus::Active, parents: vec![], properties: BTreeMap::new(), supersedes: None, created_at_ms: 1, updated_at_ms: 1, pocket: "memory".into(), form_version: 1 }
+        Node { id, title: "Synthetic".into(), desc: "Test".into(), form: Form::Topic, status: NodeStatus::Active, edges: vec![], properties: BTreeMap::new(), supersedes: None, created_at_ms: 1, updated_at_ms: 1, pocket: "memory".into(), form_version: 1 }
     }
     #[test]
     fn configured_policy_moves_the_target_time_cooldown_and_catch_up() {
@@ -399,14 +409,14 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let mut knowledge = node(2);
         knowledge.form = Form::Fact;
-        knowledge.parents = vec![1];
+        knowledge.edges = vec![memb_core::Edge { to: 1, label: "about".into(), dir: EdgeDir::Out }];
         knowledge.properties.insert("source_chunks".into(), serde_json::json!([{"session_id": "s", "chunk_id": "c1"}]));
         let nodes = BTreeMap::from([(1, node(1)), (2, knowledge)]);
         assert_eq!(write_obsidian_mirror(&nodes, &dir).unwrap(), 2);
         let child = std::fs::read_to_string(dir.join("fact-2.md")).unwrap();
         let (front, _) = child.split_once("\n---\n").unwrap();
         assert!(front.contains("source_chunks: [{\"chunk_id\":\"c1\",\"session_id\":\"s\"}]"), "{front}");
-        assert!(child.contains("## Parents\n- [[topic-1]]"), "{child}");
+        assert!(child.contains("## Edges\n- about -> [[topic-1]]"), "{child}");
         let parent = std::fs::read_to_string(dir.join("topic-1.md")).unwrap();
         assert!(parent.contains("## Children\n- [[fact-2]]"), "{parent}");
         assert!(!parent.contains("source_chunks:"), "a node without provenance has no such key");
@@ -434,5 +444,40 @@ mod tests {
         assert_eq!(write_obsidian_mirror(&nodes, &dir).unwrap(), 1);
         assert!(std::fs::read_to_string(&path).unwrap().contains("properties: {}"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod edge_mirror_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn node(id: u64, form: Form, edges: Vec<memb_core::Edge>) -> Node {
+        Node { id, title: format!("n{id}"), desc: "d".into(), form, status: NodeStatus::Active, edges, properties: BTreeMap::new(), supersedes: None, created_at_ms: 1, updated_at_ms: 1, pocket: "memory".into(), form_version: 1 }
+    }
+
+    #[test]
+    fn a_label_in_a_mirror_file_cannot_open_a_link_or_a_tag_and_arrows_follow_the_direction() {
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("memb-ops-mirror-label-{}-{unique}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let edge = |to, label: &str, dir| memb_core::Edge { to, label: label.into(), dir };
+        let nodes = BTreeMap::from([
+            (1, node(1, Form::Topic, vec![])),
+            (2, node(2, Form::Fact, vec![
+                edge(1, "[[x]]|#t`", EdgeDir::Out),
+                edge(1, "back", EdgeDir::In),
+                edge(1, "both", EdgeDir::Both),
+            ])),
+        ]);
+        assert_eq!(write_obsidian_mirror(&nodes, &dir).unwrap(), 2);
+        let text = std::fs::read_to_string(dir.join("fact-2.md")).unwrap();
+        let edges = text.split("## Edges\n").nth(1).unwrap();
+        let lines: Vec<&str> = edges.lines().collect();
+        assert_eq!(lines[0], "- \u{b7}\u{b7}x\u{b7}\u{b7}\u{b7}\u{b7}t\u{b7} -> [[topic-1]]", "{edges}");
+        assert_eq!(lines[1], "- back <- [[topic-1]]");
+        assert_eq!(lines[2], "- both <-> [[topic-1]]");
+        assert_eq!(edges.matches("[[").count(), 3, "only the three real links open a wiki link");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

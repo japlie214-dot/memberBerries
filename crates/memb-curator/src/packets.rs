@@ -278,7 +278,7 @@ mod tests {
 
     fn node(id: u64, form: Form, status: NodeStatus, desc: &str, updated: u64) -> Node {
         Node {
-            id, title: format!("node {id}"), desc: desc.into(), form, status, parents: vec![],
+            id, title: format!("node {id}"), desc: desc.into(), form, status, edges: vec![],
             properties: Default::default(), supersedes: None, created_at_ms: 1, updated_at_ms: updated, pocket: "memory".into(), form_version: 1,
         }
     }

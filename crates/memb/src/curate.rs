@@ -414,7 +414,7 @@ fn is_cascade(store: &Store, action: &CuratorAction) -> Result<bool, String> {
         memb_core::Form::Topic => true,
         memb_core::Form::Fact => all
             .values()
-            .any(|n| n.status == memb_core::NodeStatus::Active && n.parents.contains(id)),
+            .any(|n| n.status == memb_core::NodeStatus::Active && n.has_edge_to(*id)),
         memb_core::Form::Claim => false,
     })
 }
@@ -901,7 +901,7 @@ mod tests {
                 title: title.into(),
                 desc: format!("{title} body"),
                 form: memb_core::Form::Fact,
-                parents: vec![parent],
+                edges: memb_core::edges_to(&[parent]),
                 properties,
             })
             .unwrap()
@@ -918,11 +918,11 @@ mod tests {
         let (store, root) = temp_store("consolidate");
         let cfg = Config::default();
         let topic = store
-            .remember(memb_core::Draft { title: "topic".into(), desc: "t".into(), form: memb_core::Form::Topic, parents: vec![], properties: Default::default() })
+            .remember(memb_core::Draft { title: "topic".into(), desc: "t".into(), form: memb_core::Form::Topic, edges: vec![], properties: Default::default() })
             .unwrap()
             .id;
         let other_topic = store
-            .remember(memb_core::Draft { title: "other".into(), desc: "t".into(), form: memb_core::Form::Topic, parents: vec![], properties: Default::default() })
+            .remember(memb_core::Draft { title: "other".into(), desc: "t".into(), form: memb_core::Form::Topic, edges: vec![], properties: Default::default() })
             .unwrap()
             .id;
         let a = knowledge(&store, "use redb", topic, "c1");
@@ -948,7 +948,7 @@ mod tests {
         assert_eq!(nodes.get(&b).unwrap().status, memb_core::NodeStatus::Retracted);
         let survivor = nodes.get(&a).unwrap();
         assert_eq!(survivor.properties["merged_from"], json!([b]));
-        assert!(survivor.parents.contains(&topic) && survivor.parents.contains(&other_topic), "the duplicate's parent edge moved to the survivor");
+        assert!(survivor.has_edge_to(topic) && survivor.has_edge_to(other_topic), "the duplicate's parent edge moved to the survivor");
         let sources = survivor.properties["source_chunks"].as_array().unwrap();
         assert!(sources.len() >= 2, "provenance of both nodes: {sources:?}");
         // Reversible: roll both proposals back and the graph is as it was.
@@ -960,7 +960,7 @@ mod tests {
         let nodes = store.load_all_nodes().unwrap();
         assert_eq!(nodes.get(&b).unwrap().status, memb_core::NodeStatus::Active);
         assert!(nodes.get(&a).unwrap().properties.get("merged_from").is_none());
-        assert_eq!(nodes.get(&a).unwrap().parents, vec![topic]);
+        assert_eq!(nodes.get(&a).unwrap().parent_ids(), vec![topic]);
         let _ = std::fs::remove_dir_all(root);
     }
 

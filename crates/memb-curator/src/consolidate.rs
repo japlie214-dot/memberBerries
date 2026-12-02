@@ -46,8 +46,14 @@ impl MergePlan {
     pub fn action_json(&self) -> (Value, Value) {
         let CuratorAction::Update { id, patch } = &self.update else { unreachable!("a merge plan always updates") };
         let mut body = serde_json::Map::new();
-        if let Some(parents) = &patch.parents {
-            body.insert("parents".into(), json!(parents));
+        if let Some(edges) = &patch.edges {
+            if edges.iter().all(|e| e.label.is_none() && e.dir == memb_core::EdgeDir::Out) {
+                // Default labels only: the short form, which a program from before 0.25.0 reads too.
+                let parents: Vec<u64> = edges.iter().map(|e| e.to).collect();
+                body.insert("parents".into(), json!(parents));
+            } else {
+                body.insert("edges".into(), json!(edges));
+            }
         }
         if let Some(properties) = &patch.properties {
             body.insert("properties".into(), json!(properties));
@@ -83,7 +89,7 @@ pub const MAX_SCAN: usize = 2000;
 /// Up to `max` merge plans, most similar first. A node appears in at most one plan.
 pub fn find_merges(nodes: &BTreeMap<u64, Node>, vectors: &[(u64, QuantizedVec)], max: usize) -> Vec<MergePlan> {
     let vectors = &vectors[vectors.len().saturating_sub(MAX_SCAN)..];
-    let has_active_children = |id: u64| nodes.values().any(|n| n.status == NodeStatus::Active && n.parents.contains(&id));
+    let has_active_children = |id: u64| nodes.values().any(|n| n.status == NodeStatus::Active && n.has_edge_to(id));
     let mut pairs: Vec<(f32, u64, u64)> = Vec::new();
     for (i, (a_id, a_vec)) in vectors.iter().enumerate() {
         for (b_id, b_vec) in &vectors[i + 1..] {
@@ -117,8 +123,27 @@ pub fn find_merges(nodes: &BTreeMap<u64, Node>, vectors: &[(u64, QuantizedVec)],
             (false, true) => (b, a),
             _ => (a, b),
         };
-        let parents: BTreeSet<u64> = survivor.parents.iter().chain(&duplicate.parents).copied().collect();
-        let parents: Vec<u64> = parents.into_iter().collect();
+        // The survivor's edges, plus the duplicate's edges to targets the survivor lacks, in target
+        // order. A label that is the form's default is left out (the short form).
+        let mut merged: BTreeMap<u64, &memb_core::Edge> = BTreeMap::new();
+        for edge in duplicate.edges.iter().chain(&survivor.edges) {
+            merged.insert(edge.to, edge);
+        }
+        let default_label = survivor.form.default_edge_label();
+        let merged_specs: Vec<memb_core::EdgeSpec> = merged
+            .values()
+            .map(|e| memb_core::EdgeSpec {
+                to: e.to,
+                label: (Some(e.label.as_str()) != default_label).then(|| e.label.clone()),
+                dir: e.dir,
+            })
+            .collect();
+        let merged_edges: Vec<memb_core::Edge> = merged.values().map(|e| (*e).clone()).collect();
+        let edges_changed = merged_edges != {
+            let mut own = survivor.edges.clone();
+            own.sort_by_key(|e| e.to);
+            own
+        };
         let mut merged_from: Vec<u64> = survivor
             .properties
             .get("merged_from")
@@ -131,7 +156,7 @@ pub fn find_merges(nodes: &BTreeMap<u64, Node>, vectors: &[(u64, QuantizedVec)],
         let mut properties = BTreeMap::new();
         properties.insert("merged_from".to_owned(), json!(merged_from));
         let patch = NodePatch {
-            parents: (parents != survivor.parents).then_some(parents),
+            edges: edges_changed.then_some(merged_specs),
             properties: Some(properties),
             ..Default::default()
         };
@@ -163,7 +188,7 @@ mod tests {
         if with_sources {
             properties.insert("source_chunks".to_owned(), json!([{"session_id": "s", "chunk_id": format!("c{id}")}]));
         }
-        Node { id, title: format!("n{id}"), desc: "d".into(), form, status: NodeStatus::Active, parents, properties, supersedes: None, created_at_ms: 1, updated_at_ms: 10 + id, pocket: "memory".into(), form_version: 1 }
+        Node { id, title: format!("n{id}"), desc: "d".into(), form, status: NodeStatus::Active, edges: parents.iter().map(|&to| memb_core::Edge { to, label: "about".into(), dir: memb_core::EdgeDir::Out }).collect(), properties, supersedes: None, created_at_ms: 1, updated_at_ms: 10 + id, pocket: "memory".into(), form_version: 1 }
     }
 
     fn unit(x: f32, y: f32) -> QuantizedVec {
@@ -195,13 +220,64 @@ mod tests {
         let CuratorAction::Update { id, patch } = update else { panic!("update expected") };
         assert_eq!(id, 2);
         assert_eq!(patch.properties.unwrap()["merged_from"], json!([3]));
-        assert_eq!(patch.parents, None, "same parents: nothing to change");
+        assert_eq!(patch.edges, None, "same edges: nothing to change");
         // The hash is stable for the same versions and changes when a node changes.
         let again = find_merges(&nodes, &vectors, 3);
         assert_eq!(again[0].hash, p.hash);
         let mut changed = nodes.clone();
         changed.get_mut(&3).unwrap().updated_at_ms += 1;
         assert_ne!(find_merges(&changed, &vectors, 3)[0].hash, p.hash);
+    }
+
+    #[test]
+    fn a_merge_keeps_the_survivors_labels_and_adds_the_duplicates_other_targets() {
+        let mut nodes: BTreeMap<u64, Node> = [
+            node(1, Form::Topic, vec![], false),
+            node(8, Form::Topic, vec![], false),
+            node(2, Form::Fact, vec![1], true),
+            node(3, Form::Fact, vec![1, 8], true),
+        ]
+        .into_iter()
+        .map(|n| (n.id, n))
+        .collect();
+        nodes.get_mut(&2).unwrap().edges[0].label = "mine".into();
+        nodes.get_mut(&3).unwrap().edges[1].label = "theirs".into();
+        let vectors = vec![(2, unit(1.0, 0.0)), (3, unit(0.99, 0.12))];
+        let plans = find_merges(&nodes, &vectors, 3);
+        assert_eq!((plans[0].survivor, plans[0].duplicate), (2, 3));
+        let (update, _) = plans[0].actions();
+        let CuratorAction::Update { patch, .. } = update else { panic!("update expected") };
+        let edges = patch.edges.expect("the survivor gains an edge to topic 8");
+        assert_eq!(edges, vec![
+            memb_core::EdgeSpec { to: 1, label: Some("mine".into()), dir: memb_core::EdgeDir::Out },
+            memb_core::EdgeSpec { to: 8, label: Some("theirs".into()), dir: memb_core::EdgeDir::Out },
+        ]);
+        // A label other than the default is written as `edges` in the ledger JSON.
+        let (json, _) = plans[0].action_json();
+        assert_eq!(json["patch"]["edges"][0], json!({"to": 1, "label": "mine"}));
+        assert!(json["patch"].get("parents").is_none());
+    }
+
+    #[test]
+    fn default_labelled_merges_are_still_written_in_the_short_form_older_programs_read() {
+        let nodes: BTreeMap<u64, Node> = [
+            node(1, Form::Topic, vec![], false),
+            node(8, Form::Topic, vec![], false),
+            node(2, Form::Fact, vec![1], true),
+            node(3, Form::Fact, vec![8], true),
+        ]
+        .into_iter()
+        .map(|n| (n.id, n))
+        .collect();
+        let vectors = vec![(2, unit(1.0, 0.0)), (3, unit(0.99, 0.12))];
+        let plans = find_merges(&nodes, &vectors, 3);
+        let (json, _) = plans[0].action_json();
+        assert_eq!(json["patch"]["parents"], json!([1, 8]));
+        assert!(json["patch"].get("edges").is_none());
+        // And the stored JSON parses back to the same plan.
+        let back: CuratorAction = serde_json::from_value(json).unwrap();
+        let CuratorAction::Update { patch, .. } = back else { panic!("update expected") };
+        assert_eq!(patch.edges, Some(memb_core::edges_to(&[1, 8])));
     }
 
     #[test]

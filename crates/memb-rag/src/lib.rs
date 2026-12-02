@@ -1048,7 +1048,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         let store = Store::open(&root).unwrap();
-        let draft = |title: String, desc: String, form: Form, parents: Vec<u64>| Draft { title, desc, form, parents, properties: BTreeMap::new() };
+        let draft = |title: String, desc: String, form: Form, parents: Vec<u64>| Draft { title, desc, form, edges: memb_core::edges_to(&parents), properties: BTreeMap::new() };
         let topic = store.remember(draft("topic".into(), "root".into(), Form::Topic, vec![])).unwrap();
         for i in 0..n {
             store
@@ -1209,7 +1209,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         let store = Store::open(&root).unwrap();
-        let draft = |title: String, desc: String, form: Form, parents: Vec<u64>| Draft { title, desc, form, parents, properties: BTreeMap::new() };
+        let draft = |title: String, desc: String, form: Form, parents: Vec<u64>| Draft { title, desc, form, edges: memb_core::edges_to(&parents), properties: BTreeMap::new() };
         let topic = store.remember(draft("topic".into(), "root".into(), Form::Topic, vec![])).unwrap();
         let mut ids = vec![topic.id];
         for i in 0..300 {
@@ -1316,7 +1316,7 @@ mod tests {
                 title: "apples".into(),
                 desc: "fruit".into(),
                 form: memb_core::Form::Topic,
-                parents: vec![],
+                edges: vec![],
                 properties: Default::default(),
             })
             .unwrap();
@@ -1411,7 +1411,7 @@ mod tests {
         for i in 0..20 {
             let title = if i < 4 { topics[i].to_string() } else { format!("filler node {i}") };
             let desc = if i < 4 { format!("all about {}", topics[i]) } else { format!("unrelated filler text number {i}") };
-            ids.push(store.remember(Draft { title, desc, form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id);
+            ids.push(store.remember(Draft { title, desc, form: Form::Topic, edges: vec![], properties: BTreeMap::new() }).unwrap().id);
         }
         let (port, bodies, fail) = mock_snowflake();
         std::env::set_var("MEMB_SNOWFLAKE_ACCOUNT", "ab14212.ap-southeast-1");
@@ -1525,7 +1525,7 @@ mod tests {
             .join(format!("hot-100-{}", std::process::id()));
         assert!(!root.exists());
         let store = Store::open(&root).unwrap();
-        let draft = |title: String, desc: String| Draft { title, desc, form: Form::Topic, parents: vec![], properties: BTreeMap::new() };
+        let draft = |title: String, desc: String| Draft { title, desc, form: Form::Topic, edges: vec![], properties: BTreeMap::new() };
         let target = store.remember(draft("scarlet apples".into(), "fresh red fruit from the orchard".into())).unwrap();
         for i in 0..99 {
             store.remember(draft(format!("database lock node {i}"), format!("how write lock number {i} is taken and released by the store"))).unwrap();
@@ -1565,7 +1565,7 @@ mod tests {
                 title: "scarlet apples".into(),
                 desc: "fresh fruit".into(),
                 form: Form::Topic,
-                parents: vec![],
+                edges: vec![],
                 properties: BTreeMap::new(),
             })
             .unwrap();
@@ -1668,7 +1668,7 @@ mod tests {
                 title: "scarlet apples".into(),
                 desc: "fresh fruit".into(),
                 form: Form::Topic,
-                parents: vec![],
+                edges: vec![],
                 properties: BTreeMap::new(),
             })
             .unwrap();
@@ -1779,7 +1779,7 @@ mod tests {
                     title,
                     desc: "synthetic".into(),
                     form: Form::Topic,
-                    parents: vec![],
+                    edges: vec![],
                     properties: BTreeMap::new(),
                 })
                 .unwrap()
@@ -1838,7 +1838,7 @@ mod tests {
         // Cosine against the query (1, 0) is the first component of a unit vector.
         let make = |title: &str, cosine: f32| {
             let node = store
-                .remember(Draft { title: title.into(), desc: "synthetic".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
+                .remember(Draft { title: title.into(), desc: "synthetic".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() })
                 .unwrap();
             (node.id, QuantizedVec::from_f32(&[cosine, (1.0 - cosine * cosine).sqrt()]))
         };
@@ -1886,7 +1886,7 @@ mod tests {
         // A vector whose cosine is 0.5 survives an unmeasured backend and not the local one.
         let dir = std::env::temp_dir().join(format!("memb-rag-floor-backend-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let store = Store::open(&dir).unwrap();
-        let node = store.remember(Draft { title: "middling".into(), desc: "synthetic".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap();
+        let node = store.remember(Draft { title: "middling".into(), desc: "synthetic".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() }).unwrap();
         let index = vec![(node.id, QuantizedVec::from_f32(&[0.5, (1.0f32 - 0.25).sqrt()]))];
         let q = QuantizedVec::from_f32(&[1.0, 0.0]);
         let kept = |floor: f32| fuse_with(&store, "zzqq", Some(&q), &index, false, 5, floor).unwrap().len();
@@ -1913,7 +1913,7 @@ mod tests {
                 title: "Synthetic fruit".into(),
                 desc: "A red apple".into(),
                 form: Form::Topic,
-                parents: vec![],
+                edges: vec![],
                 properties: BTreeMap::new(),
             })
             .unwrap();

@@ -37,7 +37,7 @@ impl Env {
                 title: format!("title {NODE_MARKER}"),
                 desc: format!("desc {NODE_MARKER}"),
                 form: Form::Topic,
-                parents: vec![],
+                edges: vec![],
                 properties: BTreeMap::new(),
             })
             .unwrap();

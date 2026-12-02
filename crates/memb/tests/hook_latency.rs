@@ -65,13 +65,13 @@ fn a_hook_never_waits_for_the_model_and_still_returns_lexical_hits() {
     let _stop = StopService(data.clone(), model.clone());
     {
         let store = Store::open(&data).unwrap();
-        let topic = store.remember(Draft { title: "Finance".into(), desc: "Money topics".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id;
+        let topic = store.remember(Draft { title: "Finance".into(), desc: "Money topics".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() }).unwrap().id;
         for (title, desc) in [
             ("Quarantine ledger reconciliation", "A nightly job compares the quarantine ledger against the payments table and files the differences."),
             ("Invoice numbering", "Invoices are numbered per fiscal year and never reused."),
             ("Refund approvals", "Refunds above a limit need a second approver."),
         ] {
-            store.remember(Draft { title: title.into(), desc: desc.into(), form: Form::Fact, parents: vec![topic], properties: BTreeMap::new() }).unwrap();
+            store.remember(Draft { title: title.into(), desc: desc.into(), form: Form::Fact, edges: memb_core::edges_to(&[topic]), properties: BTreeMap::new() }).unwrap();
         }
     }
     let _ = memb(&data, &model).args(["embed-service", "stop"]).output();

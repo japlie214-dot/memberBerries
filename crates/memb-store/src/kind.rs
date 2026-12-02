@@ -84,12 +84,12 @@ pub fn classify(error: &str) -> ErrorKind {
         || m.starts_with("before-image does not satisfy")
         || has("cannot be rolled back")
         || has("sole-linked fact node")
-        || (has(" parent ") && has("must have form"))
+        || (has(" edge target ") && has("must have form"))
     {
         return ErrorKind::Invalid;
     }
     if ((m.starts_with("node ") || m.starts_with("revision ")) && m.ends_with(" not found"))
-        || (m.starts_with("parent node ") && m.ends_with(" does not exist"))
+        || (m.starts_with("edge target node ") && m.ends_with(" does not exist"))
         || (m.starts_with("migrate_to_topic_id ") && m.ends_with(" does not exist"))
     {
         return ErrorKind::NotFound;
@@ -97,7 +97,7 @@ pub fn classify(error: &str) -> ErrorKind {
     if m.starts_with("cannot update non-active")
         || m.starts_with("cannot retract non-active")
         || m.starts_with("cannot supersede non-active")
-        || (m.starts_with("parent node ") && m.ends_with(" is not active"))
+        || (m.starts_with("edge target node ") && m.ends_with(" is not active"))
     {
         return ErrorKind::NotActive;
     }
@@ -270,7 +270,7 @@ mod tests {
             "revision 3 (`merge`) cannot be rolled back",
             "query exceeds 512 bytes",
             "topic 4 has 2 sole-linked fact node(s); pass migrate_to_topic_id or force_cascade=true",
-            "Fact parent 3 must have form Topic, found Claim",
+            "Fact edge target 3 must have form Topic, found Claim",
             "supersede is restricted to claim nodes",
             "migrate_to_topic_id must reference a different active topic",
         ] {
@@ -308,12 +308,12 @@ mod tests {
             ("invalid properties JSON: expected value at line 1", ErrorKind::Invalid),
             ("node 7 not found", ErrorKind::NotFound),
             ("revision 3 not found", ErrorKind::NotFound),
-            ("parent node 9 does not exist", ErrorKind::NotFound),
+            ("edge target node 9 does not exist", ErrorKind::NotFound),
             ("migrate_to_topic_id 4 does not exist", ErrorKind::NotFound),
             ("cannot update non-active node 5", ErrorKind::NotActive),
             ("cannot retract non-active node", ErrorKind::NotActive),
             ("cannot supersede non-active node", ErrorKind::NotActive),
-            ("parent node 2 is not active", ErrorKind::NotActive),
+            ("edge target node 2 is not active", ErrorKind::NotActive),
             ("something nobody wrote a pattern for", ErrorKind::Internal),
         ];
         for (text, kind) in cases {

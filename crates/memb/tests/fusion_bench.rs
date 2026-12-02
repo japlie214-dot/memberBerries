@@ -50,7 +50,7 @@ fn corpus_a(model: &GemmaEmbedder) -> Corpus {
     let (store, root) = open_store("a");
     let ids: Vec<u64> = NODES
         .iter()
-        .map(|(t, d)| store.remember(Draft { title: (*t).into(), desc: (*d).into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id)
+        .map(|(t, d)| store.remember(Draft { title: (*t).into(), desc: (*d).into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() }).unwrap().id)
         .collect();
     let docs = NODES.iter().zip(&ids).map(|((t, d), id)| (*id, embed_doc(model, t, d))).collect();
     let queries = QUERIES.iter().enumerate().map(|(i, q)| ((*q).to_string(), embed_query(model, q), Some(i))).collect();
@@ -72,7 +72,7 @@ fn corpus_b(model: &GemmaEmbedder) -> Corpus {
         let kind = match n["kind"].as_str().unwrap() { "topic" => Form::Topic, "knowledge" | "fact" => Form::Fact, _ => Form::Claim };
         let parents: Vec<u64> = n["parents"].as_array().unwrap().iter().map(|p| ids[by_name[p.as_str().unwrap()]]).collect();
         let (title, desc) = (n["title"].as_str().unwrap(), n["desc"].as_str().unwrap());
-        let id = store.remember(Draft { title: title.into(), desc: desc.into(), form: kind, parents, properties: BTreeMap::new() }).unwrap().id;
+        let id = store.remember(Draft { title: title.into(), desc: desc.into(), form: kind, edges: memb_core::edges_to(&parents), properties: BTreeMap::new() }).unwrap().id;
         by_name.insert(n["id"].as_str().unwrap().to_string(), ids.len());
         ids.push(id);
         texts.push((title.to_string(), desc.to_string()));

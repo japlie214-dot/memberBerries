@@ -7,6 +7,12 @@ use std::sync::OnceLock;
 pub const MAX_TITLE_BYTES: usize = 160;
 pub const MAX_DESC_BYTES: usize = 4096;
 pub const MAX_PARENTS: usize = 8;
+/// Most edges one node may declare (the built-in forms use at most `MAX_PARENTS` of them).
+pub const MAX_EDGES: usize = 32;
+/// An edge label is 1 to this many characters.
+pub const MAX_EDGE_LABEL_CHARS: usize = 10;
+/// The label used when a stored node has parents but no edges and its form has no default.
+pub const LEGACY_EDGE_LABEL: &str = "parent";
 pub const MAX_PROPERTIES_BYTES: usize = 4096;
 pub const MAX_QUERY_BYTES: usize = 512;
 
@@ -30,31 +36,180 @@ pub enum NodeStatus {
     Retracted,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Which way an edge points, relative to the node that declares it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EdgeDir {
+    /// From the declaring node to the target.
+    #[default]
+    Out,
+    /// From the target to the declaring node.
+    In,
+    /// Both ways (two arrows with the same label).
+    Both,
+}
+
+impl EdgeDir {
+    fn is_out(&self) -> bool {
+        matches!(self, EdgeDir::Out)
+    }
+}
+
+/// An edge as stored: an arrow between the declaring node and `to`, with a label of 1 to 10
+/// characters. Stored once, on the node that declares it; `dir` is omitted when it is `out`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Edge {
+    pub to: u64,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "EdgeDir::is_out")]
+    pub dir: EdgeDir,
+}
+
+/// An edge as a caller gives it: the label may be left out (the form's default fills in) and
+/// `dir` defaults to `out`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeSpec {
+    pub to: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "EdgeDir::is_out")]
+    pub dir: EdgeDir,
+}
+
+impl EdgeSpec {
+    /// An out-edge to `to` with the form's default label.
+    pub fn to(to: u64) -> Self {
+        EdgeSpec { to, label: None, dir: EdgeDir::Out }
+    }
+}
+
+impl From<&Edge> for EdgeSpec {
+    fn from(e: &Edge) -> Self {
+        EdgeSpec { to: e.to, label: Some(e.label.clone()), dir: e.dir }
+    }
+}
+
+/// Out-edges with the form's default label to each id (what `parents: [ids]` means).
+pub fn edges_to(ids: &[u64]) -> Vec<EdgeSpec> {
+    ids.iter().map(|&id| EdgeSpec::to(id)).collect()
+}
+
+impl Form {
+    /// The label an edge gets when the caller gives none: `about` (a fact points at its topic)
+    /// and `cites` (a claim points at the fact it rests on). A topic declares no edges.
+    pub fn default_edge_label(self) -> Option<&'static str> {
+        match self {
+            Form::Topic => None,
+            Form::Fact => Some("about"),
+            Form::Claim => Some("cites"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Draft {
     pub title: String,
-    #[serde(alias = "body")]
     pub desc: String,
-    /// The node's form: `topic`, `fact` or `claim`. The old field name `kind` is still accepted
-    /// in tool input and stored data; only `form` is written.
-    #[serde(alias = "kind")]
+    /// The node's form: `topic`, `fact` or `claim`.
     pub form: Form,
-    #[serde(default)]
-    pub parents: Vec<u64>,
-    #[serde(default)]
+    /// The edges the node declares. A topic declares none; a fact 1 to 8 to topics; a claim 1 to
+    /// 8 to facts.
+    pub edges: Vec<EdgeSpec>,
     pub properties: BTreeMap<String, Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+/// What a tool call gives for a new node. `parents: [ids]` is accepted as the short form of
+/// `edges` (out-edges with the form's default label); giving both is refused.
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct DraftWire {
+    title: String,
+    #[serde(alias = "body")]
+    desc: String,
+    /// The old field name `kind` is still accepted in tool input; only `form` is advertised.
+    #[serde(alias = "kind")]
+    form: Form,
+    #[serde(default)]
+    parents: Option<Vec<u64>>,
+    #[serde(default)]
+    edges: Option<Vec<EdgeSpec>>,
+    #[serde(default)]
+    properties: BTreeMap<String, Value>,
+}
+
+fn edges_from_input(parents: Option<Vec<u64>>, edges: Option<Vec<EdgeSpec>>) -> Result<Option<Vec<EdgeSpec>>, String> {
+    match (parents, edges) {
+        (Some(_), Some(_)) => Err("give edges or parents, not both".into()),
+        (Some(p), None) => Ok(Some(edges_to(&p))),
+        (None, Some(e)) => Ok(Some(e)),
+        (None, None) => Ok(None),
+    }
+}
+
+impl<'de> Deserialize<'de> for Draft {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let w = DraftWire::deserialize(d)?;
+        let edges = edges_from_input(w.parents, w.edges).map_err(serde::de::Error::custom)?.unwrap_or_default();
+        Ok(Draft { title: w.title, desc: w.desc, form: w.form, edges, properties: w.properties })
+    }
+}
+
+impl Serialize for Draft {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("Draft", 5)?;
+        st.serialize_field("title", &self.title)?;
+        st.serialize_field("desc", &self.desc)?;
+        st.serialize_field("form", &self.form)?;
+        st.serialize_field("edges", &self.edges)?;
+        st.serialize_field("properties", &self.properties)?;
+        st.end()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct NodePatch {
     pub title: Option<String>,
-    #[serde(alias = "body")]
     pub desc: Option<String>,
-    pub parents: Option<Vec<u64>>,
+    /// Replaces the node's edges when present.
+    pub edges: Option<Vec<EdgeSpec>>,
     /// Merges keys into existing properties; null values remove the key.
     pub properties: Option<BTreeMap<String, Value>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodePatchWire {
+    title: Option<String>,
+    #[serde(alias = "body")]
+    desc: Option<String>,
+    #[serde(default)]
+    parents: Option<Vec<u64>>,
+    #[serde(default)]
+    edges: Option<Vec<EdgeSpec>>,
+    properties: Option<BTreeMap<String, Value>>,
+}
+
+impl<'de> Deserialize<'de> for NodePatch {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let w = NodePatchWire::deserialize(d)?;
+        let edges = edges_from_input(w.parents, w.edges).map_err(serde::de::Error::custom)?;
+        Ok(NodePatch { title: w.title, desc: w.desc, edges, properties: w.properties })
+    }
+}
+
+impl Serialize for NodePatch {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("NodePatch", 4)?;
+        st.serialize_field("title", &self.title)?;
+        st.serialize_field("desc", &self.desc)?;
+        st.serialize_field("edges", &self.edges)?;
+        st.serialize_field("properties", &self.properties)?;
+        st.end()
+    }
 }
 
 /// The pocket every node belongs to until pockets exist: the one built-in memory pocket.
@@ -83,8 +238,10 @@ pub struct Node {
     pub form: Form,
     #[serde(default)]
     pub status: NodeStatus,
+    /// The edges this node declares. A record written before 0.25.0 has only `parents`; those
+    /// load as out-edges with the form's default label (see `NodeWire`).
     #[serde(default)]
-    pub parents: Vec<u64>,
+    pub edges: Vec<Edge>,
     #[serde(default)]
     pub properties: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,6 +273,8 @@ struct NodeWire {
     #[serde(default)]
     parents: Vec<u64>,
     #[serde(default)]
+    edges: Option<Vec<Edge>>,
+    #[serde(default)]
     properties: BTreeMap<String, Value>,
     #[serde(default)]
     supersedes: Option<u64>,
@@ -137,13 +296,28 @@ impl TryFrom<NodeWire> for Node {
             (Some(f), _) | (None, Some(f)) => f,
             (None, None) => return Err("missing field `form`".into()),
         };
+        // `edges` wins when present. A record from before 0.25.0 has only `parents`: each becomes
+        // an out-edge with the form's default label (nothing is written back until the node is
+        // next written).
+        let edges = match w.edges {
+            Some(edges) => edges,
+            None => w
+                .parents
+                .iter()
+                .map(|&to| Edge {
+                    to,
+                    label: form.default_edge_label().unwrap_or(LEGACY_EDGE_LABEL).to_string(),
+                    dir: EdgeDir::Out,
+                })
+                .collect(),
+        };
         Ok(Node {
             id: w.id,
             title: w.title,
             desc: w.desc,
             form,
             status: w.status,
-            parents: w.parents,
+            edges,
             properties: w.properties,
             supersedes: w.supersedes,
             created_at_ms: w.created_at_ms,
@@ -151,6 +325,44 @@ impl TryFrom<NodeWire> for Node {
             pocket: w.pocket,
             form_version: w.form_version,
         })
+    }
+}
+
+impl Node {
+    /// The ids this node points at (out-edges), in order, without repeats: the old `parents`
+    /// list, which the store still writes for programs from before 0.25.0.
+    pub fn parent_ids(&self) -> Vec<u64> {
+        let mut out = Vec::with_capacity(self.edges.len());
+        for e in &self.edges {
+            if matches!(e.dir, EdgeDir::Out) && !out.contains(&e.to) {
+                out.push(e.to);
+            }
+        }
+        out
+    }
+
+    /// True when this node declares an edge to `id` (any direction).
+    pub fn has_edge_to(&self, id: u64) -> bool {
+        self.edges.iter().any(|e| e.to == id)
+    }
+
+    /// Drops every edge to `id`; true when something was removed.
+    pub fn remove_edges_to(&mut self, id: u64) -> bool {
+        let before = self.edges.len();
+        self.edges.retain(|e| e.to != id);
+        self.edges.len() != before
+    }
+
+    /// Re-points the edges to `from` at `dest`, keeping the first one's label and direction. The
+    /// old edges are removed and the new one goes last, unless the node already has an edge to
+    /// `dest` (then it only loses the old ones). This is what moving a fact to another topic
+    /// always did to its parent list.
+    pub fn retarget_edges(&mut self, from: u64, dest: u64) {
+        let Some(first) = self.edges.iter().find(|e| e.to == from).cloned() else { return };
+        self.edges.retain(|e| e.to != from);
+        if !self.has_edge_to(dest) {
+            self.edges.push(Edge { to: dest, ..first });
+        }
     }
 }
 
@@ -246,42 +458,99 @@ pub fn validate_properties(props: &BTreeMap<String, Value>) -> Result<(), Valida
     Ok(())
 }
 
-pub fn validate_parents_shape(form: Form, parents: &[u64]) -> Result<Vec<u64>, ValidationError> {
-    if parents.len() > MAX_PARENTS { return Err(ValidationError("too many parents".into())); }
-    let mut dedup = Vec::with_capacity(parents.len());
-    for &p in parents {
-        if dedup.contains(&p) { return Err(ValidationError("duplicate parent".into())); }
-        dedup.push(p);
+/// The label rules: 1 to 10 characters (at most 40 bytes), after trimming; no control characters
+/// or line breaks; no credential. Labels are compared exactly (case-sensitive).
+pub fn validate_edge_label(label: &str) -> Result<String, ValidationError> {
+    let trimmed = label.trim();
+    let chars = trimmed.chars().count();
+    if chars == 0 || chars > MAX_EDGE_LABEL_CHARS || trimmed.len() > MAX_EDGE_LABEL_CHARS * 4 {
+        return Err(ValidationError(format!("edge label must be 1 to {MAX_EDGE_LABEL_CHARS} characters")));
     }
-    match form {
-        Form::Topic => {
-            if !dedup.is_empty() {
-                return Err(ValidationError("topic nodes must not have parents".into()));
-            }
-        }
-        Form::Fact | Form::Claim => {
-            if dedup.is_empty() || dedup.len() > MAX_PARENTS {
-                return Err(ValidationError(format!(
-                    "{:?} nodes require 1..={MAX_PARENTS} parents",
-                    form
-                )));
-            }
-        }
+    if trimmed.chars().any(char::is_control) {
+        return Err(ValidationError("edge label must not contain control characters".into()));
     }
-    Ok(dedup)
+    reject_secrets(trimmed)?;
+    Ok(trimmed.to_string())
+}
+
+/// The form-independent part of edge validation: labels, the cap, no repeated (to, label,
+/// direction), and an `out` edge plus an `in` edge with the same target and label becoming one
+/// `both` edge. Order is kept (a merged edge sits where the first of the pair was).
+pub fn canonicalize_edges(edges: Vec<Edge>) -> Result<Vec<Edge>, ValidationError> {
+    if edges.len() > MAX_EDGES {
+        return Err(ValidationError("too many edges".into()));
+    }
+    let mut out: Vec<Edge> = Vec::with_capacity(edges.len());
+    for mut e in edges {
+        e.label = validate_edge_label(&e.label)?;
+        if let Some(pos) = out.iter().position(|x| x.to == e.to && x.label == e.label) {
+            let x = &mut out[pos];
+            if x.dir == e.dir || x.dir == EdgeDir::Both || e.dir == EdgeDir::Both {
+                return Err(ValidationError("duplicate edge".into()));
+            }
+            x.dir = EdgeDir::Both;
+            continue;
+        }
+        out.push(e);
+    }
+    Ok(out)
+}
+
+/// Turns the edges a caller gave into the node's stored edges and checks the shape rules of the
+/// built-in forms: a topic declares none; a fact or claim declares 1 to 8 edges, every one
+/// pointing out of the node, at most one per target; labels are free (the form's default fills in
+/// when none is given). Whether each target exists and has the right form is the store's check.
+pub fn normalize_edges(form: Form, specs: &[EdgeSpec]) -> Result<Vec<Edge>, ValidationError> {
+    if specs.len() > MAX_EDGES {
+        return Err(ValidationError("too many edges".into()));
+    }
+    let Some(default_label) = form.default_edge_label() else {
+        if specs.is_empty() {
+            return Ok(Vec::new());
+        }
+        return Err(ValidationError("topic nodes must not have edges".into()));
+    };
+    if specs.is_empty() || specs.len() > MAX_PARENTS {
+        return Err(ValidationError(format!("{form:?} nodes require 1..={MAX_PARENTS} edges")));
+    }
+    let mut edges: Vec<Edge> = Vec::with_capacity(specs.len());
+    for spec in specs {
+        if spec.dir != EdgeDir::Out {
+            return Err(ValidationError("edges of a fact or claim must point out of it".into()));
+        }
+        if edges.iter().any(|e| e.to == spec.to) {
+            return Err(ValidationError("duplicate edge target".into()));
+        }
+        let label = match &spec.label {
+            Some(l) => validate_edge_label(l)?,
+            None => default_label.to_string(),
+        };
+        edges.push(Edge { to: spec.to, label, dir: EdgeDir::Out });
+    }
+    canonicalize_edges(edges)
+}
+
+/// A draft whose text, edges and properties passed validation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValidDraft {
+    pub title: String,
+    pub desc: String,
+    pub form: Form,
+    pub edges: Vec<Edge>,
+    pub properties: BTreeMap<String, Value>,
 }
 
 impl Draft {
-    pub fn validate(self) -> Result<Self, ValidationError> {
+    pub fn validate(self) -> Result<ValidDraft, ValidationError> {
         let title = validate_title(&self.title)?;
         let desc = validate_desc(&self.desc)?;
-        let parents = validate_parents_shape(self.form, &self.parents)?;
+        let edges = normalize_edges(self.form, &self.edges)?;
         validate_properties(&self.properties)?;
-        Ok(Self {
+        Ok(ValidDraft {
             title,
             desc,
             form: self.form,
-            parents,
+            edges,
             properties: self.properties,
         })
     }
@@ -455,7 +724,7 @@ mod tests {
             title: "Unified Graph".into(),
             desc: "Single redb store without project scoping.".into(),
             form: Form::Topic,
-            parents: vec![],
+            edges: vec![],
             properties: props,
         };
         assert!(d.validate().is_ok());
@@ -480,9 +749,175 @@ mod tests {
             title: "Bad Node".into(),
             desc: "Clean desc".into(),
             form: Form::Topic,
-            parents: vec![],
+            edges: vec![],
             properties: props,
         };
         assert!(d.validate().is_err());
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    fn out(to: u64, label: &str) -> Edge {
+        Edge { to, label: label.into(), dir: EdgeDir::Out }
+    }
+
+    #[test]
+    fn a_label_is_one_to_ten_characters_after_trimming() {
+        assert!(validate_edge_label("").is_err(), "0 characters");
+        assert!(validate_edge_label("   ").is_err(), "only spaces is 0 characters");
+        assert_eq!(validate_edge_label("a").unwrap(), "a", "1 character");
+        assert_eq!(validate_edge_label("0123456789").unwrap(), "0123456789", "10 characters");
+        assert!(validate_edge_label("01234567890").is_err(), "11 characters");
+        assert_eq!(validate_edge_label("  about ").unwrap(), "about", "surrounding spaces are trimmed");
+        // The limit counts characters, not bytes: ten two-byte characters fit, eleven do not.
+        assert!(validate_edge_label(&"\u{e9}".repeat(10)).is_ok());
+        assert!(validate_edge_label(&"\u{e9}".repeat(11)).is_err());
+        assert!(validate_edge_label("a\nb").is_err(), "a line break");
+        assert!(validate_edge_label("a\tb").is_err(), "a control character");
+        assert!(validate_edge_label("password=hunter22").is_err(), "a credential (and too long)");
+        assert!(validate_edge_label("api_key=abcdefgh").is_err());
+    }
+
+    #[test]
+    fn a_label_is_compared_exactly() {
+        let edges = canonicalize_edges(vec![out(1, "About"), out(1, "about")]).unwrap();
+        assert_eq!(edges.len(), 2, "case matters: two different labels on one pair are two edges");
+    }
+
+    #[test]
+    fn canonicalize_refuses_a_repeated_edge_and_merges_out_with_in_into_both() {
+        assert_eq!(canonicalize_edges(vec![out(1, "x"), out(1, "x")]).unwrap_err().0, "duplicate edge");
+        let merged = canonicalize_edges(vec![
+            out(1, "x"),
+            out(2, "y"),
+            Edge { to: 1, label: "x".into(), dir: EdgeDir::In },
+        ])
+        .unwrap();
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0], Edge { to: 1, label: "x".into(), dir: EdgeDir::Both }, "the merged edge keeps the first one's place");
+        assert_eq!(merged[1], out(2, "y"));
+        let both = Edge { to: 1, label: "x".into(), dir: EdgeDir::Both };
+        assert_eq!(canonicalize_edges(vec![both.clone(), out(1, "x")]).unwrap_err().0, "duplicate edge", "out is already covered by both");
+        assert!(canonicalize_edges(vec![out(1, "x"), both]).is_err());
+        // The same target with a different label or direction stays separate.
+        let two = canonicalize_edges(vec![out(1, "x"), Edge { to: 1, label: "y".into(), dir: EdgeDir::In }]).unwrap();
+        assert_eq!(two.len(), 2);
+    }
+
+    #[test]
+    fn a_node_may_declare_at_most_32_edges() {
+        let ok: Vec<Edge> = (1..=32).map(|i| out(i, "x")).collect();
+        assert_eq!(canonicalize_edges(ok).unwrap().len(), 32);
+        let too_many: Vec<Edge> = (1..=33).map(|i| out(i, "x")).collect();
+        assert_eq!(canonicalize_edges(too_many).unwrap_err().0, "too many edges");
+        let specs: Vec<EdgeSpec> = (1..=33).map(EdgeSpec::to).collect();
+        assert_eq!(normalize_edges(Form::Fact, &specs).unwrap_err().0, "too many edges");
+    }
+
+    #[test]
+    fn the_built_in_forms_have_their_shape_rules() {
+        assert!(normalize_edges(Form::Topic, &[]).unwrap().is_empty());
+        assert_eq!(normalize_edges(Form::Topic, &edges_to(&[1])).unwrap_err().0, "topic nodes must not have edges");
+        assert_eq!(normalize_edges(Form::Fact, &[]).unwrap_err().0, "Fact nodes require 1..=8 edges");
+        assert_eq!(normalize_edges(Form::Claim, &[]).unwrap_err().0, "Claim nodes require 1..=8 edges");
+        let nine: Vec<EdgeSpec> = (1..=9).map(EdgeSpec::to).collect();
+        assert_eq!(normalize_edges(Form::Fact, &nine).unwrap_err().0, "Fact nodes require 1..=8 edges");
+        let eight: Vec<EdgeSpec> = (1..=8).map(EdgeSpec::to).collect();
+        assert_eq!(normalize_edges(Form::Fact, &eight).unwrap().len(), 8);
+        assert_eq!(normalize_edges(Form::Fact, &edges_to(&[1, 1])).unwrap_err().0, "duplicate edge target");
+        let two_labels = [EdgeSpec { to: 1, label: Some("a".into()), dir: EdgeDir::Out }, EdgeSpec { to: 1, label: Some("b".into()), dir: EdgeDir::Out }];
+        assert_eq!(normalize_edges(Form::Claim, &two_labels).unwrap_err().0, "duplicate edge target", "a built-in slot has one edge per target");
+    }
+
+    #[test]
+    fn built_in_edges_point_out_and_fill_in_the_default_label() {
+        let fact = normalize_edges(Form::Fact, &edges_to(&[3])).unwrap();
+        assert_eq!(fact, vec![out(3, "about")]);
+        let claim = normalize_edges(Form::Claim, &edges_to(&[4])).unwrap();
+        assert_eq!(claim, vec![out(4, "cites")]);
+        let custom = normalize_edges(Form::Claim, &[EdgeSpec { to: 4, label: Some(" refutes ".into()), dir: EdgeDir::Out }]).unwrap();
+        assert_eq!(custom, vec![out(4, "refutes")], "any label is accepted, trimmed");
+        for dir in [EdgeDir::In, EdgeDir::Both] {
+            let spec = EdgeSpec { to: 4, label: None, dir };
+            assert_eq!(normalize_edges(Form::Fact, &[spec]).unwrap_err().0, "edges of a fact or claim must point out of it");
+        }
+        assert_eq!(
+            normalize_edges(Form::Fact, &[EdgeSpec { to: 4, label: Some("way too long label".into()), dir: EdgeDir::Out }]).unwrap_err().0,
+            "edge label must be 1 to 10 characters"
+        );
+    }
+
+    #[test]
+    fn an_edge_serializes_without_dir_when_it_points_out() {
+        assert_eq!(serde_json::to_string(&out(3, "about")).unwrap(), r#"{"to":3,"label":"about"}"#);
+        let both = Edge { to: 3, label: "x".into(), dir: EdgeDir::Both };
+        assert_eq!(serde_json::to_string(&both).unwrap(), r#"{"to":3,"label":"x","dir":"both"}"#);
+        let back: Edge = serde_json::from_str(r#"{"to":3,"label":"x","dir":"in"}"#).unwrap();
+        assert_eq!(back.dir, EdgeDir::In);
+        assert!(serde_json::from_str::<Edge>(r#"{"to":3,"label":"x","dir":"sideways"}"#).is_err());
+        assert!(serde_json::from_str::<Edge>(r#"{"to":3,"label":"x","lable":"y"}"#).is_err(), "unknown keys are refused");
+    }
+
+    #[test]
+    fn input_parents_is_the_short_form_of_edges() {
+        let d: Draft = serde_json::from_str(r#"{"title":"t","desc":"d","form":"fact","parents":[1,2]}"#).unwrap();
+        assert_eq!(d.edges, edges_to(&[1, 2]));
+        let d: Draft = serde_json::from_str(r#"{"title":"t","desc":"d","form":"fact","edges":[{"to":1,"label":"about"},{"to":2}]}"#).unwrap();
+        assert_eq!(d.edges[0].label.as_deref(), Some("about"));
+        assert_eq!(d.edges[1], EdgeSpec::to(2));
+        let d: Draft = serde_json::from_str(r#"{"title":"t","desc":"d","form":"topic"}"#).unwrap();
+        assert!(d.edges.is_empty());
+        assert!(serde_json::from_str::<Draft>(r#"{"title":"t","desc":"d","form":"fact","parents":[1],"edges":[{"to":1}]}"#).is_err(), "both at once");
+        assert!(serde_json::from_str::<Draft>(r#"{"title":"t","desc":"d","form":"fact","edges":[{"label":"x"}]}"#).is_err(), "an edge needs a target");
+        let p: NodePatch = serde_json::from_str(r#"{"parents":[7]}"#).unwrap();
+        assert_eq!(p.edges, Some(edges_to(&[7])));
+        let p: NodePatch = serde_json::from_str(r#"{"title":"x"}"#).unwrap();
+        assert_eq!(p.edges, None);
+        assert!(serde_json::from_str::<NodePatch>(r#"{"parents":[7],"edges":[]}"#).is_err());
+    }
+
+    #[test]
+    fn a_stored_record_with_only_parents_loads_with_default_labelled_edges() {
+        let fact: Node = serde_json::from_str(r#"{"id":2,"title":"t","desc":"d","form":"fact","kind":"fact","parents":[1,5]}"#).unwrap();
+        assert_eq!(fact.edges, vec![out(1, "about"), out(5, "about")]);
+        assert_eq!(fact.parent_ids(), vec![1, 5]);
+        let claim: Node = serde_json::from_str(r#"{"id":3,"title":"t","desc":"d","kind":"claim","parents":[2]}"#).unwrap();
+        assert_eq!(claim.edges, vec![out(2, "cites")]);
+        // A legacy topic that has parents (a migrated v1 project) still loads; its label is the neutral one.
+        let odd: Node = serde_json::from_str(r#"{"id":4,"title":"t","desc":"d","form":"topic","parents":[2]}"#).unwrap();
+        assert_eq!(odd.edges, vec![out(2, LEGACY_EDGE_LABEL)]);
+    }
+
+    #[test]
+    fn edges_win_over_parents_when_a_record_has_both() {
+        let n: Node = serde_json::from_str(r#"{"id":2,"title":"t","desc":"d","form":"fact","edges":[{"to":9,"label":"mine"}],"parents":[1]}"#).unwrap();
+        assert_eq!(n.edges, vec![out(9, "mine")]);
+        let none: Node = serde_json::from_str(r#"{"id":2,"title":"t","desc":"d","form":"topic","edges":[],"parents":[]}"#).unwrap();
+        assert!(none.edges.is_empty());
+    }
+
+    #[test]
+    fn parent_ids_are_the_out_edge_targets_in_order_without_repeats() {
+        let mut n: Node = serde_json::from_str(r#"{"id":2,"title":"t","desc":"d","form":"fact","parents":[3,1]}"#).unwrap();
+        n.edges.push(Edge { to: 7, label: "x".into(), dir: EdgeDir::In });
+        n.edges.push(out(3, "again"));
+        assert_eq!(n.parent_ids(), vec![3, 1], "an in-edge is not a parent, a repeat is dropped");
+        assert!(n.has_edge_to(7), "any direction counts for has_edge_to");
+    }
+
+    #[test]
+    fn retargeting_keeps_the_label_and_never_duplicates_a_target() {
+        let mut n: Node = serde_json::from_str(r#"{"id":2,"title":"t","desc":"d","form":"fact","edges":[{"to":1,"label":"mine"},{"to":5,"label":"other"}]}"#).unwrap();
+        n.retarget_edges(1, 9);
+        assert_eq!(n.edges, vec![out(5, "other"), out(9, "mine")], "removed then appended, as a parent list always was");
+        n.retarget_edges(5, 9);
+        assert_eq!(n.edges, vec![out(9, "mine")], "the node already pointed at 9");
+        n.retarget_edges(42, 1);
+        assert_eq!(n.edges, vec![out(9, "mine")], "nothing pointed at 42");
+        assert!(n.remove_edges_to(9));
+        assert!(!n.remove_edges_to(9));
     }
 }

@@ -202,7 +202,7 @@ impl Proposal {
                 }
                 if patch.title.is_none()
                     && patch.desc.is_none()
-                    && patch.parents.is_none()
+                    && patch.edges.is_none()
                     && patch.properties.is_none()
                 {
                     return Err("update changes nothing".into());
@@ -271,7 +271,7 @@ impl Proposal {
                 form,
                 title: title.clone(),
                 desc: desc.clone(),
-                parents: parents.clone(),
+                edges: memb_core::edges_to(parents),
                 properties,
             },
             old,
@@ -397,7 +397,7 @@ mod tests {
                 title: "Synthetic topic".into(),
                 desc: "Synthetic description".into(),
                 form: Form::Topic,
-                parents: vec![],
+                edges: vec![],
                 properties: BTreeMap::new(),
             })
             .unwrap();
@@ -446,7 +446,7 @@ mod tests {
         ));
         let store = Store::open(&root).unwrap();
         let draft = |form, title: &str, parents: Vec<u64>| Draft {
-            title: title.into(), desc: "Synthetic description".into(), form, parents, properties: BTreeMap::new(),
+            title: title.into(), desc: "Synthetic description".into(), form, edges: memb_core::edges_to(&parents), properties: BTreeMap::new(),
         };
         let topic = store.remember(draft(Form::Topic, "Topic", vec![])).unwrap();
         let know = store.remember(draft(Form::Fact, "Knowledge", vec![topic.id])).unwrap();
