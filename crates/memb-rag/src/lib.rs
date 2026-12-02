@@ -9,25 +9,78 @@ pub use edges::{EdgeSearch, DEFAULT_EDGE_BOOST, DEFAULT_EDGE_FILL};
 #[cfg(test)]
 pub(crate) static TEST_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// What kept a search answer from being complete (T069). Each flag is raised by the code that
+/// does the cutting, so a reply can say so in fixed words. `embed_offline` generalises the T060
+/// keyword-only notice; the others are new.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Signals {
+    /// The answer is keyword matching only although an embedding backend was chosen (it was
+    /// unreachable, timed out or refused). Not raised when no backend was chosen or embeddings
+    /// are switched off: that lexical search is what was asked for.
+    pub embed_offline: bool,
+    /// Some nodes have no vector under the current text recipe yet (the T067 backfill is still
+    /// running, or has not started): they are ranked by an older vector or by keywords only.
+    pub embed_pending: bool,
+    /// The listing ran out of slots while arrows from listed nodes still led to nodes it did not
+    /// list (the parent fact of a claim, or a neighbour the edge fill would have added).
+    pub edges_capped: bool,
+    /// A fact the search started from has active claims that are not in the listing (the limit
+    /// per fact, or the slots, ran out).
+    pub claims_capped: bool,
+}
+
+impl Signals {
+    /// The fixed machine-readable flag names, in this order: the order of `degraded` in a reply.
+    pub const NAMES: [&'static str; 4] = ["embed_offline", "embed_pending", "edges_capped", "claims_capped"];
+
+    /// True exactly when some flag is raised.
+    pub fn partial(&self) -> bool {
+        self.embed_offline || self.embed_pending || self.edges_capped || self.claims_capped
+    }
+
+    /// The raised flags by name, in the fixed order of `NAMES`.
+    pub fn degraded(&self) -> Vec<&'static str> {
+        [self.embed_offline, self.embed_pending, self.edges_capped, self.claims_capped]
+            .iter()
+            .zip(Self::NAMES)
+            .filter_map(|(on, name)| on.then_some(name))
+            .collect()
+    }
+}
+
 thread_local! {
-    /// Set when the current search was answered by keyword matching only although an embedding
-    /// backend was chosen (it was unreachable, timed out or refused). Not set when no backend was
-    /// chosen or embeddings are switched off: that lexical search is what was asked for.
-    static FELL_BACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The flags of the search running on this thread (a background build runs on its own
+    /// thread and never touches them).
+    static SIGNALS: std::cell::Cell<Signals> = const { std::cell::Cell::new(Signals { embed_offline: false, embed_pending: false, edges_capped: false, claims_capped: false }) };
+}
+
+fn raise(f: impl FnOnce(&mut Signals)) {
+    SIGNALS.with(|s| {
+        let mut v = s.get();
+        f(&mut v);
+        s.set(v);
+    });
 }
 
 /// Answers lexically because the chosen embedding backend gave no vector, and remembers that.
 fn lexical_fallback(store: &Store, query: &str) -> Result<Vec<Node>, String> {
-    FELL_BACK.with(|f| f.set(true));
+    raise(|s| s.embed_offline = true);
     hybrid_search(store, query, None, &[])
+}
+
+/// `search`, plus what kept the answer from being complete (T069). A caller that shows the
+/// answer to a model or a person can say so.
+pub fn search_report(store: &Store, query: &str) -> Result<(Vec<Node>, Signals), String> {
+    SIGNALS.with(|s| s.set(Signals::default()));
+    let nodes = search(store, query);
+    let signals = SIGNALS.with(|s| s.replace(Signals::default()));
+    Ok((nodes?, signals))
 }
 
 /// `search`, plus whether the answer is keyword matching only because the embedding backend that
 /// was chosen was unavailable. A caller that shows the answer to a model or a person can say so.
 pub fn search_with_notice(store: &Store, query: &str) -> Result<(Vec<Node>, bool), String> {
-    FELL_BACK.with(|f| f.set(false));
-    let nodes = search(store, query)?;
-    Ok((nodes, FELL_BACK.with(|f| f.replace(false))))
+    search_report(store, query).map(|(nodes, signals)| (nodes, signals.embed_offline))
 }
 
 /// Embeddings are opt-in. Set MEMB_EMBED_PORT for a loopback server and
@@ -758,7 +811,14 @@ type NodeEmbedder = std::sync::Arc<dyn Fn(&[&Node]) -> Option<Vec<QuantizedVec>>
 /// still being built (the rest is found by lexical search until the build finishes).
 fn search_with_index(store: &Store, query: &str, q: &QuantizedVec, backend: Backend, hot: HotAnswer) -> Result<Vec<Node>, String> {
     match hot {
-        HotAnswer::Complete(index, _) | HotAnswer::Partial { vectors: index, .. } => fuse(store, query, Some(q), &index, true, backend),
+        HotAnswer::Complete(index, _) => fuse(store, query, Some(q), &index, true, backend),
+        HotAnswer::Partial { vectors: index, embedded, total, .. } => {
+            // Some nodes have no vector under the current recipe yet (T069).
+            if embedded < total {
+                raise(|s| s.embed_pending = true);
+            }
+            fuse(store, query, Some(q), &index, true, backend)
+        }
     }
 }
 
@@ -965,7 +1025,12 @@ fn fuse_edges(
         None => lexical.iter().copied().collect(),
     };
     let adj = edges::adjacency(store, &all, version);
-    Ok(edges::select(&all, &adj, &base, es, top_k))
+    let (nodes, caps) = edges::select_report(&all, &adj, &base, es, top_k);
+    raise(|s| {
+        s.edges_capped |= caps.edges;
+        s.claims_capped |= caps.claims;
+    });
+    Ok(nodes)
 }
 
 /// How the lexical list, the vector list and the graph edges are combined into one ranking.
@@ -1094,7 +1159,12 @@ fn fuse_with_params(
     } else {
         lexical.into_iter().take(top_k).map(|(id, _)| id).collect()
     };
-    store.expand_one_hop(&fused_seeds, 8.max(top_k))
+    let (nodes, caps) = store.expand_one_hop_capped(&fused_seeds, 8.max(top_k))?;
+    raise(|s| {
+        s.edges_capped |= caps.edges;
+        s.claims_capped |= caps.claims;
+    });
+    Ok(nodes)
 }
 
 #[cfg(test)]
@@ -2304,5 +2374,58 @@ mod tests {
         store.update(topic, memb_core::NodePatch { title: Some("storage layer".into()), ..Default::default() }).unwrap();
         hot_set_batch_with(&store, tag, TextRecipe::Edges, counting(calls.clone())).unwrap().unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 7, "the topic's own text changed and each of the six facts now says `about storage layer`");
+    }
+}
+
+#[cfg(test)]
+mod signal_tests {
+    use super::*;
+
+    #[test]
+    fn the_flags_are_partial_exactly_when_one_is_raised_and_listed_in_the_fixed_order() {
+        let clean = Signals::default();
+        assert!(!clean.partial());
+        assert!(clean.degraded().is_empty());
+        let all = Signals { embed_offline: true, embed_pending: true, edges_capped: true, claims_capped: true };
+        assert!(all.partial());
+        assert_eq!(all.degraded(), Signals::NAMES.to_vec());
+        for (i, name) in Signals::NAMES.iter().enumerate() {
+            let mut one = Signals::default();
+            match i {
+                0 => one.embed_offline = true,
+                1 => one.embed_pending = true,
+                2 => one.edges_capped = true,
+                _ => one.claims_capped = true,
+            }
+            assert!(one.partial());
+            assert_eq!(one.degraded(), vec![*name]);
+        }
+    }
+
+    #[test]
+    fn a_report_starts_clean_each_time_and_reports_the_fallback_flag() {
+        let _guard = TEST_ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("memb-rag-signals-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir).unwrap();
+        let saved: Vec<_> = ["MEMB_EMBED_DISABLE", "MEMB_GEMMA_MODEL_DIR", "MEMB_EMBED_PORT"].iter().map(|n| (n, std::env::var_os(n))).collect();
+        // a flag left over from an earlier search on this thread must not leak into the next report
+        raise(|s| s.embed_pending = true);
+        std::env::set_var("MEMB_EMBED_DISABLE", "1");
+        let (_, signals) = search_report(&store, "anything").unwrap();
+        assert_eq!(signals, Signals::default());
+        // a chosen model folder that does not exist: keyword matching only, and the report says so
+        std::env::remove_var("MEMB_EMBED_DISABLE");
+        std::env::set_var("MEMB_GEMMA_MODEL_DIR", dir.join("no-such-folder"));
+        let (_, signals) = search_report(&store, "anything").unwrap();
+        assert_eq!(signals.degraded(), vec!["embed_offline"]);
+        assert_eq!(search_with_notice(&store, "anything").unwrap().1, true);
+        for (n, v) in saved {
+            match v {
+                Some(v) => std::env::set_var(n, v),
+                None => std::env::remove_var(n),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

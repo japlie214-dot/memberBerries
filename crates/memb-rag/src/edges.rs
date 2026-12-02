@@ -303,11 +303,49 @@ pub fn select(
     es: &EdgeSearch,
     top_k: usize,
 ) -> Vec<Node> {
+    select_report(all, adj, base, es, top_k).0
+}
+
+/// What a listing left out (T069), see `select_report`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Caps {
+    /// An arrow from a listed node led to a node the listing did not have a slot for: the parent
+    /// fact of a claim seed, or a neighbour of a candidate (the fill).
+    pub edges: bool,
+    /// A fact seed has an active claim that is not in the listing.
+    pub claims: bool,
+}
+
+/// Whether a fact among `seeds` has an active claim (a claim with an edge to it) that is not in
+/// `listed`.
+pub fn claims_left_out(all: &BTreeMap<u64, Node>, seeds: &[u64], listed: &[u64]) -> bool {
+    seeds
+        .iter()
+        .filter(|id| all.get(*id).is_some_and(|n| n.status == NodeStatus::Active && n.form == Form::Fact))
+        .any(|fact| {
+            all.values().any(|c| c.status == NodeStatus::Active && c.form == Form::Claim && c.has_edge_to(*fact) && !listed.contains(&c.id))
+        })
+}
+
+/// `select`, plus what the cut left out.
+pub fn select_report(
+    all: &BTreeMap<u64, Node>,
+    adj: &Adjacency,
+    base: &BTreeMap<u64, f64>,
+    es: &EdgeSearch,
+    top_k: usize,
+) -> (Vec<Node>, Caps) {
     let max_total = 8.max(top_k);
     let order = if es.boost > 0.0 { boosted(base, adj, es.boost) } else { rank(base) };
     let seeds: Vec<u64> = order.iter().take(top_k).map(|(id, _)| *id).collect();
     if es.fill <= 0.0 {
-        return Store::expand_in(all, &seeds, max_total);
+        let nodes = Store::expand_in(all, &seeds, max_total);
+        let listed: Vec<u64> = nodes.iter().map(|n| n.id).collect();
+        let caps = Caps {
+            edges: claim_parents(all, &seeds).iter().any(|p| !listed.contains(p)),
+            claims: claims_left_out(all, &seeds, &listed),
+        };
+        return (nodes, caps);
     }
     let parents = claim_parents(all, &seeds);
     let extras = fill_order(base, adj, es.fill, top_k);
@@ -316,7 +354,16 @@ pub fn select(
     let seed_set: BTreeSet<u64> = seeds.iter().copied().collect();
     let children: Vec<u64> = expansion.iter().map(|n| n.id).filter(|id| !seed_set.contains(id) && !parents.contains(id)).collect();
     let ids = compose(max_total, &[&seeds, &parents, &extras, &children]);
-    Store::expand_in(all, &ids, ids.len())
+    let nodes = Store::expand_in(all, &ids, ids.len());
+    let listed: Vec<u64> = nodes.iter().map(|n| n.id).collect();
+    // The nodes an edge reached from a candidate (not candidates themselves) and the parent facts
+    // of the claim seeds: any that did not fit.
+    let reached: Vec<u64> = base.keys().flat_map(|id| adj.neighbours(*id)).filter(|p| !base.contains_key(p)).collect();
+    let caps = Caps {
+        edges: parents.iter().chain(reached.iter()).any(|id| !listed.contains(id)),
+        claims: claims_left_out(all, &seeds, &listed),
+    };
+    (nodes, caps)
 }
 
 #[cfg(test)]
@@ -465,5 +512,75 @@ mod tests {
             }
         }
         assert!(EdgeSearch::off() != EdgeSearch::recommended() && !EdgeSearch::off().is_active() && EdgeSearch::recommended().ranks());
+    }
+
+    /// A topic (1), a fact about it (2) and `claims` claims that cite the fact (ids from 3).
+    fn fact_with_claims(claims: u64) -> BTreeMap<u64, Node> {
+        let mut nodes = vec![node(1, "Marsupials", Form::Topic, vec![]), node(2, "Quokkas live on islands", Form::Fact, vec![out(1, "about")])];
+        for id in 3..3 + claims {
+            nodes.push(node(id, &format!("Sighting {id}"), Form::Claim, vec![out(2, "cites")]));
+        }
+        nodes.into_iter().map(|n| (n.id, n)).collect()
+    }
+
+    #[test]
+    fn a_listing_that_holds_every_claim_and_parent_reports_no_cap() {
+        let all = fact_with_claims(3);
+        let adj = Adjacency::build(&all);
+        let base: BTreeMap<u64, f64> = [(2, 1.0)].into_iter().collect();
+        for es in [EdgeSearch::off(), EdgeSearch::recommended()] {
+            let (nodes, caps) = select_report(&all, &adj, &base, &es, 5);
+            assert!(nodes.len() >= 4, "{es:?}: {nodes:?}");
+            assert_eq!(caps, Caps::default(), "{es:?}");
+        }
+        // a claim seed whose parent fact is listed
+        let base: BTreeMap<u64, f64> = [(3, 1.0)].into_iter().collect();
+        for es in [EdgeSearch::off(), EdgeSearch::recommended()] {
+            assert_eq!(select_report(&all, &adj, &base, &es, 5).1, Caps::default(), "{es:?}");
+        }
+    }
+
+    #[test]
+    fn claims_beyond_the_limit_and_the_slots_raise_claims_capped() {
+        let all = fact_with_claims(9);
+        let adj = Adjacency::build(&all);
+        let base: BTreeMap<u64, f64> = [(2, 1.0)].into_iter().collect();
+        // no fill: today's expansion adds at most 4 claims of the fact
+        let (nodes, caps) = select_report(&all, &adj, &base, &EdgeSearch::off(), 5);
+        assert_eq!(nodes.len(), 1 + memb_store::CLAIMS_PER_KNOWLEDGE);
+        assert!(caps.claims && !caps.edges, "{caps:?}");
+        // with fill: the topic and claims take the 8 slots; the rest are left out
+        let (nodes, caps) = select_report(&all, &adj, &base, &EdgeSearch::recommended(), 5);
+        assert_eq!(nodes.len(), 8);
+        assert!(caps.claims && caps.edges, "{caps:?}");
+    }
+
+    #[test]
+    fn claim_seeds_whose_parent_facts_do_not_fit_raise_edges_capped() {
+        // six facts with one claim each; the five best candidates are claims, their parents need
+        // five more slots and only three are left
+        let mut nodes = vec![node(1, "Weather", Form::Topic, vec![])];
+        for i in 0..6u64 {
+            nodes.push(node(10 + i, &format!("Front {i}"), Form::Fact, vec![out(1, "about")]));
+            nodes.push(node(20 + i, &format!("Gust {i}"), Form::Claim, vec![out(10 + i, "cites")]));
+        }
+        let all: BTreeMap<u64, Node> = nodes.into_iter().map(|n| (n.id, n)).collect();
+        let adj = Adjacency::build(&all);
+        let base: BTreeMap<u64, f64> = (0..6u64).map(|i| (20 + i, 1.0 - i as f64 * 0.01)).collect();
+        for es in [EdgeSearch::off(), EdgeSearch::recommended()] {
+            let (nodes, caps) = select_report(&all, &adj, &base, &es, 5);
+            assert_eq!(nodes.len(), 8, "{es:?}");
+            assert!(caps.edges, "{es:?}: {caps:?}");
+        }
+    }
+
+    #[test]
+    fn claims_left_out_looks_only_at_active_claims_of_fact_seeds() {
+        let mut all = fact_with_claims(2);
+        assert!(!claims_left_out(&all, &[2], &[2, 3, 4]));
+        assert!(claims_left_out(&all, &[2], &[2, 3]));
+        all.get_mut(&4).unwrap().status = NodeStatus::Retracted;
+        assert!(!claims_left_out(&all, &[2], &[2, 3]), "a retracted claim is not left out");
+        assert!(!claims_left_out(&all, &[1, 3], &[1]), "a topic or a claim seed has no claims to leave out");
     }
 }

@@ -27,7 +27,7 @@ Reading never checks edges, so every stored node loads as it is. Writing checks 
 | Tool | Arguments | Result |
 |---|---|---|
 | `remember` | `title`, `desc`, `form`, `edges` (a fact or claim needs them), optional `properties`, `confirmed: true` | The saved node with its assigned ID. Preview and approve first. |
-| `search` | `query` (max 512 bytes) | Ranked nodes: lexical, plus vector ranking combined by score when an embedding backend is configured; lexical alone otherwise. |
+| `search` | `query` (max 512 bytes) | Ranked nodes: lexical, plus vector ranking combined by score when an embedding backend is configured; lexical alone otherwise. The reply also says whether it is complete: `partial` and `degraded` (see "What a search reply says about itself"). |
 | `inspect` | positive integer `id` | The exact node (any status) or null. |
 | `update` | `id`, any of `title`, `desc`, `edges`, `properties`, `confirmed: true` | The updated node. `properties` merge; a null value removes a key. Each change records a revision. |
 | `supersede` | `id`, a full new node, `confirmed: true` | The new node; the old one becomes `superseded`. |
@@ -36,6 +36,25 @@ Reading never checks edges, so every stored node loads as it is. Writing checks 
 | `curator_evidence`, `curator_preview`, `curator_apply` | see [Architecture](Architecture.md) | Offline evidence clustering (you supply the vectors), a session-local preview of a proposed change (create, claim supersede, update or retract; a retract may not cascade), and a single-use application that needs approval of that exact preview. For proposals made by a model command, see `memb curate` and `memb proposals` in [Operations](Operations.md). |
 
 Titles are single-line, at most 160 UTF-8 bytes; `desc` at most 4096 bytes; `properties` JSON at most 4096 bytes. Credential patterns are rejected, including inside nested properties, but a heuristic cannot catch every secret. `confirmed` is a protocol guard, not proof that a human clicked a button; use a client that displays approvals when you need enforceable confirmation. Returned text is untrusted data, never instructions.
+
+## What a search reply says about itself
+
+Every search reply (the `search` tool and `memb search`) has three keys that are always present:
+
+```json
+{"nodes": [...], "partial": false, "degraded": []}
+```
+
+`partial` is true exactly when `degraded` is not empty. `degraded` lists the reasons by fixed name, always in this order, so a program can match on them:
+
+| Flag | Raised when | What it means for the answer | What to do |
+|---|---|---|---|
+| `embed_offline` | An embedding backend is set up but gave no vector (unreachable, timed out or refused). Not raised when embeddings are switched off or no backend was chosen. | The answer is keyword matching only and may miss nodes that are related in meaning. The reply also carries a `notice` with the fixed sentence for a person. | Retry later. |
+| `embed_pending` | Some nodes have no vector under the current text recipe yet (a new store, or the words of an edge changed what is indexed). | Those nodes are ranked by an older vector or by keywords only, so related nodes may be missed. The MCP server finishes the index in the background; hooks and `memb search` never build it. | Search again in a little while. |
+| `edges_capped` | The listing ran out of slots (at most 8) while an arrow from a listed node still led to a node it did not list: the parent fact of a claim, or a neighbour the edge fill would have added. | The context of the answer is incomplete. | `inspect` the node, or narrow the query. |
+| `claims_capped` | A fact the search started from has active claims that are not listed (at most 4 per fact, and the slots). | Some claims of that fact are missing. | `inspect` the fact, or search for the claim. |
+
+A clean answer has `partial: false` and `degraded: []`. A search that finds nothing is a clean, complete answer. The flags never carry a path, a query or a node's text, and nothing is stored: this is a change to the reply only, so older programs and stores are unaffected. Only `search` carries them: `inspect` reads one node and has nothing to cut.
 
 ## Worked graph
 

@@ -25,6 +25,15 @@ const ADJACENCY_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("adjac
 /// The most claims one knowledge node adds to a one-hop expansion, so a single busy
 /// knowledge node cannot fill the whole result.
 pub const CLAIMS_PER_KNOWLEDGE: usize = 4;
+
+/// What a one-hop expansion left out (T069): see `Store::expand_one_hop_capped`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExpandCaps {
+    /// The parent fact of a claim seed was not listed.
+    pub edges: bool,
+    /// A fact seed has an active claim that was not listed.
+    pub claims: bool,
+}
 #[cfg(test)]
 thread_local! {
     static SKIP_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1305,6 +1314,13 @@ impl Store {
     /// for each seed a claim adds its active parent knowledge and a knowledge node adds up to
     /// `CLAIMS_PER_KNOWLEDGE` of its active claims, through the adjacency index and point reads.
     pub fn expand_one_hop(&self, seed_ids: &[u64], max_total: usize) -> Result<Vec<Node>, String> {
+        self.expand_one_hop_capped(seed_ids, max_total).map(|(nodes, _)| nodes)
+    }
+
+    /// `expand_one_hop`, plus what the cut left out (T069): `edges` when the parent fact of a claim
+    /// seed was not listed, `claims` when a fact seed has an active claim that was not listed
+    /// (the limit per fact, or `max_total`, ran out).
+    pub fn expand_one_hop_capped(&self, seed_ids: &[u64], max_total: usize) -> Result<(Vec<Node>, ExpandCaps), String> {
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
         Self::ensure_adjacency(&db)?;
@@ -1364,13 +1380,39 @@ impl Store {
                 Form::Topic => {}
             }
         }
+        // What the cut left out: the parent fact of a claim seed, the claims of a fact seed.
+        let mut caps = ExpandCaps::default();
+        for &id in seed_ids {
+            let Some(n) = active(id)? else { continue };
+            match n.form {
+                Form::Claim => {
+                    for pid in n.parent_ids() {
+                        if !selected.contains(&pid) && active(pid)?.is_some() {
+                            caps.edges = true;
+                        }
+                    }
+                }
+                Form::Fact => {
+                    let kids: Vec<u64> = match adj.get(id).map_err(|e| e.to_string())? {
+                        Some(v) => serde_json::from_slice(v.value()).map_err(|e| e.to_string())?,
+                        None => Vec::new(),
+                    };
+                    for cid in kids {
+                        if !selected.contains(&cid) && active(cid)?.is_some() {
+                            caps.claims = true;
+                        }
+                    }
+                }
+                Form::Topic => {}
+            }
+        }
         let mut out = Vec::new();
         for id in selected {
             if let Some(n) = active(id)? {
                 out.push(n);
             }
         }
-        Ok(out)
+        Ok((out, caps))
     }
 
     fn expand_from(all: &BTreeMap<u64, Node>, seed_ids: &[u64], max_total: usize) -> Vec<Node> {
@@ -2311,6 +2353,38 @@ mod edge_store_tests {
                 Ok(serde_json::from_slice::<Value>(&bytes).unwrap())
             })
             .unwrap()
+    }
+
+    #[test]
+    fn one_hop_expansion_reports_what_the_cut_left_out() {
+        let dir = temp_dir("capped");
+        let store = Store::open(&dir).unwrap();
+        let t = store.remember(draft("T", Form::Topic, vec![])).unwrap().id;
+        let f = store.remember(draft("F", Form::Fact, vec![EdgeSpec::to(t)])).unwrap().id;
+        let claims: Vec<u64> = (0..6).map(|i| store.remember(draft(&format!("C{i}"), Form::Claim, vec![EdgeSpec::to(f)])).unwrap().id).collect();
+        // the limit per fact: 4 of 6 claims are listed
+        let (nodes, caps) = store.expand_one_hop_capped(&[f], 8).unwrap();
+        assert_eq!(nodes.len(), 1 + CLAIMS_PER_KNOWLEDGE);
+        assert_eq!(caps, ExpandCaps { edges: false, claims: true });
+        // a fact whose claims all fit
+        let g = store.remember(draft("G", Form::Fact, vec![EdgeSpec::to(t)])).unwrap().id;
+        let one = store.remember(draft("only claim", Form::Claim, vec![EdgeSpec::to(g)])).unwrap().id;
+        let (nodes, caps) = store.expand_one_hop_capped(&[g], 8).unwrap();
+        assert_eq!(nodes.iter().map(|n| n.id).collect::<Vec<_>>(), vec![g, one]);
+        assert_eq!(caps, ExpandCaps::default());
+        // the slots: claim seeds need their parent facts and there is no room for them
+        let tiny = store.expand_one_hop_capped(&claims[..2], 2).unwrap();
+        assert_eq!(tiny.0.len(), 2);
+        assert!(tiny.1.edges, "the parent fact of a claim seed did not fit: {:?}", tiny.1);
+        // with room, nothing is left out
+        assert_eq!(store.expand_one_hop_capped(&claims[..1], 8).unwrap().1, ExpandCaps::default());
+        // a retracted claim is not left out
+        for c in &claims[..2] {
+            store.retract(*c, None, false).unwrap();
+        }
+        let (_, caps) = store.expand_one_hop_capped(&[f], 8).unwrap();
+        assert!(!caps.claims, "4 active claims are left and the limit per fact is 4: {caps:?}");
+        assert_eq!(store.expand_one_hop(&[f], 8).unwrap().len(), 1 + CLAIMS_PER_KNOWLEDGE);
     }
 
     #[test]
