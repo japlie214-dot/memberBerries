@@ -91,6 +91,35 @@ fn storage_limit_from_config_is_enforced_through_mcp() {
 }
 
 #[test]
+fn the_edge_search_settings_are_listed_set_read_validated_and_unset_by_memb_config() {
+    let dir = Dir::new("edge-search", None);
+    let run = |args: &[&str]| dir.command(args).output().unwrap();
+    let get = |key: &str| String::from_utf8_lossy(&run(&["config", "get", key]).stdout).trim().to_string();
+    let list = String::from_utf8_lossy(&run(&["config", "list"]).stdout).to_string();
+    for key in ["retrieval.edge_boost", "retrieval.edge_fill", "retrieval.edge_text"] {
+        assert!(list.contains(key), "`memb config list` shows {key}: {list}");
+    }
+    assert_eq!((get("retrieval.edge_boost"), get("retrieval.edge_fill"), get("retrieval.edge_text")), ("0.3".into(), "0.5".into(), "true".into()));
+    // A whole 0 turns a layer off; the file keeps the typed value and the search reads it.
+    for (key, value) in [("retrieval.edge_boost", "0"), ("retrieval.edge_fill", "0"), ("retrieval.edge_text", "false")] {
+        let set = run(&["config", "set", key, value]);
+        assert!(set.status.success(), "{key}: {}", String::from_utf8_lossy(&set.stderr));
+    }
+    assert_eq!((get("retrieval.edge_boost"), get("retrieval.edge_fill"), get("retrieval.edge_text")), ("0".into(), "0".into(), "false".into()));
+    // A value out of range is refused and the file is left as it was.
+    let before = std::fs::read_to_string(dir.0.join("config.toml")).unwrap();
+    let bad = run(&["config", "set", "retrieval.edge_boost", "1.5"]);
+    assert!(!bad.status.success(), "a weight above 1 is refused");
+    assert_eq!(std::fs::read_to_string(dir.0.join("config.toml")).unwrap(), before);
+    // Unset returns each setting to its default.
+    for key in ["retrieval.edge_boost", "retrieval.edge_fill", "retrieval.edge_text"] {
+        assert!(run(&["config", "unset", key]).status.success());
+    }
+    assert_eq!((get("retrieval.edge_boost"), get("retrieval.edge_fill"), get("retrieval.edge_text")), ("0.3".into(), "0.5".into(), "true".into()));
+    std::fs::remove_dir_all(&dir.0).ok();
+}
+
+#[test]
 fn the_old_max_notes_setting_still_loads_and_memb_config_replaces_it_with_max_nodes() {
     // A config.toml written before 0.24.0 names the limit `max_notes`: it still applies, through mcp too.
     let old = Dir::new("old-max-notes", Some("[storage]

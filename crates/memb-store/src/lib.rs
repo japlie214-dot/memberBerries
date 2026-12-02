@@ -1049,10 +1049,33 @@ impl Store {
     /// so an incidental overlap with a long paraphrased question stays low.
     pub fn search_lexical_scored(&self, query: &str, limit: usize) -> Result<Vec<(u64, f64)>, String> {
         let all = self.load_all_nodes()?;
-        Self::lexical_scored(&all, query, limit)
+        Self::lexical_scored(&all, query, limit, None)
     }
 
-    fn lexical_scored(all: &BTreeMap<u64, Node>, query: &str, limit: usize) -> Result<Vec<(u64, f64)>, String> {
+    /// `search_lexical_scored` over nodes the caller has loaded already, with optional extra
+    /// text per node id that counts as part of that node's description (the words of its own
+    /// out-edges, which the search layer indexes next to the stored text; nothing is stored).
+    pub fn lexical_scored_in(
+        all: &BTreeMap<u64, Node>,
+        query: &str,
+        limit: usize,
+        extra: Option<&BTreeMap<u64, String>>,
+    ) -> Result<Vec<(u64, f64)>, String> {
+        Self::lexical_scored(all, query, limit, extra)
+    }
+
+    /// `expand_one_hop` over nodes the caller has loaded already (no database access): the seeds,
+    /// then the parents of claim seeds and the first claims of fact seeds, up to `max_total`.
+    pub fn expand_in(all: &BTreeMap<u64, Node>, seed_ids: &[u64], max_total: usize) -> Vec<Node> {
+        Self::expand_from(all, seed_ids, max_total)
+    }
+
+    fn lexical_scored(
+        all: &BTreeMap<u64, Node>,
+        query: &str,
+        limit: usize,
+        extra: Option<&BTreeMap<u64, String>>,
+    ) -> Result<Vec<(u64, f64)>, String> {
         let q = validate_query(query).map_err(|e| e.to_string())?;
         let all_terms = tokenize(&q);
         let content: BTreeSet<String> = all_terms.iter().filter(|t| !is_stop_word(t)).cloned().collect();
@@ -1060,7 +1083,13 @@ impl Store {
         let active: Vec<(&Node, BTreeSet<String>, BTreeSet<String>)> = all
             .values()
             .filter(|n| n.status == NodeStatus::Active)
-            .map(|n| (n, tokenize(&n.title), tokenize(&n.desc)))
+            .map(|n| {
+                let mut desc = tokenize(&n.desc);
+                if let Some(more) = extra.and_then(|m| m.get(&n.id)) {
+                    desc.extend(tokenize(more));
+                }
+                (n, tokenize(&n.title), desc)
+            })
             .collect();
         let n_nodes = active.len() as f64;
         let idf: BTreeMap<&String, f64> = terms
@@ -1383,7 +1412,7 @@ impl Store {
 
     pub fn search(&self, query: &str) -> Result<Vec<Node>, String> {
         let all = self.load_all_nodes()?;
-        let direct: Vec<u64> = Self::lexical_scored(&all, query, 5)?.into_iter().map(|(id, _)| id).collect();
+        let direct: Vec<u64> = Self::lexical_scored(&all, query, 5, None)?.into_iter().map(|(id, _)| id).collect();
         Ok(Self::expand_from(&all, &direct, 8))
     }
 

@@ -413,8 +413,10 @@ fn main() {
     #[cfg(windows)]
     let _job = memb_win::attach_job_object_2gb_cap().ok();
     start_resource_governor();
-    // Long-lived, so a search that finds the vector index missing answers at once and builds it
-    // in the background instead of waiting for it (T036); hooks and the CLI never build.
+    // Reached only by `memb mcp`: every other command returned above or exited with the usage
+    // line. Long-lived, so a search that finds the vector index missing answers at once and
+    // builds it in the background instead of waiting for it (T036); hooks, the CLI, the web
+    // viewer and the daemon never get here (tests/background_build.rs holds this).
     memb_rag::set_background_build(true);
     if run().is_err() {
         eprintln!("memb: invalid startup configuration or stdio failure");

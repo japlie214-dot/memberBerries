@@ -1,6 +1,6 @@
 # Phase coverage and retirement gate
 
-This is a requirements ledger, not a release claim. **Implemented** means the current (workspace 0.25.0) implementation exists; native host verification is separate. **Replaced** means the design intention is addressed differently. **Open** means the phase software and nodes must be retained until implementation or an approved disposition.
+This is a requirements ledger, not a release claim. **Implemented** means the current (workspace 0.26.0) implementation exists; native host verification is separate. **Replaced** means the design intention is addressed differently. **Open** means the phase software and nodes must be retained until implementation or an approved disposition.
 
 | Source | Requirement | Current disposition |
 |---|---|---|
@@ -65,6 +65,7 @@ On 2026-11-30 the user approved, in chat, every remaining difference listed belo
 | 26 | Raw scroll chunks have no deletion lifecycle: expiry does not delete them | Raw chunks stay as the audit trail for drill-down; their growth is not measured or bounded | **Approved 2026-12-01** (T048, "accept both") |
 | 27 | A retraction cannot carry its source chunk on the node itself; the proposal record holds the source | The proposal record is already the audit trail for the retraction | **Approved 2026-12-01** (T048, "accept both") |
 | 28 | Edges: the directions `in` and `both` and several labels on one pair are in the model and the stored form, but the built-in forms accept only `out` edges and one edge per target; incoming edges are found by scanning the nodes, with no index of their own | The built-in rules are one outgoing slot each (T062 design, section 3); the other directions are for custom forms (T062 P1). Read never validates edges, so a store migrated from a v1 project file may hold nodes that break the built-in rules: `memb graph check` lists them | **Design decision, not yet reviewed as a ledger departure** |
+| 29 | Edge-aware search ships three layers (boost along the arrow 0.3, scored fill 0.5 added to the old expansion, `label peer-title` of a node's own out-edges in the indexed text) with three settings; incoming-edge text, two-hop expansion and `follow` or `depth` arguments are not built, and the boost never goes against the arrow. Measured on synthetic text only; the `needs` and `related` classes can exist in a real store only with the custom forms of T062 | The T066 spike measured each mechanism (`evidence/spike-edge-aware-search.md`) and the real implementation reproduces it (`evidence/t067-edge-aware-search.md`); incoming-edge text needs a write-amplification answer, the others added nothing. With the three settings off the search is exactly that of 0.25.0 | **Design decision, not yet reviewed as a ledger departure** |
 
 Query truncation is not a departure: it was changed to 512 tokens at the user's request (see the EmbeddingGemma row above).
 

@@ -116,11 +116,26 @@ pub struct Retrieval {
     /// A vector match with a cosine at or below this is dropped. Unset: the default of the
     /// embedding backend in use (measured per backend, see `memb_rag::default_score_floor`).
     pub score_floor: Option<f64>,
+    /// Share of a candidate's score passed along an arrow to the nodes it points at (never
+    /// against the arrow). 0 turns the boost off.
+    pub edge_boost: f64,
+    /// Weight of an edge neighbour when the slots after the seeds are filled. 0 turns the fill off.
+    pub edge_fill: f64,
+    /// Whether the words of a node's own out-edges (`label peer-title`) are indexed with the node.
+    /// Turning it off, with both weights at 0, gives the search of 0.25.0 exactly.
+    pub edge_text: bool,
 }
 
 impl Default for Retrieval {
     fn default() -> Self {
-        Self { max_inject_tokens: 750, top_k: memb_rag::DEFAULT_TOP_K, score_floor: None }
+        Self {
+            max_inject_tokens: 750,
+            top_k: memb_rag::DEFAULT_TOP_K,
+            score_floor: None,
+            edge_boost: memb_rag::DEFAULT_EDGE_BOOST,
+            edge_fill: memb_rag::DEFAULT_EDGE_FILL,
+            edge_text: true,
+        }
     }
 }
 
@@ -382,6 +397,8 @@ impl Config {
         if let Some(floor) = r.score_floor {
             within("retrieval.score_floor", floor, 0.0, 0.95)?;
         }
+        within("retrieval.edge_boost", r.edge_boost, 0.0, 1.0)?;
+        within("retrieval.edge_fill", r.edge_fill, 0.0, 1.0)?;
         let d = &self.scheduler;
         within("scheduler.routine_wib_hour", d.routine_wib_hour, 0, 23)?;
         within("scheduler.routine_wib_minute", d.routine_wib_minute, 0, 59)?;
@@ -434,7 +451,12 @@ impl Config {
     pub fn apply_retrieval_env(&self) {
         let r = &self.retrieval;
         // An unset floor is not exported: the search picks the default of the backend it used.
-        let mut settings = vec![("MEMB_RETRIEVAL_TOP_K", r.top_k.to_string())];
+        let mut settings = vec![
+            ("MEMB_RETRIEVAL_TOP_K", r.top_k.to_string()),
+            ("MEMB_RETRIEVAL_EDGE_BOOST", r.edge_boost.to_string()),
+            ("MEMB_RETRIEVAL_EDGE_FILL", r.edge_fill.to_string()),
+            ("MEMB_RETRIEVAL_EDGE_TEXT", r.edge_text.to_string()),
+        ];
         if let Some(floor) = r.score_floor {
             settings.push(("MEMB_RETRIEVAL_SCORE_FLOOR", floor.to_string()));
         }
@@ -670,6 +692,39 @@ model = \"m;DROP\"
         }
         assert!(Config::parse("[scroll]\nmax_messages = 20\nretain_tail = 10\n[scheduler]\nidle_sweep_min_messages = 11\n").is_ok());
         assert!(Config::parse("[scheduler]\nroutine_wib_hour = 0\nroutine_wib_minute = 0\n").is_ok());
+    }
+
+    #[test]
+    fn the_edge_search_settings_default_validate_export_and_never_override_the_environment() {
+        let d = Config::default();
+        assert_eq!((d.retrieval.edge_boost, d.retrieval.edge_fill, d.retrieval.edge_text), (0.3, 0.5, true), "the defaults the T066 spike recommended");
+        let c = Config::parse("[retrieval]\nedge_boost = 0\nedge_fill = 0.8\nedge_text = false\n").unwrap();
+        assert_eq!((c.retrieval.edge_boost, c.retrieval.edge_fill, c.retrieval.edge_text), (0.0, 0.8, false), "a whole 0 is a valid weight and turns the layer off");
+        for bad in ["edge_boost = 1.5", "edge_boost = -0.1", "edge_fill = 2", "edge_text = 3"] {
+            assert!(Config::parse(&format!("[retrieval]\n{bad}\n")).is_err(), "{bad}");
+        }
+        with_clean_env(|| {
+            let names = ["MEMB_RETRIEVAL_EDGE_BOOST", "MEMB_RETRIEVAL_EDGE_FILL", "MEMB_RETRIEVAL_EDGE_TEXT"];
+            let saved: Vec<_> = names.iter().map(std::env::var_os).collect();
+            for n in names {
+                std::env::remove_var(n);
+            }
+            c.apply_retrieval_env();
+            assert_eq!(std::env::var("MEMB_RETRIEVAL_EDGE_BOOST").unwrap(), "0");
+            assert_eq!(std::env::var("MEMB_RETRIEVAL_EDGE_FILL").unwrap(), "0.8");
+            assert_eq!(std::env::var("MEMB_RETRIEVAL_EDGE_TEXT").unwrap(), "false");
+            let search = memb_rag::EdgeSearch::from_env();
+            assert_eq!((search.boost, search.fill, search.text), (0.0, 0.8, false), "the search reads what the config exported");
+            std::env::set_var("MEMB_RETRIEVAL_EDGE_FILL", "0.1");
+            Config::default().apply_retrieval_env();
+            assert_eq!(std::env::var("MEMB_RETRIEVAL_EDGE_FILL").unwrap(), "0.1", "the environment wins");
+            for (n, v) in names.iter().zip(saved) {
+                match v {
+                    Some(v) => std::env::set_var(n, v),
+                    None => std::env::remove_var(n),
+                }
+            }
+        });
     }
 
     #[test]

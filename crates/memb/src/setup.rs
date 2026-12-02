@@ -193,6 +193,9 @@ const KEYS: &[(&str, Getter)] = &[
     ("retrieval.max_inject_tokens", |c: &Config| c.retrieval.max_inject_tokens.to_string()),
     ("retrieval.top_k", |c: &Config| c.retrieval.top_k.to_string()),
     ("retrieval.score_floor", |c: &Config| opt(&c.retrieval.score_floor)),
+    ("retrieval.edge_boost", |c: &Config| c.retrieval.edge_boost.to_string()),
+    ("retrieval.edge_fill", |c: &Config| c.retrieval.edge_fill.to_string()),
+    ("retrieval.edge_text", |c: &Config| c.retrieval.edge_text.to_string()),
 ];
 
 /// Settings that were renamed: the old spelling is still accepted by `memb config` and in config.toml.

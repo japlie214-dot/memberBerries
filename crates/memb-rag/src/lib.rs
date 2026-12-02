@@ -2,6 +2,13 @@ use memb_core::Node;
 use memb_embed::QuantizedVec;
 use memb_store::Store;
 
+pub mod edges;
+pub use edges::{EdgeSearch, DEFAULT_EDGE_BOOST, DEFAULT_EDGE_FILL};
+
+/// The tests that change the process environment hold this lock.
+#[cfg(test)]
+pub(crate) static TEST_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 thread_local! {
     /// Set when the current search was answered by keyword matching only although an embedding
     /// backend was chosen (it was unreachable, timed out or refused). Not set when no backend was
@@ -336,7 +343,7 @@ fn search_with_snowflake(
         let texts: Vec<String> = nodes.iter().map(|n| memb_embed::snowflake::document_text(&n.title, &n.desc)).collect();
         embed_snowflake(&client, &texts, mrl).ok().filter(|v| v.iter().all(|x| x.data.len() == width))
     });
-    search_with_index(store, query, &q, Backend::Snowflake, hot_set_nowait(store, &tag, embed)?)
+    search_with_index(store, query, &q, Backend::Snowflake, hot_set_nowait_with(store, &tag, TextRecipe::from_env(), embed)?)
 }
 
 /// What a node is embedded as by the active backend, with the tag of the vector.
@@ -449,24 +456,82 @@ pub fn hot_set(
 pub fn hot_set_batch(
     store: &Store,
     tag: &str,
+    embed_docs: impl FnMut(&[&Node]) -> Option<Vec<QuantizedVec>>,
+) -> Result<Option<(HotVectors, HotSource)>, String> {
+    hot_set_batch_with(store, tag, TextRecipe::Plain, embed_docs)
+}
+
+/// Which text a node is embedded under. `Plain` is the stored title and description; `Edges`
+/// adds the words of the node's own out-edges (T067). The recipe is part of the tag of the
+/// persisted hot set, so a set built under one recipe is never taken for the other, and a
+/// program that knows only `Plain` keeps finding its own set untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextRecipe {
+    Plain,
+    Edges,
+}
+
+impl TextRecipe {
+    /// The recipe the configuration asks for (`retrieval.edge_text`).
+    pub fn from_env() -> TextRecipe {
+        if EdgeSearch::from_env().text { TextRecipe::Edges } else { TextRecipe::Plain }
+    }
+
+    /// The tag the hot set of this recipe is stored under.
+    pub fn row_tag(self, model_tag: &str) -> String {
+        match self {
+            TextRecipe::Plain => model_tag.to_owned(),
+            TextRecipe::Edges => format!("{model_tag}|{}", edges::TEXT_RECIPE),
+        }
+    }
+}
+
+/// The active nodes as they are indexed under `recipe`: a node with edge words carries them in
+/// its description (a copy; nothing is stored), every other node is the stored node itself.
+fn indexed_nodes<'a>(nodes: &'a std::collections::BTreeMap<u64, Node>, recipe: TextRecipe) -> Vec<std::borrow::Cow<'a, Node>> {
+    nodes
+        .values()
+        .filter(|n| n.status == memb_core::NodeStatus::Active)
+        .map(|n| {
+            if recipe == TextRecipe::Plain {
+                return std::borrow::Cow::Borrowed(n);
+            }
+            let desc = edges::indexed_desc(nodes, n);
+            if desc == n.desc {
+                std::borrow::Cow::Borrowed(n)
+            } else {
+                let mut copy = n.clone();
+                copy.desc = desc;
+                std::borrow::Cow::Owned(copy)
+            }
+        })
+        .collect()
+}
+
+/// `hot_set_batch` for a text recipe. The embedder is handed nodes whose description is the
+/// indexed one; document keys use the model tag and that description, so a node with no edge
+/// words shares the vector it already has and only nodes whose indexed text changed are embedded.
+pub fn hot_set_batch_with(
+    store: &Store,
+    tag: &str,
+    recipe: TextRecipe,
     mut embed_docs: impl FnMut(&[&Node]) -> Option<Vec<QuantizedVec>>,
 ) -> Result<Option<(HotVectors, HotSource)>, String> {
+    let row = recipe.row_tag(tag);
     let version = store.kb_version()?;
-    if let Some(hit) = hot_cache_lookup(store.root(), tag, version) {
+    if let Some(hit) = hot_cache_lookup(store.root(), &row, version) {
         return Ok(Some((hit, HotSource::Memory)));
     }
-    if let Some((built, entries)) = store.with_db(|db| memb_embed::read_hot_set(db, tag))? {
+    if let Some((built, entries)) = store.with_db(|db| memb_embed::read_hot_set(db, &row))? {
         if built == version {
             let hot = std::sync::Arc::new(entries);
-            hot_cache_store(store.root(), tag, version, hot.clone());
+            hot_cache_store(store.root(), &row, version, hot.clone());
             return Ok(Some((hot, HotSource::Disk)));
         }
     }
     let nodes = store.load_all_nodes()?;
-    let active: Vec<&Node> = nodes
-        .values()
-        .filter(|n| n.status == memb_core::NodeStatus::Active)
-        .collect();
+    let indexed = indexed_nodes(&nodes, recipe);
+    let active: Vec<&Node> = indexed.iter().map(|c| c.as_ref()).collect();
     let keys: Vec<[u8; 32]> = active
         .iter()
         .map(|n| memb_embed::document_key(tag, &n.title, &n.desc))
@@ -502,9 +567,9 @@ pub fn hot_set_batch(
         }
         entries.push((node.id, vector));
     }
-    let _ = store.with_db(|db| memb_embed::write_hot_set(db, tag, version, &entries));
+    let _ = store.with_db(|db| memb_embed::write_hot_set(db, &row, version, &entries));
     let hot = std::sync::Arc::new(entries);
-    hot_cache_store(store.root(), tag, version, hot.clone());
+    hot_cache_store(store.root(), &row, version, hot.clone());
     Ok(Some((hot, HotSource::Rebuilt { embedded })))
 }
 
@@ -565,34 +630,75 @@ pub fn hot_set_nowait(
     tag: &str,
     embed_docs: std::sync::Arc<dyn Fn(&[&Node]) -> Option<Vec<QuantizedVec>> + Send + Sync>,
 ) -> Result<HotAnswer, String> {
+    hot_set_nowait_with(store, tag, TextRecipe::Plain, embed_docs)
+}
+
+/// `hot_set_nowait` for a text recipe (T067). This is the backfill of stale embeddings: after
+/// the edge words enter the indexed text, a node whose indexed text changed has no vector under
+/// its new key. A search never embeds it on the caller's thread; it ranks with the vector the
+/// node had under its plain text (stale, but the node stays reachable) until a background build
+/// in a long-lived process, or a later search, has embedded it. The build embeds in chunks of
+/// `HOT_CHUNK`, saves each chunk, and resumes where it stopped. `embedded` counts the nodes that
+/// already have a vector under the current recipe.
+pub fn hot_set_nowait_with(
+    store: &Store,
+    tag: &str,
+    recipe: TextRecipe,
+    embed_docs: std::sync::Arc<dyn Fn(&[&Node]) -> Option<Vec<QuantizedVec>> + Send + Sync>,
+) -> Result<HotAnswer, String> {
+    let row = recipe.row_tag(tag);
     let version = store.kb_version()?;
-    if let Some(hit) = hot_cache_lookup(store.root(), tag, version) {
+    if let Some(hit) = hot_cache_lookup(store.root(), &row, version) {
         return Ok(HotAnswer::Complete(hit, HotSource::Memory));
     }
-    if let Some((built, entries)) = store.with_db(|db| memb_embed::read_hot_set(db, tag))? {
+    if let Some((built, entries)) = store.with_db(|db| memb_embed::read_hot_set(db, &row))? {
         if built == version {
             let hot = std::sync::Arc::new(entries);
-            hot_cache_store(store.root(), tag, version, hot.clone());
+            hot_cache_store(store.root(), &row, version, hot.clone());
             return Ok(HotAnswer::Complete(hot, HotSource::Disk));
         }
     }
     let nodes = store.load_all_nodes()?;
-    let active: Vec<&Node> = nodes.values().filter(|n| n.status == memb_core::NodeStatus::Active).collect();
+    let indexed = indexed_nodes(&nodes, recipe);
+    let active: Vec<&Node> = indexed.iter().map(|c| c.as_ref()).collect();
     let keys: Vec<[u8; 32]> = active.iter().map(|n| memb_embed::document_key(tag, &n.title, &n.desc)).collect();
     let cached = store.with_db(|db| memb_embed::get_document_vectors(db, &keys)).unwrap_or_default();
     if cached.len() >= active.len() && keys.iter().all(|k| cached.contains_key(k)) {
         // Nothing to embed (a node was retracted, or reworded to text that is already cached):
         // assembling the set embeds nothing, so the embedder is never called.
-        return match hot_set_batch(store, tag, |_| None)? {
+        return match hot_set_batch_with(store, tag, recipe, |_| None)? {
             Some((hot, source)) => Ok(HotAnswer::Complete(hot, source)),
             None => Err("the hot set could not be assembled from cached vectors".into()),
         };
     }
-    let entries: Vec<(u64, QuantizedVec)> = active.iter().zip(&keys).filter_map(|(n, k)| cached.get(k).map(|v| (n.id, v.clone()))).collect();
-    let (embedded, total) = (entries.len(), active.len());
-    let mut building = build_in_progress(store.root(), tag);
+    let mut entries: Vec<(u64, QuantizedVec)> = Vec::with_capacity(active.len());
+    let mut stale: Vec<(u64, [u8; 32])> = Vec::new();
+    for (node, key) in active.iter().zip(&keys) {
+        match cached.get(key) {
+            Some(v) => entries.push((node.id, v.clone())),
+            None => {
+                // Under the edge recipe a node whose text gained edge words still has the vector
+                // of its plain text: use it until the current one exists.
+                if let Some(plain) = nodes.get(&node.id).filter(|p| p.desc != node.desc) {
+                    stale.push((node.id, memb_embed::document_key(tag, &plain.title, &plain.desc)));
+                }
+            }
+        }
+    }
+    let embedded = entries.len();
+    if !stale.is_empty() {
+        let plain_keys: Vec<[u8; 32]> = stale.iter().map(|(_, k)| *k).collect();
+        let older = store.with_db(|db| memb_embed::get_document_vectors(db, &plain_keys)).unwrap_or_default();
+        for (id, k) in stale {
+            if let Some(v) = older.get(&k) {
+                entries.push((id, v.clone()));
+            }
+        }
+    }
+    let total = active.len();
+    let mut building = build_in_progress(store.root(), &row);
     if !building && BACKGROUND_BUILD.load(std::sync::atomic::Ordering::Relaxed) {
-        let key = (store.root().to_path_buf(), tag.to_owned());
+        let key = (store.root().to_path_buf(), row.clone());
         let started = builds_in_progress().lock().map(|mut b| b.insert(key.clone())).unwrap_or(false);
         if started {
             building = true;
@@ -607,7 +713,7 @@ pub fn hot_set_nowait(
                     }
                 }
                 let _done = Done(key);
-                let _ = hot_set_batch(&store, &tag, |nodes| embed_docs(nodes));
+                let _ = hot_set_batch_with(&store, &tag, recipe, |nodes| embed_docs(nodes));
             });
         }
     }
@@ -642,7 +748,7 @@ fn search_with_gemma(
                 .collect()
         })
     };
-    search_with_index(store, query, &q, Backend::Gemma, hot_set_nowait(store, &tag, embed)?)
+    search_with_index(store, query, &q, Backend::Gemma, hot_set_nowait_with(store, &tag, TextRecipe::from_env(), embed)?)
 }
 
 /// Embeds a list of nodes; `None` when any of them cannot be embedded.
@@ -698,7 +804,7 @@ fn search_with_server(
             })
             .collect()
     });
-    search_with_index(store, query, &query_vec, Backend::Loopback, hot_set_nowait(store, &tag, embed)?)
+    search_with_index(store, query, &query_vec, Backend::Loopback, hot_set_nowait_with(store, &tag, TextRecipe::from_env(), embed)?)
 }
 
 /// Hybrid retrieval combining lexical ranking + quantized vector scan by weighted score (`FusionParams`) + 1-hop graph expansion.
@@ -793,7 +899,73 @@ fn fuse(
     backend: Backend,
 ) -> Result<Vec<Node>, String> {
     let (top_k, floor) = retrieval_params(backend);
+    let edges = EdgeSearch::from_env();
+    if edges.is_active() {
+        return fuse_edges(store, query, query_vec, hot_index, top_k, floor, &FusionParams::default(), &edges);
+    }
     fuse_with(store, query, query_vec, hot_index, index_is_active, top_k, floor)
+}
+
+/// `hybrid_search_with` with the edge layers of `edges` (T067): the keyword search also sees
+/// the words of each node's own out-edges, candidates are boosted along the arrows, and the
+/// slots after the seeds are filled from edge neighbours. `EdgeSearch::off()` is exactly
+/// `hybrid_search_with`. For benchmarks and tuning; the product reads `EdgeSearch::from_env()`.
+#[allow(clippy::too_many_arguments)]
+pub fn hybrid_search_edges(
+    store: &Store,
+    query: &str,
+    query_vec: Option<&QuantizedVec>,
+    hot_index: &[(u64, QuantizedVec)],
+    top_k: usize,
+    floor: f32,
+    params: &FusionParams,
+    edges: &EdgeSearch,
+) -> Result<Vec<Node>, String> {
+    if edges.is_active() {
+        fuse_edges(store, query, query_vec, hot_index, top_k, floor, params, edges)
+    } else {
+        fuse_with_params(store, query, query_vec, hot_index, false, top_k, floor, params)
+    }
+}
+
+/// The search with edges: the same lexical and vector candidates and fusion as `fuse_with_params`,
+/// then the layers of `edges::select`. Every node is read once and shared by the keyword search,
+/// the adjacency and the listing.
+#[allow(clippy::too_many_arguments)]
+fn fuse_edges(
+    store: &Store,
+    query: &str,
+    query_vec: Option<&QuantizedVec>,
+    hot_index: &[(u64, QuantizedVec)],
+    top_k: usize,
+    floor: f32,
+    params: &FusionParams,
+    es: &EdgeSearch,
+) -> Result<Vec<Node>, String> {
+    // Version first, nodes second (see `edges::adjacency`).
+    let version = store.kb_version().ok();
+    let all = store.load_all_nodes()?;
+    let mentions = es.text.then(|| edges::mention_map(&all));
+    let lexical = Store::lexical_scored_in(&all, query, 10, mentions.as_ref())?;
+    let is_active = |id: &u64| all.get(id).is_some_and(|n| n.status == memb_core::NodeStatus::Active);
+    let base: std::collections::BTreeMap<u64, f64> = match query_vec {
+        Some(qv) => {
+            let mut vec_scored: Vec<(f32, u64)> = hot_index
+                .iter()
+                .filter(|(id, _)| is_active(id))
+                .map(|(id, nv)| (qv.cosine(nv), *id))
+                .filter(|(s, _)| *s > floor)
+                .collect();
+            vec_scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            vec_scored.truncate(10);
+            let vectors: Vec<(u64, f32)> = vec_scored.into_iter().map(|(s, id)| (id, s)).collect();
+            fuse_scores(&lexical, &vectors, floor, params)
+        }
+        // No vectors: the keyword hits are the candidates, as in the search without edges.
+        None => lexical.iter().copied().collect(),
+    };
+    let adj = edges::adjacency(store, &all, version);
+    Ok(edges::select(&all, &adj, &base, es, top_k))
 }
 
 /// How the lexical list, the vector list and the graph edges are combined into one ranking.
@@ -1024,7 +1196,7 @@ mod tests {
     }
 
     /// The environment is process-wide: serialize the tests that change it.
-    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::TEST_ENV as ENV;
 
     /// Waits until no background hot-set build is running in this process.
     fn wait_for_builds() {
@@ -1936,5 +2108,201 @@ mod tests {
         );
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // ---- T067: edge-aware search ------------------------------------------------------------
+
+    fn edge_draft(title: &str, desc: &str, form: Form, targets: &[u64]) -> Draft {
+        Draft { title: title.into(), desc: desc.into(), form, edges: memb_core::edges_to(targets), properties: BTreeMap::new() }
+    }
+
+    fn ids(nodes: &[Node]) -> Vec<u64> {
+        nodes.iter().map(|n| n.id).collect()
+    }
+
+    #[test]
+    fn with_every_edge_layer_off_the_search_is_exactly_the_search_without_edges() {
+        let store = store_with_nodes("edges-off", 12);
+        let v = QuantizedVec::from_f32(&[1.0, 0.0]);
+        let hot: Vec<(u64, QuantizedVec)> = Vec::new();
+        for query in ["subject 3", "description of node 5", "topic root", "nothing matches this at all", "node"] {
+            let plain = hybrid_search_with(&store, query, Some(&v), &hot, 5, 0.6, &FusionParams::default()).unwrap();
+            let off = hybrid_search_edges(&store, query, Some(&v), &hot, 5, 0.6, &FusionParams::default(), &EdgeSearch::off()).unwrap();
+            assert_eq!(ids(&plain), ids(&off), "{query}");
+            let lexical = hybrid_search_with(&store, query, None, &hot, 5, 0.6, &FusionParams::default()).unwrap();
+            let lexical_off = hybrid_search_edges(&store, query, None, &hot, 5, 0.6, &FusionParams::default(), &EdgeSearch::off()).unwrap();
+            assert_eq!(ids(&lexical), ids(&lexical_off), "{query} (keyword only)");
+        }
+    }
+
+    #[test]
+    fn the_boost_lifts_the_fact_a_claim_points_at_and_never_the_claim_a_fact_is_cited_by() {
+        let store = store_with_nodes("edges-boost", 0);
+        let topic = store.load_all_nodes().unwrap().keys().next().copied().unwrap();
+        // Two facts that match the query equally; the claim that matches strongly cites the second.
+        let twin_a = store.remember(edge_draft("queue timeout rule", "the queue timeout is thirty seconds", Form::Fact, &[topic])).unwrap();
+        let twin_b = store.remember(edge_draft("queue timeout rule", "the queue timeout is thirty seconds", Form::Fact, &[topic])).unwrap();
+        let claim = store.remember(edge_draft("queue timeout measured", "the queue timeout measured at thirty seconds in march", Form::Claim, &[twin_b.id])).unwrap();
+        let none = EdgeSearch::off();
+        let boosted = EdgeSearch { boost: 0.3, fill: 0.0, text: false };
+        let query = "the queue timeout is thirty seconds";
+        let before = hybrid_search_edges(&store, query, None, &[], 2, 0.6, &FusionParams::default(), &none).unwrap();
+        let after = hybrid_search_edges(&store, query, None, &[], 2, 0.6, &FusionParams::default(), &boosted).unwrap();
+        let rank_of = |list: &[Node], id: u64| list.iter().position(|n| n.id == id);
+        assert!(rank_of(&before, twin_a.id) < rank_of(&before, twin_b.id), "equal scores: the lower id first: {:?}", ids(&before));
+        assert!(rank_of(&after, twin_b.id) < rank_of(&after, twin_a.id), "the fact the claim points at passed the twin: {:?}", ids(&after));
+        assert!(ids(&after).contains(&claim.id), "the claim is still listed");
+        // A fact does not pass score to the claims that cite it: the claim keeps its rank.
+        let scores = |list: &[Node]| rank_of(list, claim.id);
+        assert!(scores(&after) <= scores(&before) || scores(&before).is_none());
+    }
+
+    #[test]
+    fn the_fill_lists_a_neighbour_the_old_expansion_never_reaches_and_keeps_the_parent_fact_first() {
+        let store = store_with_nodes("edges-fill", 0);
+        let topic = store.load_all_nodes().unwrap().keys().next().copied().unwrap();
+        let fact = store.remember(edge_draft("redb is the store", "an embedded database file holds every node", Form::Fact, &[topic])).unwrap();
+        let claim = store.remember(edge_draft("march benchmark", "reads of the embedded database file were fast", Form::Claim, &[fact.id])).unwrap();
+        let query = "embedded database file";
+        let off = hybrid_search_edges(&store, query, None, &[], 5, 0.6, &FusionParams::default(), &EdgeSearch::off()).unwrap();
+        assert!(!ids(&off).contains(&topic), "today's expansion never adds the topic: {:?}", ids(&off));
+        let filled = EdgeSearch { boost: 0.0, fill: 0.5, text: false };
+        let on = hybrid_search_edges(&store, query, None, &[], 5, 0.6, &FusionParams::default(), &filled).unwrap();
+        assert!(ids(&on).contains(&topic), "the topic is one edge from the candidates: {:?}", ids(&on));
+        assert!(ids(&on).contains(&fact.id) && ids(&on).contains(&claim.id));
+        // A claim is the only seed: its parent fact is the first node after it, ahead of the fill.
+        let one = hybrid_search_edges(&store, "march benchmark", None, &[], 1, 0.6, &FusionParams::default(), &filled).unwrap();
+        assert_eq!(ids(&one)[..2], [claim.id, fact.id], "{:?}", ids(&one));
+    }
+
+    #[test]
+    fn the_words_of_a_nodes_own_edges_make_it_findable_without_storing_them() {
+        let store = store_with_nodes("edges-text", 0);
+        let topic = store.load_all_nodes().unwrap().keys().next().copied().unwrap();
+        let nodes = store.load_all_nodes().unwrap();
+        assert_eq!(nodes[&topic].title, "topic");
+        let titled = store.remember(edge_draft("Billing service", "handles invoices", Form::Topic, &[])).unwrap();
+        let fact = store.remember(edge_draft("retries use backoff", "failed calls wait longer each time", Form::Fact, &[titled.id])).unwrap();
+        let off = hybrid_search_edges(&store, "Billing service", None, &[], 5, 0.6, &FusionParams::default(), &EdgeSearch::off()).unwrap();
+        let text_only = EdgeSearch { boost: 0.0, fill: 0.0, text: true };
+        let on = hybrid_search_edges(&store, "billing", None, &[], 5, 0.6, &FusionParams::default(), &text_only).unwrap();
+        assert!(ids(&on).contains(&fact.id), "the fact says `about Billing service` in the index: {:?}", ids(&on));
+        assert!(!ids(&off).is_empty());
+        assert_eq!(store.load_all_nodes().unwrap()[&fact.id].desc, "failed calls wait longer each time", "nothing is written to the node");
+    }
+
+    #[test]
+    fn the_adjacency_is_kept_per_version_and_rebuilt_when_the_graph_changes() {
+        let store = store_with_nodes("edges-adjacency", 3);
+        let all = store.load_all_nodes().unwrap();
+        let first = edges::adjacency(&store, &all, store.kb_version().ok());
+        let again = edges::adjacency(&store, &all, store.kb_version().ok());
+        assert!(std::sync::Arc::ptr_eq(&first, &again), "the same version shares one adjacency");
+        let topic = *all.keys().next().unwrap();
+        store.remember(edge_draft("another", "one more node", Form::Fact, &[topic])).unwrap();
+        let all = store.load_all_nodes().unwrap();
+        let rebuilt = edges::adjacency(&store, &all, store.kb_version().ok());
+        assert!(!std::sync::Arc::ptr_eq(&first, &rebuilt), "a new node moved the version");
+        assert_eq!(rebuilt.neighbours(topic).len(), 4, "the topic is joined to its four facts");
+    }
+
+    #[test]
+    fn a_write_between_reading_the_version_and_loading_the_nodes_never_leaves_old_edges_under_the_new_version() {
+        let store = store_with_nodes("edges-adjacency-race", 2);
+        let topic = *store.load_all_nodes().unwrap().keys().next().unwrap();
+        // The order fuse_edges uses: version first ...
+        let version_before = store.kb_version().ok();
+        // ... a concurrent writer lands a node ...
+        let added = store.remember(edge_draft("raced", "written between the two reads", Form::Fact, &[topic])).unwrap();
+        // ... then the nodes are loaded (they already hold the write) and cached under the OLD version.
+        let all = store.load_all_nodes().unwrap();
+        let stale_key = edges::adjacency(&store, &all, version_before);
+        assert!(stale_key.neighbours(topic).contains(&added.id), "newer nodes under an older version are harmless");
+        // The next search reads the new version, misses the cache and rebuilds from fresh nodes.
+        assert_ne!(store.kb_version().ok(), version_before, "the write moved the version");
+        let all = store.load_all_nodes().unwrap();
+        let next = edges::adjacency(&store, &all, store.kb_version().ok());
+        assert!(!std::sync::Arc::ptr_eq(&stale_key, &next));
+        assert!(next.neighbours(topic).contains(&added.id));
+        // Old nodes can never be cached under the new version: the version is only ever read before
+        // the load, so a cache hit at version v implies the nodes were loaded at v or later.
+        let again = edges::adjacency(&store, &all, store.kb_version().ok());
+        assert!(std::sync::Arc::ptr_eq(&next, &again));
+    }
+
+    #[test]
+    fn the_edge_recipe_backfills_stale_vectors_without_waiting_and_leaves_the_plain_set_alone() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        set_background_build(false);
+        let store = store_with_nodes("edges-recipe", 10);
+        let tag = "recipe-model|768";
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let embed: NodeEmbedder = {
+            let (seen, calls) = (seen.clone(), calls.clone());
+            std::sync::Arc::new(move |nodes: &[&Node]| {
+                Some(
+                    nodes
+                        .iter()
+                        .map(|n| {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            seen.lock().unwrap().push(n.desc.clone());
+                            fake_vector(&memb_embed::document_text(&n.title, &n.desc))
+                        })
+                        .collect(),
+                )
+            })
+        };
+        // An older program (or an earlier version) built the plain set: 1 topic and 10 facts.
+        let (plain, _) = hot_set(&store, tag, |n| Some(fake_vector(&memb_embed::document_text(&n.title, &n.desc)))).unwrap().unwrap();
+        assert_eq!(plain.len(), 11);
+
+        // The edge recipe has no set of its own. The ten facts changed text (they gained `about
+        // topic`), the topic did not: the search ranks with all 11 vectors, the ten stale ones
+        // standing in, and embeds nothing itself.
+        match hot_set_nowait_with(&store, tag, TextRecipe::Edges, embed.clone()).unwrap() {
+            HotAnswer::Partial { vectors, embedded, total, building } => {
+                assert_eq!((vectors.len(), embedded, total, building), (11, 1, 11, false), "stale vectors keep the facts reachable");
+            }
+            HotAnswer::Complete(..) => panic!("the facts have new text, the set cannot be complete"),
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "a search never embeds");
+
+        // The build embeds exactly the ten facts, with their edge words in the description.
+        let (hot, source) = hot_set_batch_with(&store, tag, TextRecipe::Edges, |nodes| embed(nodes)).unwrap().unwrap();
+        assert_eq!(source, HotSource::Rebuilt { embedded: 10 });
+        assert_eq!(hot.len(), 11);
+        assert_eq!(calls.load(Ordering::SeqCst), 10);
+        assert!(seen.lock().unwrap().iter().all(|d| d.ends_with("about topic")), "{:?}", seen.lock().unwrap());
+
+        // The plain set is untouched: the older program still finds its row and embeds nothing.
+        let (again, source) = hot_set(&store, tag, |_| None).unwrap().unwrap();
+        assert_eq!(again.len(), 11);
+        assert!(matches!(source, HotSource::Memory | HotSource::Disk), "{source:?}");
+        assert!(store.with_db(|db| memb_embed::read_hot_set(db, tag)).unwrap().is_some(), "the plain row is still there");
+        assert!(store.with_db(|db| memb_embed::read_hot_set(db, &TextRecipe::Edges.row_tag(tag))).unwrap().is_some(), "the edge row is stored under its own tag");
+        assert!(matches!(hot_set_nowait_with(&store, tag, TextRecipe::Edges, embed).unwrap(), HotAnswer::Complete(..)));
+    }
+
+    #[test]
+    fn a_title_edit_re_embeds_the_nodes_that_point_at_the_edited_node_and_no_others() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let store = store_with_nodes("edges-churn", 6);
+        let tag = "churn-model|768";
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let counting = |calls: std::sync::Arc<AtomicUsize>| {
+            move |nodes: &[&Node]| {
+                calls.fetch_add(nodes.len(), Ordering::SeqCst);
+                Some(nodes.iter().map(|n| fake_vector(&memb_embed::document_text(&n.title, &n.desc))).collect::<Vec<_>>())
+            }
+        };
+        hot_set_batch_with(&store, tag, TextRecipe::Edges, counting(calls.clone())).unwrap().unwrap();
+        assert_eq!(calls.swap(0, Ordering::SeqCst), 7, "the first build embeds the topic and six facts");
+        let topic = *store.load_all_nodes().unwrap().keys().next().unwrap();
+        store.update(topic, memb_core::NodePatch { title: Some("storage layer".into()), ..Default::default() }).unwrap();
+        hot_set_batch_with(&store, tag, TextRecipe::Edges, counting(calls.clone())).unwrap().unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 7, "the topic's own text changed and each of the six facts now says `about storage layer`");
     }
 }
