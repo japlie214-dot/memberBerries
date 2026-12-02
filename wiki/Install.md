@@ -1,6 +1,6 @@
 # Install and verify
 
-Windows x64 is the first target. The archives contain the same executable. Claude Cowork only needs `memb.plugin`. Use one Windows account and keep all clients on the same data directory; otherwise they cannot share notes. No archive installs an API client. **The first time memb runs with its own data folder it sets itself up** (since 0.21.0): it creates `%USERPROFILE%\.memberBerries\data`, writes a commented `config.toml`, copies itself to `%USERPROFILE%\.memberBerries\bin`, registers the `MemberBerriesDaemon` task (a console window is that daemon's log; keep it open) and prints one notice saying what is on. Chat capture through the hooks is on, and daily curation is on when `agy` or `codex` is found (conversation text is sent to that model; every proposal waits for your approval); see [Hooks](Hooks.md) and [Operations](Operations.md). The embedding model (207 MB) is downloaded by the daemon's first routine, or now with `memb setup model`. A [configuration file](Configuration.md) changes any setting. Keep the executable in a stable directory; do not run it directly from the ZIP viewer.
+Windows x64 is the first target. The archives contain the same executable. Claude Cowork only needs `memb.plugin`. Use one Windows account and keep all clients on the same data directory; otherwise they cannot share nodes. No archive installs an API client. **The first time memb runs with its own data folder it sets itself up** (since 0.21.0): it creates `%USERPROFILE%\.memberBerries\data`, writes a commented `config.toml`, copies itself to `%USERPROFILE%\.memberBerries\bin`, registers the `MemberBerriesDaemon` task (a console window is that daemon's log; keep it open) and prints one notice saying what is on. Chat capture through the hooks is on, and daily curation is on when `agy` or `codex` is found (conversation text is sent to that model; every proposal waits for your approval); see [Hooks](Hooks.md) and [Operations](Operations.md). The embedding model (207 MB) is downloaded by the daemon's first routine, or now with `memb setup model`. A [configuration file](Configuration.md) changes any setting. Keep the executable in a stable directory; do not run it directly from the ZIP viewer.
 
 | Client | Package | Setup |
 |---|---|---|
@@ -45,19 +45,19 @@ To uninstall, remove only the `memb` extension/plugin or configuration entry and
 
 ### Verification matrix
 
-v0.23.0: `scripts/smoke-packages.py` runs the three packaged binaries as separate stdio processes against one data directory (remember, search, update, retract, inspect) and asserts the exact ten-tool list, so `open_inspector` and the old project tools cannot ship unnoticed. Real-host installs of the v0.4 packages (Claude Desktop, Codex, AGY) are not yet verified; earlier checks covered v0.1.0 only (Cowork import and a native `search` call, Codex CLI 0.156.0 manual registration in an isolated profile, AGY 1.5.14 CLI syntax). The MCP App panel was dropped because Claude Desktop strips the UI metadata; use `memb.exe web` instead.
+v0.24.0: `scripts/smoke-packages.py` runs the three packaged binaries as separate stdio processes against one data directory (remember, search, update, retract, inspect) and asserts the exact ten-tool list, so `open_inspector` and the old project tools cannot ship unnoticed. Real-host installs of the v0.4 packages (Claude Desktop, Codex, AGY) are not yet verified; earlier checks covered v0.1.0 only (Cowork import and a native `search` call, Codex CLI 0.156.0 manual registration in an isolated profile, AGY 1.5.14 CLI syntax). The MCP App panel was dropped because Claude Desktop strips the UI metadata; use `memb.exe web` instead.
 
 ### Cross-client smoke test
 
 1. Use only synthetic text and a fresh, absolute `MEMB_DATA_DIR` shared by both hosts.
 2. In the first host ask it to show and save one `topic` with title `Orchard checklist` and description `Check the hose each Friday`. Confirm only that exact content.
 3. In the second host, search for `orchard`. Confirm that the exact same ID and description are returned, including after a host restart.
-4. Retract the note after checking its ID and confirming. In either host, inspect the ID again; its status should be `retracted`. Retraction is a soft delete, not physical erasure.
+4. Retract the node after checking its ID and confirming. In either host, inspect the ID again; its status should be `retracted`. Retraction is a soft delete, not physical erasure.
 5. If no tools appear, verify the path, `memb.exe --version`, startup environment and workspace trust; if results are empty, compare `MEMB_DATA_DIR` in both hosts. Do not enable unauthenticated HTTP to troubleshoot.
 
 ## Cloud embeddings (Snowflake AI_EMBED)
 
-If you have a Snowflake account with Cortex access, memb can use its `AI_EMBED` function instead of a local model. **This sends note titles, descriptions and search queries (and, on the first search, every note you have) to Snowflake.** It is used only when you add the table below, and only when no local model is in use: an explicit `embeddings.gemma_model_dir` or port, or an installed local model (`memb models install`), always wins.
+If you have a Snowflake account with Cortex access, memb can use its `AI_EMBED` function instead of a local model. **This sends node titles, descriptions and search queries (and, on the first search, every node you have) to Snowflake.** It is used only when you add the table below, and only when no local model is in use: an explicit `embeddings.gemma_model_dir` or port, or an installed local model (`memb models install`), always wins.
 
 ```toml
 [embeddings.snowflake]
@@ -75,7 +75,7 @@ The key is an unencrypted PKCS#8 private key (`-----BEGIN PRIVATE KEY-----`) reg
 icacls "%LOCALAPPDATA%\memberBerries\secrets" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"
 ```
 
-Measured on a 30-note synthetic corpus ([evidence](../evidence/t031-snowflake-ai-embed.md)): the default `snowflake-arctic-embed-m-v1.5` with memb's retrieval prefix ranks best (recall@1 0.93) and is the fastest, about 0.8 s per request; `snowflake-arctic-embed-l-v2.0` is nearly as good and slower. Searches take about 1 s each (the first one after a change also embeds the new notes, 16 per request). `memb doctor` reports the backend and checks that the key file is readable without making a request.
+Measured on a 30-node synthetic corpus ([evidence](../evidence/t031-snowflake-ai-embed.md)): the default `snowflake-arctic-embed-m-v1.5` with memb's retrieval prefix ranks best (recall@1 0.93) and is the fastest, about 0.8 s per request; `snowflake-arctic-embed-l-v2.0` is nearly as good and slower. Searches take about 1 s each (the first one after a change also embeds the new nodes, 16 per request). `memb doctor` reports the backend and checks that the key file is readable without making a request.
 
 ## Semantic search (EmbeddingGemma 2)
 
@@ -90,8 +90,8 @@ memb reads your machine (CPU features, physical cores, RAM) and picks the build 
 - `memb models status` shows this machine, the recommended build and what is installed (`--verify` also hashes the files); `memb doctor` reports it too.
 - `memb models disable` stops memb from using an installed model automatically without deleting it (`memb models enable` turns it back on; installing also does). An explicit `embeddings.gemma_model_dir` or `embeddings.port` is not affected, and `embeddings.enabled = false` switches everything off.
 - `memb models remove` deletes it; search is lexical again.
-- `embeddings.threads` (1 to 64; same as the environment variable `MEMB_EMBED_THREADS`, which wins) sets the threads ONNX Runtime uses for one embedding. The default is half the physical cores, at least 2 and at most 8 (6 on a 12-core machine), chosen from measurements: a short query took about 90 ms with 6 to 12 threads and 154 ms with 2; see evidence/t038-embedding-threads.md and evidence/t036-embeddinggemma-q4-benchmark.md, which also say what to expect from a first search (the index is built then, about 0.3 s per note).
+- `embeddings.threads` (1 to 64; same as the environment variable `MEMB_EMBED_THREADS`, which wins) sets the threads ONNX Runtime uses for one embedding. The default is half the physical cores, at least 2 and at most 8 (6 on a 12-core machine), chosen from measurements: a short query took about 90 ms with 6 to 12 threads and 154 ms with 2; see evidence/t038-embedding-threads.md and evidence/t036-embeddinggemma-q4-benchmark.md, which also say what to expect from a first search (the index is built then, about 0.3 s per node).
 - To let memb do this on its own, set `embeddings.auto_download = true`: the daily routine then downloads the model once if none is installed and no other backend is chosen.
 - An explicit choice always wins: `embeddings.gemma_model_dir`, `embeddings.port` or `embeddings.enabled = false`.
-- A search never waits for the vector index. After the model appears (or after notes change) a search answers at once from lexical search plus the vectors that are already saved, and the MCP server embeds the missing notes in the background (about 0.3 s per note: 100 notes took 33 s), saving its progress every 16 notes so an interrupted build resumes where it stopped. Hooks and `memb search` never start a build. `memb doctor` shows whether the index is up to date.
+- A search never waits for the vector index. After the model appears (or after nodes change) a search answers at once from lexical search plus the vectors that are already saved, and the MCP server embeds the missing nodes in the background (about 0.3 s per node: 100 nodes took 33 s), saving its progress every 16 nodes so an interrupted build resumes where it stopped. Hooks and `memb search` never start a build. `memb doctor` shows whether the index is up to date.
 - It needs Windows' own `curl.exe` (present on Windows 10 and later).

@@ -83,18 +83,43 @@ fn is_error(response: &Value) -> bool {
 
 #[test]
 fn storage_limit_from_config_is_enforced_through_mcp() {
-    let d = Dir::new("limit", Some("[storage]\nmax_notes = 1\n"));
+    let d = Dir::new("limit", Some("[storage]\nmax_nodes = 1\n"));
     let (responses, _, ok) = d.mcp(&[remember("first"), remember("second")]);
     assert!(ok);
     assert!(!is_error(&responses[1]));
-    assert!(is_error(&responses[2]), "the second note must exceed max_notes = 1");
+    assert!(is_error(&responses[2]), "the second node must exceed max_nodes = 1");
+}
+
+#[test]
+fn the_old_max_notes_setting_still_loads_and_memb_config_replaces_it_with_max_nodes() {
+    // A config.toml written before 0.24.0 names the limit `max_notes`: it still applies, through mcp too.
+    let old = Dir::new("old-max-notes", Some("[storage]
+max_notes = 1
+"));
+    let (replies, _, ok) = old.mcp(&[remember("A"), remember("B")]);
+    assert!(ok);
+    assert!(!is_error(&replies[1]), "{}", replies[1]);
+    assert!(is_error(&replies[2]), "the old setting must still cap the store: {}", replies[2]);
+    let get = old.command(&["config", "get", "storage.max_nodes"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&get.stdout).trim(), "1");
+    // The old spelling is accepted by get and set; a set rewrites the line under the new name and never leaves both.
+    let get_old = old.command(&["config", "get", "storage.max_notes"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&get_old.stdout).trim(), "1");
+    let set = old.command(&["config", "set", "storage.max_notes", "5"]).output().unwrap();
+    assert!(set.status.success(), "{}", String::from_utf8_lossy(&set.stderr));
+    let text = std::fs::read_to_string(old.0.join("config.toml")).unwrap();
+    assert!(text.contains("max_nodes = 5") && !text.contains("max_notes"), "{text}");
+    let unset = old.command(&["config", "unset", "storage.max_notes"]).output().unwrap();
+    assert!(unset.status.success());
+    assert!(!std::fs::read_to_string(old.0.join("config.toml")).unwrap().contains("max_n"));
+    std::fs::remove_dir_all(&old.0).ok();
 }
 
 #[test]
 fn invalid_config_stops_startup_with_a_message_that_never_echoes_values() {
     for (text, setting) in [
-        ("[storage]\nmax_notes = \"SECRET-VALUE-123\"\n", "line 2"),
-        ("[storage]\nmax_notes = 98765\n", "storage.max_notes"),
+        ("[storage]\nmax_nodes = \"SECRET-VALUE-123\"\n", "line 2"),
+        ("[storage]\nmax_nodes = 98765\n", "storage.max_nodes"),
         ("[embeddings]\nport = 70000\n", "line 2"),
         ("[storage]\nmax_noets = 5\n", "unknown field"),
         ("[scroll]\nmax_messages = 5\n", "scroll.max_messages"),
@@ -156,7 +181,7 @@ fn embedding_settings_come_from_config_and_the_environment_wins() {
         let out = c.stdout(Stdio::piped()).stderr(Stdio::null()).output().unwrap();
         assert!(out.status.success());
         let result: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(result["notes"][0]["title"], "Synthetic apple"); // lexical fallback always answers
+        assert_eq!(result["nodes"][0]["title"], "Synthetic apple"); // lexical fallback always answers
     };
     let seed = |d: &Dir| assert!(!is_error(&d.mcp(&[remember("Synthetic apple")]).0[1]));
 
@@ -199,12 +224,12 @@ fn revisions_listing_shows_metadata_only_and_feeds_a_confirmed_rollback() {
     assert_eq!(rows.iter().map(|r| r["revision"].as_u64().unwrap()).collect::<Vec<_>>(), vec![2, 1], "newest first");
     assert_eq!(rows[0]["op"], "update");
     assert_eq!(rows[0]["changed"], json!(["desc"]));
-    assert!(rows[0]["rollback"].as_str().unwrap().starts_with("single-note update"));
+    assert!(rows[0]["rollback"].as_str().unwrap().starts_with("single-node update"));
     assert_eq!(rows[1]["rollback"], "not supported");
-    assert!(!text.contains("wording"), "note text must not be printed");
-    assert_eq!(list(&["revisions", "--note", "1", "--limit", "1"]).1.lines().count(), 1);
-    assert_eq!(list(&["revisions", "--note", "99"]).1, "");
-    for bad in [&["revisions", "--note", "0"][..], &["revisions", "--limit", "x"], &["revisions", "--limit", "0"], &["revisions", "--limit", "201"], &["revisions", "--note", "1", "--limit", "0"], &["revisions", "--bogus"]] {
+    assert!(!text.contains("wording"), "node text must not be printed");
+    assert_eq!(list(&["revisions", "--node", "1", "--limit", "1"]).1.lines().count(), 1);
+    assert_eq!(list(&["revisions", "--node", "99"]).1, "");
+    for bad in [&["revisions", "--node", "0"][..], &["revisions", "--limit", "x"], &["revisions", "--limit", "0"], &["revisions", "--limit", "201"], &["revisions", "--node", "1", "--limit", "0"], &["revisions", "--bogus"]] {
         assert_eq!(list(bad).0, Some(2), "{bad:?}");
     }
 
@@ -221,8 +246,8 @@ fn revisions_listing_shows_metadata_only_and_feeds_a_confirmed_rollback() {
     assert!(ok && shown.contains("Rollback applied"), "{shown}");
     let restored = d.mcp(&[("inspect", json!({"id": 1}))]).0[1]["result"]["content"][0]["text"].as_str().unwrap().to_owned();
     assert!(restored.contains("original wording") && !restored.contains("edited wording"), "{restored}");
-    // Rolling back again is refused: the note no longer matches the revision's after-image,
-    // and the reason is printed (not a generic failure), without any note text.
+    // Rolling back again is refused: the node no longer matches the revision's after-image,
+    // and the reason is printed (not a generic failure), without any node text.
     let (ok, _, reason) = rollback("ROLLBACK 2\n");
     assert!(!ok);
     assert!(reason.contains("memb: rollback failed: ") && reason.contains("stale"), "{reason}");
@@ -233,6 +258,6 @@ fn revisions_listing_shows_metadata_only_and_feeds_a_confirmed_rollback() {
         assert!(!out.status.success());
         String::from_utf8(out.stderr).unwrap()
     };
-    assert!(refuse("1").contains("only single-note updates"), "creation revision");
+    assert!(refuse("1").contains("only single-node updates"), "creation revision");
     assert!(refuse("99").contains("revision not found"), "missing revision");
 }

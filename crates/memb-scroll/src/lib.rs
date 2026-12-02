@@ -513,7 +513,7 @@ pub fn read_scroll(db: &Database, session_id: &str) -> Result<Option<ChatScroll>
 
 /// Phase 4 storage hygiene: deletes scrolls with fewer than `thin_below` messages that
 /// have not changed for `older_than_ms` (what is left of a session after its chunks were
-/// saved, or a chat that never grew). Chunks and notes are never touched, and the
+/// saved, or a chat that never grew). Chunks and nodes are never touched, and the
 /// per-session chunk counter is kept while the session has chunks (a new chunk must not
 /// reuse an old chunk id). Returns how many scrolls were removed.
 pub fn prune_thin_idle_scrolls(db: &Database, now_ms: u64, thin_below: usize, older_than_ms: u64) -> Result<usize, String> {
@@ -565,9 +565,9 @@ pub struct SessionState {
     pub messages: usize,
     pub total_chunks: u32,
     pub last_active_ms: u64,
-    /// The dedup epoch (`total_chunks / reset_every_n_chunks`) and the notes injected in it.
+    /// The dedup epoch (`total_chunks / reset_every_n_chunks`) and the nodes injected in it.
     pub dedup_epoch: u32,
-    pub injected_note_ids: Vec<u64>,
+    pub injected_node_ids: Vec<u64>,
 }
 
 /// The state of session `session_id` (the stored key, such as `cc_<id>`), or `None`.
@@ -591,8 +591,8 @@ pub fn session_state(db: &Database, session_id: &str, reset_every_n_chunks: u32)
         Ok(t) => {
             for entry in t.range(prefix.as_str()..).map_err(|e| e.to_string())? {
                 let (key, _) = entry.map_err(|e| e.to_string())?;
-                let Some(note) = key.value().strip_prefix(prefix.as_str()) else { break };
-                if let Ok(id) = note.parse::<u64>() {
+                let Some(node) = key.value().strip_prefix(prefix.as_str()) else { break };
+                if let Ok(id) = node.parse::<u64>() {
                     injected.push(id);
                 }
             }
@@ -607,7 +607,7 @@ pub fn session_state(db: &Database, session_id: &str, reset_every_n_chunks: u32)
         total_chunks,
         last_active_ms,
         dedup_epoch: epoch,
-        injected_note_ids: injected,
+        injected_node_ids: injected,
     }))
 }
 
@@ -620,7 +620,7 @@ pub fn should_inject_and_mark(
     should_inject_and_mark_version(db, session_id, node_id, reset_every_n_chunks, 0)
 }
 
-/// Like [`should_inject_and_mark`], with the note's last-update time: a note that was
+/// Like [`should_inject_and_mark`], with the node's last-update time: a node that was
 /// updated after it was injected in this epoch is injected again (the model saw the old
 /// text), once per update.
 pub fn should_inject_and_mark_version(
@@ -628,7 +628,7 @@ pub fn should_inject_and_mark_version(
     session_id: &str,
     node_id: u64,
     reset_every_n_chunks: u32,
-    note_version: u64,
+    node_version: u64,
 ) -> Result<bool, String> {
     let divisor = reset_every_n_chunks.max(1);
     let w = db.begin_write().map_err(|e| e.to_string())?;
@@ -644,16 +644,16 @@ pub fn should_inject_and_mark_version(
             .unwrap_or(0);
         let epoch = total_chunks / divisor;
         let key = format!("{}:{session_id}:{epoch}:{node_id}", session_id.len());
-        // The value is the note version last injected (older entries hold a marker byte,
+        // The value is the node version last injected (older entries hold a marker byte,
         // read as version 0).
         let seen = inj
             .get(key.as_str())
             .map_err(|e| e.to_string())?
             .map(|v| <[u8; 8]>::try_from(v.value()).map(u64::from_le_bytes).unwrap_or(0));
         match seen {
-            Some(version) if version >= note_version => false,
+            Some(version) if version >= node_version => false,
             _ => {
-                inj.insert(key.as_str(), note_version.to_le_bytes().as_slice()).map_err(|e| e.to_string())?;
+                inj.insert(key.as_str(), node_version.to_le_bytes().as_slice()).map_err(|e| e.to_string())?;
                 true
             }
         }
@@ -771,7 +771,7 @@ mod tests {
     }
 
     #[test]
-    fn session_state_reports_counts_epoch_and_injected_notes_without_text() {
+    fn session_state_reports_counts_epoch_and_injected_nodes_without_text() {
         let path = std::env::temp_dir().join(format!("memb_scroll_state_{}.redb", now_ms()));
         let db = Database::create(&path).unwrap();
         assert!(session_state(&db, "cc_none", 7).unwrap().is_none());
@@ -780,10 +780,10 @@ mod tests {
         }
         assert!(should_inject_and_mark(&db, "cc_s", 42, 7).unwrap());
         assert!(should_inject_and_mark(&db, "cc_s", 7, 7).unwrap());
-        assert!(should_inject_and_mark(&db, "cc_other", 99, 7).unwrap(), "another session's note");
+        assert!(should_inject_and_mark(&db, "cc_other", 99, 7).unwrap(), "another session's node");
         let state = session_state(&db, "cc_s", 7).unwrap().unwrap();
         assert_eq!((state.messages, state.total_chunks, state.dedup_epoch), (5, 0, 0));
-        assert_eq!(state.injected_note_ids, vec![7, 42]);
+        assert_eq!(state.injected_node_ids, vec![7, 42]);
         assert_eq!(state.cli, "cc");
         drop(db);
         let _ = std::fs::remove_file(path);
@@ -804,7 +804,7 @@ mod tests {
     }
 
     #[test]
-    fn an_updated_note_is_injected_again_in_the_same_epoch_once_per_update() {
+    fn an_updated_node_is_injected_again_in_the_same_epoch_once_per_update() {
         let path = std::env::temp_dir().join(format!("memb_scroll_reinject_{}.redb", now_ms()));
         let db = Database::create(&path).unwrap();
         assert!(should_inject_and_mark_version(&db, "s1", 7, 7, 100).unwrap());
@@ -812,7 +812,7 @@ mod tests {
         assert!(should_inject_and_mark_version(&db, "s1", 7, 7, 101).unwrap(), "updated: again");
         assert!(!should_inject_and_mark_version(&db, "s1", 7, 7, 101).unwrap(), "once per update");
         assert!(!should_inject_and_mark_version(&db, "s1", 7, 7, 90).unwrap(), "an older version never re-injects");
-        assert!(should_inject_and_mark_version(&db, "s1", 8, 7, 5).unwrap(), "another note is independent");
+        assert!(should_inject_and_mark_version(&db, "s1", 8, 7, 5).unwrap(), "another node is independent");
         drop(db);
         let _ = std::fs::remove_file(path);
     }

@@ -1,4 +1,4 @@
-"""Verify packaged executables exchange notes without touching live profiles."""
+"""Verify packaged executables exchange nodes without touching live profiles."""
 import hashlib
 import shutil
 import json
@@ -108,13 +108,13 @@ def main(temp_parent):
                     assert check.returncode == 0, check.stdout + check.stderr
                     print("agy plugin validate --strict: ok")
         store = tmp / "data"
-        note = call(paths["memb.plugin"], store, "remember", {"title": "Orchard", "desc": "Check the hose each Friday", "form": "topic", "parents": [], "confirmed": True})["note"]
+        node = call(paths["memb.plugin"], store, "remember", {"title": "Orchard", "desc": "Check the hose each Friday", "form": "topic", "parents": [], "confirmed": True})["node"]
         for name in ("memb-agy.zip", "memb-codex.zip"):
-            assert call(paths[name], store, "search", {"query": "orchard"})["notes"] == [note]
-        updated = call(paths["memb-agy.zip"], store, "update", {"id": note["id"], "properties": {"checked": "yes"}, "confirmed": True})["note"]
+            assert call(paths[name], store, "search", {"query": "orchard"})["nodes"] == [node]
+        updated = call(paths["memb-agy.zip"], store, "update", {"id": node["id"], "properties": {"checked": "yes"}, "confirmed": True})["node"]
         assert updated["properties"] == {"checked": "yes"}
-        assert call(paths["memb-codex.zip"], store, "retract", {"id": note["id"], "confirmed": True})["retracted_root"] == note["id"]
-        assert call(paths["memb.plugin"], store, "inspect", {"id": note["id"]})["note"]["status"] == "retracted"
+        assert call(paths["memb-codex.zip"], store, "retract", {"id": node["id"], "confirmed": True})["retracted_root"] == node["id"]
+        assert call(paths["memb.plugin"], store, "inspect", {"id": node["id"]})["node"]["status"] == "retracted"
         print("PASS: all three packaged binaries shared memory from separate stdio processes")
 
 

@@ -108,7 +108,7 @@ pub enum LocalPlan {
 }
 
 /// The floor for running EmbeddingGemma 2 on the CPU: AVX2 with FMA (or AVX-512), and at
-/// least 8 GB of installed RAM. Below it embedding a note takes seconds, so memb says so
+/// least 8 GB of installed RAM. Below it embedding a node takes seconds, so memb says so
 /// instead of installing a model that cannot serve a search.
 pub fn plan_local(hw: &Hardware) -> LocalPlan {
     if !(hw.avx512 || hw.avx2_fma) {

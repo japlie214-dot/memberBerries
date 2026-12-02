@@ -62,7 +62,7 @@ impl Dir {
     fn store(&self) -> Store {
         Store::open(&self.0).unwrap()
     }
-    /// A topic note plus one finished chunk (`chk_sess1_0000`) of 10 messages.
+    /// A topic node plus one finished chunk (`chk_sess1_0000`) of 10 messages.
     fn seed(&self) -> u64 {
         let store = self.store();
         let topic = store
@@ -141,7 +141,7 @@ fn curation_end_to_end_makes_pending_proposals_and_applies_only_on_confirmation(
     assert_eq!(chunk[0].explicit_signal, Some(false));
     let stderr = text(&out.stderr);
     assert!(stderr.contains("sending 1 chunk(s)") && stderr.contains("`cmd`"), "{stderr}");
-    assert_eq!(dir.store().load_all_notes().unwrap().len(), 1, "nothing was written to the notes");
+    assert_eq!(dir.store().load_all_nodes().unwrap().len(), 1, "nothing was written to the nodes");
 
     // The chunk was handled: another run has nothing to send.
     let again = json_line(&dir.run(&["curate"], "").stdout);
@@ -157,32 +157,32 @@ fn curation_end_to_end_makes_pending_proposals_and_applies_only_on_confirmation(
     // A wrong confirmation changes nothing.
     let out = dir.run(&["proposals", "apply", "1"], "yes\n");
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(dir.store().load_all_notes().unwrap().len(), 1);
+    assert_eq!(dir.store().load_all_nodes().unwrap().len(), 1);
     assert_eq!(text(&dir.run(&["proposals", "--status", "pending"], "").stdout).lines().count(), 3);
 
-    // The typed confirmation creates the note with its sources, once.
+    // The typed confirmation creates the node with its sources, once.
     let out = dir.run(&["proposals", "apply", "1"], "APPLY 1\n");
     assert!(out.status.success(), "{}", text(&out.stderr));
-    let notes = dir.store().load_all_notes().unwrap();
-    assert_eq!(notes.len(), 2);
-    let created = notes.values().find(|n| n.title == "Release checklist").unwrap();
+    let nodes = dir.store().load_all_nodes().unwrap();
+    assert_eq!(nodes.len(), 2);
+    let created = nodes.values().find(|n| n.title == "Release checklist").unwrap();
     assert_eq!(created.properties["source_chunks"][0]["chunk_id"], CHUNK);
     assert_eq!(created.properties["source_chunks"][0]["session_id"], "sess1");
     let again = dir.run(&["proposals", "apply", "1"], "APPLY 1\n");
     assert_eq!(again.status.code(), Some(1));
     assert!(text(&again.stderr).contains("not pending"), "{}", text(&again.stderr));
-    assert_eq!(dir.store().load_all_notes().unwrap().len(), 2);
+    assert_eq!(dir.store().load_all_nodes().unwrap().len(), 2);
 
     // An update is applied in place and stamped with the same provenance.
     assert!(dir.run(&["proposals", "apply", "2"], "APPLY 2\n").status.success());
-    let topic_note = dir.store().inspect(topic).unwrap().unwrap();
-    assert_eq!(topic_note.desc, "How releases are cut and verified");
-    assert_eq!(topic_note.properties["source_chunks"][0]["chunk_id"], CHUNK);
+    let topic_node = dir.store().inspect(topic).unwrap().unwrap();
+    assert_eq!(topic_node.desc, "How releases are cut and verified");
+    assert_eq!(topic_node.properties["source_chunks"][0]["chunk_id"], CHUNK);
 
     // A rejected proposal can no longer be applied.
     assert!(dir.run(&["proposals", "reject", "3"], "").status.success());
     assert_eq!(dir.run(&["proposals", "apply", "3"], "APPLY 3\n").status.code(), Some(1));
-    assert!(dir.store().load_all_notes().unwrap().values().all(|n| n.title != "Unwanted"));
+    assert!(dir.store().load_all_nodes().unwrap().values().all(|n| n.title != "Unwanted"));
     let statuses: Vec<String> = text(&dir.run(&["proposals"], "").stdout)
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).unwrap()["status"].as_str().unwrap().to_string())
@@ -255,7 +255,7 @@ fn curation_refuses_to_run_inside_a_curation_session_and_rejects_bad_arguments()
         assert!(text(&out.stderr).contains("inside a curation session"), "{}", text(&out.stderr));
     }
     assert_eq!(json_line(text(&dir.run(&["proposals"], "").stdout).lines().next().unwrap().as_bytes())["status"], "pending");
-    assert!(dir.store().load_all_notes().unwrap().values().all(|n| n.title != "Guarded"));
+    assert!(dir.store().load_all_nodes().unwrap().values().all(|n| n.title != "Guarded"));
 
     // A full pending list stops a run before anything is sent, and the chunk stays staged.
     let store = dir.store();
@@ -350,7 +350,7 @@ fn summaries_get_an_embedding_tagged_with_the_model_identity() {
 }
 
 /// Layer 2 end to end with no model for the linking: two sessions' chunks get the same
-/// vector, so they link to each other and to an existing knowledge note, one packet with
+/// vector, so they link to each other and to an existing knowledge node, one packet with
 /// two sessions is built and sent once, and an unchanged packet is never sent again.
 #[test]
 fn linked_chunks_form_one_packet_that_is_judged_only_once() {
@@ -389,7 +389,7 @@ fn linked_chunks_form_one_packet_that_is_judged_only_once() {
     });
     let dir = Dir::new("link", &format!("\n[embeddings]\nport = {port}\nmodel_id = \"synthetic-v1\"\n"));
     let topic = dir.seed();
-    // An existing knowledge note, and a second session's chunk (no directive in it).
+    // An existing knowledge node, and a second session's chunk (no directive in it).
     let store = dir.store();
     store
         .remember(Draft { title: "Release gate".into(), desc: "The gate runs before tagging".into(), form: Form::Fact, parents: vec![topic], properties: Default::default() })
@@ -406,7 +406,7 @@ fn linked_chunks_form_one_packet_that_is_judged_only_once() {
     assert!(first.status.success(), "{}", text(&first.stderr));
     let summary = json_line(&first.stdout);
     assert_eq!((summary["summarized"].clone(), summary["embedded"].clone()), (json!(2), json!(2)));
-    assert_eq!((summary["chunk_links"].clone(), summary["note_links"].clone()), (json!(1), json!(2)), "one chunk-chunk link, each chunk linked to the knowledge note");
+    assert_eq!((summary["chunk_links"].clone(), summary["node_links"].clone()), (json!(1), json!(2)), "one chunk-chunk link, each chunk linked to the knowledge node");
     assert_eq!((summary["packets"].clone(), summary["chunks_sent"].clone()), (json!(1), json!(2)), "both sessions in one packet");
     assert!(text(&first.stderr).contains("sending 1 evidence packet(s) with 2 chunk(s)"), "{}", text(&first.stderr));
     assert_eq!(summary["proposals"], json!([]));
@@ -439,11 +439,11 @@ fn auto_apply_applies_within_limits_and_every_edit_can_be_rolled_back_by_proposa
     assert_eq!(summary["auto_applied"], json!([1, 2]));
     assert_eq!(summary["held_for_review"], 1, "the third edit is over curator.max_auto_edits");
     assert!(text(&out.stderr).contains("auto-applied 2"), "{}", text(&out.stderr));
-    let notes = dir.store().load_all_notes().unwrap();
-    assert_eq!(notes.len(), 2);
-    let created = notes.values().find(|n| n.title == "Release checklist").unwrap();
+    let nodes = dir.store().load_all_nodes().unwrap();
+    assert_eq!(nodes.len(), 2);
+    let created = nodes.values().find(|n| n.title == "Release checklist").unwrap();
     assert_eq!(created.properties["source_chunks"][0]["chunk_id"], CHUNK, "provenance is stamped on automatic edits too");
-    assert_eq!(notes[&topic].desc, "How releases are cut and verified");
+    assert_eq!(nodes[&topic].desc, "How releases are cut and verified");
     let statuses: Vec<String> = text(&dir.run(&["proposals"], "").stdout)
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).unwrap()["status"].as_str().unwrap().to_string())
@@ -458,11 +458,11 @@ fn auto_apply_applies_within_limits_and_every_edit_can_be_rolled_back_by_proposa
     // Rollback needs the typed confirmation, then reverses the edit.
     let out = dir.run(&["proposals", "rollback", "1"], "yes\n");
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(dir.store().load_all_notes().unwrap().len(), 2);
+    assert_eq!(dir.store().load_all_nodes().unwrap().len(), 2);
     let out = dir.run(&["proposals", "rollback", "1"], "ROLLBACK 1\n");
     assert!(out.status.success(), "{}", text(&out.stderr));
-    let after = dir.store().load_all_notes().unwrap();
-    assert_eq!(after.values().find(|n| n.title == "Release checklist").unwrap().status, memb_core::NoteStatus::Retracted);
+    let after = dir.store().load_all_nodes().unwrap();
+    assert_eq!(after.values().find(|n| n.title == "Release checklist").unwrap().status, memb_core::NodeStatus::Retracted);
     assert!(dir.run(&["proposals", "rollback", "1"], "ROLLBACK 1\n").status.code() == Some(1), "only once");
     // Undoing the update restores the earlier text.
     assert!(dir.run(&["proposals", "rollback", "2"], "ROLLBACK 2\n").status.success());
@@ -492,7 +492,7 @@ fn the_kill_switch_and_cascade_rule_hold_back_automatic_edits() {
     assert!(dir.run(&["proposals", "pause"], "").status.success());
     let summary = json_line(&dir.run(&["curate"], "").stdout);
     assert_eq!((summary["auto_applied"].clone(), summary["held_for_review"].clone()), (json!([]), json!(2)));
-    assert_eq!(dir.store().load_all_notes().unwrap().values().filter(|n| n.status == memb_core::NoteStatus::Active).count(), 3);
+    assert_eq!(dir.store().load_all_nodes().unwrap().values().filter(|n| n.status == memb_core::NodeStatus::Active).count(), 3);
     assert!(dir.run(&["proposals", "resume"], "").status.success());
     // The model cannot flip the switch from inside a curation session.
     let inside = dir.command(&["proposals", "pause"]).env("MEMB_INTERNAL", "1").stdin(Stdio::null()).output().unwrap();
@@ -510,11 +510,11 @@ fn the_kill_switch_and_cascade_rule_hold_back_automatic_edits() {
         {"action":"RETRACT","id":claim.id,"source_chunks":["chk_sess2_0000"]}
     ]));
     let summary = json_line(&dir.run(&["curate"], "").stdout);
-    assert_eq!(summary["held_for_review"], 1, "retracting a note that has active claims is a cascade: {summary}");
+    assert_eq!(summary["held_for_review"], 1, "retracting a node that has active claims is a cascade: {summary}");
     assert_eq!(summary["auto_applied"].as_array().unwrap().len(), 1);
-    let notes = dir.store().load_all_notes().unwrap();
-    assert_eq!(notes[&claim.id].status, memb_core::NoteStatus::Retracted);
-    assert_eq!(notes[&know.id].status, memb_core::NoteStatus::Active);
+    let nodes = dir.store().load_all_nodes().unwrap();
+    assert_eq!(nodes[&claim.id].status, memb_core::NodeStatus::Retracted);
+    assert_eq!(nodes[&know.id].status, memb_core::NodeStatus::Active);
 }
 
 /// Real `codex exec` on synthetic chunks (no project data). Opt-in: it uses the logged-in
@@ -544,7 +544,7 @@ fn real_codex_summarizes_and_proposes_through_memb_curate() {
     for row in text(&dir.run(&["proposals"], "").stdout).lines() {
         println!("proposal: {row}");
     }
-    assert_eq!(dir.store().load_all_notes().unwrap().len(), 1, "curation changed no note");
+    assert_eq!(dir.store().load_all_nodes().unwrap().len(), 1, "curation changed no node");
     let _ = topic;
 }
 
@@ -631,6 +631,6 @@ fn real_agy_summarizes_and_proposes_through_memb_curate() {
     let chunk = dir.store().with_db(|db| memb_scroll::list_unembedded_chunks(db, 10)).unwrap();
     println!("summary: {:?} explicit_signal: {:?}", chunk[0].summary, chunk[0].explicit_signal);
     assert_eq!(chunk[0].explicit_signal, Some(true));
-    assert_eq!(dir.store().load_all_notes().unwrap().len(), 1, "curation changed no note");
+    assert_eq!(dir.store().load_all_nodes().unwrap().len(), 1, "curation changed no node");
     let _ = topic;
 }

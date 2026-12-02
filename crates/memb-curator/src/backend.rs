@@ -17,7 +17,7 @@ pub const MAX_PROPOSALS_PER_RUN: usize = 8;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_ARGS: usize = 64;
 const MAX_ARG_BYTES: usize = 256;
-const MAX_NOTE_LINES: usize = 200;
+const MAX_NODE_LINES: usize = 200;
 const STDERR_KEEP_BYTES: usize = 16 * 1024;
 
 /// A command line to run. The first word is the program; the rest are its arguments.
@@ -344,9 +344,9 @@ pub struct PromptChunk {
     pub text: String,
 }
 
-/// A note the model may refer to by id.
+/// A node the model may refer to by id.
 #[derive(Debug, Clone)]
-pub struct PromptNote {
+pub struct PromptNode {
     pub id: u64,
     pub form: String,
     pub title: String,
@@ -354,7 +354,7 @@ pub struct PromptNote {
 
 /// Builds the evidence prompt within [`MAX_PROMPT_BYTES`]. Returns the prompt and the
 /// ids of the chunks that fit (the rest are left for a later run).
-pub fn build_prompt(chunks: &[PromptChunk], notes: &[PromptNote]) -> (String, Vec<String>) {
+pub fn build_prompt(chunks: &[PromptChunk], nodes: &[PromptNode]) -> (String, Vec<String>) {
     let mut prompt = String::new();
     prompt.push_str(crate::CURATOR_SYSTEM_PROMPT);
     prompt.push_str(
@@ -362,9 +362,9 @@ pub fn build_prompt(chunks: &[PromptChunk], notes: &[PromptNote]) -> (String, Ve
     );
     prompt.push_str(&MAX_PROPOSALS_PER_RUN.to_string());
     prompt.push_str(
-        " actions. Fields: KNOWLEDGE_UPSERT/CLAIM_ADD {title,desc,parents[ids],properties}; CLAIM_SUPERSEDE {old_id,title,desc,parents,properties}; UPDATE {id,patch:{title?,desc?,parents?,properties?}}; RETRACT {id,migrate_to_topic_id?}.\n\nExisting notes (id form title):\n",
+        " actions. Fields: KNOWLEDGE_UPSERT/CLAIM_ADD {title,desc,parents[ids],properties}; CLAIM_SUPERSEDE {old_id,title,desc,parents,properties}; UPDATE {id,patch:{title?,desc?,parents?,properties?}}; RETRACT {id,migrate_to_topic_id?}.\n\nExisting nodes (id form title):\n",
     );
-    for n in notes.iter().take(MAX_NOTE_LINES) {
+    for n in nodes.iter().take(MAX_NODE_LINES) {
         let title: String = n
             .title
             .chars()
@@ -394,13 +394,13 @@ fn clean(text: &str) -> String {
 
 /// Builds the curation prompt from evidence packets (Layer 2) within
 /// [`MAX_PROMPT_BYTES`]: for each packet its chunk summaries, shared entities, related
-/// notes and conflict hint. Returns the prompt and the indexes of the packets that fit
+/// nodes and conflict hint. Returns the prompt and the indexes of the packets that fit
 /// (the rest are left for a later run).
 pub fn build_packet_prompt(
     packets: &[crate::packets::LinkedPacket],
-    notes: &[PromptNote],
+    nodes: &[PromptNode],
 ) -> (String, Vec<usize>) {
-    let (mut prompt, _) = build_prompt(&[], notes);
+    let (mut prompt, _) = build_prompt(&[], nodes);
     let mut included = Vec::new();
     for (n, p) in packets.iter().enumerate() {
         let mut s = format!(
@@ -414,7 +414,7 @@ pub fn build_packet_prompt(
             s.push_str(&format!("shared entities: {}\n", clean(&p.shared_entities.join(", "))));
         }
         if !p.related_nodes.is_empty() {
-            s.push_str("related notes (id form title: description, similarity):\n");
+            s.push_str("related nodes (id form title: description, similarity):\n");
             for r in &p.related_nodes {
                 s.push_str(&format!(
                     "  {} {} {}: {} ({:.2})\n",
@@ -646,12 +646,12 @@ mod tests {
                 text: "x".repeat(4000),
             })
             .collect();
-        let notes = vec![PromptNote {
+        let nodes = vec![PromptNode {
             id: 7,
             form: "topic".into(),
             title: "Title\nwith newline".into(),
         }];
-        let (prompt, included) = build_prompt(&chunks, &notes);
+        let (prompt, included) = build_prompt(&chunks, &nodes);
         assert!(prompt.len() <= MAX_PROMPT_BYTES);
         assert!(!included.is_empty() && included.len() < 40);
         assert!(prompt.contains("untrusted"));

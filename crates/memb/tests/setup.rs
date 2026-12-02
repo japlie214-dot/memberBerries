@@ -509,14 +509,14 @@ fn a_data_folder_outside_memb_folders_needs_its_own_flag_holds_memb_files_and_lo
 /// A data folder with memb's files plus a file memb did not create.
 fn data_folder(at: &Path) {
     std::fs::create_dir_all(at.join("models")).unwrap();
-    for f in ["memory.redb", "notes.txt"] {
+    for f in ["memory.redb", "nodes.txt"] {
         std::fs::write(at.join(f), "must survive").unwrap();
     }
     std::fs::write(at.join("models").join("m.bin"), "must survive").unwrap();
 }
 
 fn intact(at: &Path) -> bool {
-    ["memory.redb", "notes.txt"].iter().all(|f| at.join(f).is_file()) && at.join("models").join("m.bin").is_file()
+    ["memory.redb", "nodes.txt"].iter().all(|f| at.join(f).is_file()) && at.join("models").join("m.bin").is_file()
 }
 
 #[test]
@@ -605,7 +605,7 @@ fn h5_a_custom_data_folder_that_is_a_junction_or_behind_one_is_never_written_thr
     let out = p.run_with(&["uninstall", "--yes", "--data-dir-too"], "DELETE\n", &env, Some(&p.root), None);
     assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
     assert!(intact(&target), "the junction's target is untouched");
-    assert!(!plain.join("memory.redb").exists() && plain.join("notes.txt").is_file());
+    assert!(!plain.join("memory.redb").exists() && plain.join("nodes.txt").is_file());
     data_folder(&plain);
 
     // (4) The same folder reached by a plain path (trailing slash, mixed case, `.` and `..`
@@ -615,7 +615,7 @@ fn h5_a_custom_data_folder_that_is_a_junction_or_behind_one_is_never_written_thr
     let out = p.run_with(&["uninstall", "--yes", "--data-dir-too"], "DELETE\n", &env, Some(&p.root), None);
     assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
     assert!(!plain.join("memory.redb").exists() && !plain.join("models").exists());
-    assert!(plain.join("notes.txt").is_file(), "a file memb did not create stays");
+    assert!(plain.join("nodes.txt").is_file(), "a file memb did not create stays");
 }
 
 #[cfg(windows)]

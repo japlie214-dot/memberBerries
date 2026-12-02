@@ -6,7 +6,7 @@
 //! needs no HTTP or TLS library. The key text, the token and the embedded text never appear
 //! in an error message.
 //!
-//! This sends the text it embeds (note titles, descriptions, search queries) to Snowflake.
+//! This sends the text it embeds (node titles, descriptions, search queries) to Snowflake.
 //! It is only used when the user has configured it.
 use ring::rand::SystemRandom;
 use ring::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
@@ -91,7 +91,7 @@ pub fn query_prefix(model: &str) -> &'static str {
     }
 }
 
-/// What a note is embedded as (the form that was measured).
+/// What a node is embedded as (the form that was measured).
 pub fn document_text(title: &str, desc: &str) -> String {
     format!("{title}: {desc}")
 }
@@ -596,7 +596,7 @@ mod tests {
             (200, "not json".into()),
         ]);
         let client = Client::new(config(key, Some(format!("http://127.0.0.1:{port}")))).unwrap();
-        let err = client.embed_batch(&["confidential note body".into()]).unwrap_err();
+        let err = client.embed_batch(&["confidential node body".into()]).unwrap_err();
         assert!(err.contains("HTTP 401") && err.contains("JWT token is invalid"), "{err}");
         assert!(!err.contains("confidential") && !err.contains("ey"), "{err}");
         // A wrong number of rows is an error, not a silent misalignment.

@@ -1,5 +1,5 @@
 //! Layer 2 bookkeeping that never calls a model: persisted links between staged chunks
-//! and between chunks and notes (from the summary vectors), the cache of evidence
+//! and between chunks and nodes (from the summary vectors), the cache of evidence
 //! packets the model has already judged, and the time of the last curation run.
 //!
 //! All functions take the open database and are meant to run inside `Store::with_db`.
@@ -19,7 +19,7 @@ pub const STATE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("cura
 pub struct LinkSet {
     /// chunk id -> other chunk ids it is linked to (symmetric).
     pub chunk_links: BTreeMap<String, BTreeSet<String>>,
-    /// chunk id -> (note id, cosine) it is linked to.
+    /// chunk id -> (node id, cosine) it is linked to.
     pub node_links: BTreeMap<String, Vec<(u64, f32)>>,
 }
 
@@ -28,8 +28,8 @@ fn chunk_key(a: &str, b: &str) -> String {
     format!("c|{lo}|{hi}")
 }
 
-fn node_key(chunk: &str, note: u64) -> String {
-    format!("n|{chunk}|{note:020}")
+fn node_key(chunk: &str, node: u64) -> String {
+    format!("n|{chunk}|{node:020}")
 }
 
 fn vector(chunk: &ScrollChunk, model: &str) -> Option<QuantizedVec> {
@@ -41,8 +41,8 @@ fn vector(chunk: &ScrollChunk, model: &str) -> Option<QuantizedVec> {
 }
 
 /// Recomputes and stores the links of `staged` chunks that have a vector tagged `model`:
-/// chunk to chunk at cosine >= 0.72 (both chunks staged, same model) and chunk to note at
-/// >= 0.70 (`nodes` are the active knowledge and claim notes, embedded with the same
+/// chunk to chunk at cosine >= 0.72 (both chunks staged, same model) and chunk to node at
+/// >= 0.70 (`nodes` are the active knowledge and claim nodes, embedded with the same
 /// model). Earlier links of these chunks are replaced, so a link never outlives its
 /// evidence. Returns (chunk links, node links) now stored.
 pub fn refresh_links(
@@ -80,10 +80,10 @@ pub fn refresh_links(
                     chunk_links += 1;
                 }
             }
-            for (note, nv) in nodes {
+            for (node, nv) in nodes {
                 let score = av.cosine(nv);
                 if score >= CHUNK_TO_NODE_THRESHOLD {
-                    let key = node_key(&a.chunk_id, *note);
+                    let key = node_key(&a.chunk_id, *node);
                     table
                         .insert(key.as_str(), score.to_le_bytes().as_slice())
                         .map_err(|e| e.to_string())?;
@@ -119,9 +119,9 @@ pub fn read_links(db: &Database, chunk_ids: &[String]) -> Result<LinkSet, String
                 set.chunk_links.entry((*a).into()).or_default().insert((*b).into());
                 set.chunk_links.entry((*b).into()).or_default().insert((*a).into());
             }
-            ["n", chunk, note] if wanted.contains(chunk) => {
-                if let Ok(note) = note.parse::<u64>() {
-                    set.node_links.entry((*chunk).into()).or_default().push((note, score));
+            ["n", chunk, node] if wanted.contains(chunk) => {
+                if let Ok(node) = node.parse::<u64>() {
+                    set.node_links.entry((*chunk).into()).or_default().push((node, score));
                 }
             }
             _ => {}
@@ -296,7 +296,7 @@ mod tests {
         let nodes = vec![(7u64, QuantizedVec::from_f32(&[0.95, 0.05, 0.0])), (8u64, QuantizedVec::from_f32(&[0.0, 0.0, 1.0]))];
         let staged = vec![a.clone(), b.clone(), c.clone(), d.clone()];
         let (cc, nn) = refresh_links(&db, &staged, &nodes, "m").unwrap();
-        assert_eq!((cc, nn), (1, 2), "a-b are linked; a and b touch note 7 only");
+        assert_eq!((cc, nn), (1, 2), "a-b are linked; a and b touch node 7 only");
         let ids: Vec<String> = staged.iter().map(|c| c.chunk_id.clone()).collect();
         let links = read_links(&db, &ids).unwrap();
         assert!(links.chunk_links["chk_s1_0000"].contains("chk_s2_0000"));

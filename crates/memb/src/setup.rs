@@ -162,7 +162,7 @@ fn opt<T: ToString>(v: &Option<T>) -> String {
 /// Every setting `memb config` can read and write, with its effective value. The Snowflake
 /// table, the fixed curator thresholds and the curator backend are edited by hand.
 const KEYS: &[(&str, Getter)] = &[
-    ("storage.max_notes", |c: &Config| c.storage.max_notes.to_string()),
+    ("storage.max_nodes", |c: &Config| c.storage.max_nodes.to_string()),
     ("scroll.capture", |c: &Config| c.scroll.capture.to_string()),
     ("scroll.max_messages", |c: &Config| c.scroll.max_messages.to_string()),
     ("scroll.retain_tail", |c: &Config| c.scroll.retain_tail.to_string()),
@@ -194,6 +194,13 @@ const KEYS: &[(&str, Getter)] = &[
     ("retrieval.top_k", |c: &Config| c.retrieval.top_k.to_string()),
     ("retrieval.score_floor", |c: &Config| opt(&c.retrieval.score_floor)),
 ];
+
+/// Settings that were renamed: the old spelling is still accepted by `memb config` and in config.toml.
+const KEY_ALIASES: &[(&str, &str)] = &[("storage.max_notes", "storage.max_nodes")];
+
+fn canonical_key(key: &str) -> &str {
+    KEY_ALIASES.iter().find(|(old, _)| *old == key).map_or(key, |(_, new)| new)
+}
 
 fn known_key(key: &str) -> Result<(), String> {
     if KEYS.iter().any(|(k, _)| *k == key) {
@@ -434,32 +441,47 @@ pub fn run_config(root: &Path, args: &[String]) -> i32 {
             Ok(())
         }
         [cmd, key] if cmd == "get" => {
+            let key = canonical_key(key);
             known_key(key)?;
             let cfg = effective()?;
-            let (_, get) = KEYS.iter().find(|(k, _)| *k == key.as_str()).expect("checked");
+            let (_, get) = KEYS.iter().find(|(k, _)| *k == key).expect("checked");
             println!("{}", get(&cfg));
             Ok(())
         }
         [cmd, key, value] if cmd == "set" => {
+            let key = canonical_key(key);
             known_key(key)?;
-            let edited = set_key(&current()?, key, &to_literal(value))?;
+            // A line written under the old spelling is dropped first: both together would be a duplicate.
+            let mut text = current()?;
+            for (old, new) in KEY_ALIASES {
+                if *new == key {
+                    text = unset_key(&text, old)?;
+                }
+            }
+            let edited = set_key(&text, key, &to_literal(value))?;
             // The whole file must still be valid: a typo or an out-of-range value is refused
             // with the setting named and nothing is written.
             Config::parse(&edited).map_err(|e| format!("{key} not changed: {e}"))?;
             std::fs::create_dir_all(root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
             write_atomically(&path, &edited)?;
             let cfg = Config::parse(&edited)?;
-            let (_, get) = KEYS.iter().find(|(k, _)| *k == key.as_str()).expect("checked");
+            let (_, get) = KEYS.iter().find(|(k, _)| *k == key).expect("checked");
             println!("{key} = {}", get(&cfg));
             Ok(())
         }
         [cmd, key] if cmd == "unset" => {
+            let key = canonical_key(key);
             known_key(key)?;
             if !path.is_file() {
                 println!("{key}: nothing to unset (no config.toml; the default applies)");
                 return Ok(());
             }
-            let edited = unset_key(&current()?, key)?;
+            let mut edited = unset_key(&current()?, key)?;
+            for (old, new) in KEY_ALIASES {
+                if *new == key {
+                    edited = unset_key(&edited, old)?;
+                }
+            }
             Config::parse(&edited).map_err(|e| format!("{key} not changed: {e}"))?;
             write_atomically(&path, &edited)?;
             println!("{key}: back to the default");
@@ -805,7 +827,7 @@ fn first_run_with(r: &Resolved, timing: &LockTiming) -> Option<String> {
         }
     }
     lines.push("  - session capture is ON: the host hooks record your conversations in this folder (off: `memb config set scroll.capture false`; per session: MEMB_NO_MEMORY=1)".into());
-    lines.push("  - daily curation is ON when agy or codex is found: conversation text is sent to that model to propose notes, and every proposal waits for your approval (off: `memb config set curator.daemon_enabled false`)".into());
+    lines.push("  - daily curation is ON when agy or codex is found: conversation text is sent to that model to propose nodes, and every proposal waits for your approval (off: `memb config set curator.daemon_enabled false`)".into());
     lines.push("  - the embedding model (207 MB) is downloaded by the daemon's first routine; to fetch it now: `memb setup model`".into());
     match ensure_task(true) {
         Ok(result) => lines.push(format!("  - daemon task: {result}")),
@@ -1000,7 +1022,7 @@ pub struct Plan {
     /// `--data-dir-too`, and then only those files.
     pub custom: Option<(PathBuf, bool)>,
     /// Why a custom data folder is not touched, when that is more than "holds none of memb's files".
-    pub custom_note: Option<String>,
+    pub custom_node: Option<String>,
     /// " (MEMB_DATA_DIR)" when the custom folder came from that variable, else empty (for example
     /// when the default per-user data folder is itself a link).
     pub custom_label: String,
@@ -1466,7 +1488,7 @@ pub fn plan_uninstall(resolved: &Resolved, also_env: bool) -> Plan {
             None => plan.custom = Some((shown, true)),
             Some(why) => {
                 if !why.is_empty() {
-                    plan.custom_note = Some(why);
+                    plan.custom_node = Some(why);
                 }
                 plan.custom = Some((shown, false));
             }
@@ -1515,7 +1537,7 @@ fn print_plan(plan: &Plan, header: &str, data_dir_too: bool) {
     }
     match &plan.custom {
         Some((folder, true)) if !data_dir_too => println!("Not removed: the data folder {} is outside memb's folders{} but holds memb's own files; pass --data-dir-too to remove those files (only them).", folder.display(), plan.custom_label),
-        Some((folder, false)) => match &plan.custom_note {
+        Some((folder, false)) => match &plan.custom_node {
             Some(why) => println!("Not removed: the data folder {}{} {why}; memb will not delete anything in it.", folder.display(), plan.custom_label),
             None => println!("Not removed: the data folder {} is outside memb's folders and holds none of memb's files (memory.redb, config.toml); memb will not delete it.", folder.display()),
         },
@@ -1619,7 +1641,7 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
     }
     let removes_custom = data_dir_too && matches!(plan.custom, Some((_, true)));
     if data_dir_too && !removes_custom {
-        return refuse(&match &plan.custom_note {
+        return refuse(&match &plan.custom_node {
             Some(why) => format!("--data-dir-too: the data folder{} {why}; nothing in it is removed", plan.custom_label),
             None => "--data-dir-too only applies to a data folder outside memb's folders that holds memb's own files (memory.redb or config.toml); there is none here".into(),
         });
@@ -1823,8 +1845,8 @@ mod tests {
         let crlf = "[scroll]\r\ncapture = true\r\n";
         assert_eq!(set_key(crlf, "scroll.capture", "false").unwrap(), "[scroll]\r\ncapture = false\r\n");
         // A '#' inside a quoted value is not a comment; a value that spans lines is refused.
-        let quoted = "[curator]\ncli_command = \"a # b\"  # note\n";
-        assert_eq!(set_key(quoted, "curator.cli_command", "\"x\"").unwrap(), "[curator]\ncli_command = \"x\" # note\n");
+        let quoted = "[curator]\ncli_command = \"a # b\"  # node\n";
+        assert_eq!(set_key(quoted, "curator.cli_command", "\"x\"").unwrap(), "[curator]\ncli_command = \"x\" # node\n");
         assert!(set_key("[scroll]\nignore_dirs = [\n  \"a\",\n]\n", "scroll.ignore_dirs", "[]").is_err());
         assert!(set_key("[scroll]\n", "curator.cli_command", "\"x\"\n[evil]\ny = 1").is_err(), "a line break in a value is refused");
         assert!(set_key("[scroll]\n", "curator.cli_command", "\"x\"\r[evil]").is_err());

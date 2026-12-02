@@ -2,7 +2,7 @@
 
 Usage: python -I scripts/search-backends-smoke.py <memb.exe> <empty scratch dir> <gemma2 onnx dir> [llama-server.exe gguf]
 
-Only synthetic text is stored. The query "bright red apple" shares no word with the note
+Only synthetic text is stored. The query "bright red apple" shares no word with the node
 ("scarlet apples" / "fresh fruit"), so only a vector backend can find it; lexical search must return nothing.
 """
 import json
@@ -35,7 +35,7 @@ def remember():
 def search(label, extra, query="bright red apple"):
     run = subprocess.run([str(exe), "search", query], capture_output=True, text=True, timeout=240, env={**BASE, **extra})
     hit = "scarlet apples" in run.stdout
-    print(f"{label:<44} exit={run.returncode} found_note={hit}")
+    print(f"{label:<44} exit={run.returncode} found_node={hit}")
     return run.returncode, hit
 
 
@@ -46,7 +46,7 @@ def free_port():
 
 
 remember()
-# 1. No backend: lexical only. The vector-only query finds nothing, a lexical query finds the note, nothing fails.
+# 1. No backend: lexical only. The vector-only query finds nothing, a lexical query finds the node, nothing fails.
 assert search("no backend, vector-only query", {}) == (0, False)
 assert search("no backend, lexical query", {}, "apples") == (0, True)
 # 2. In-process EmbeddingGemma 2, full width and Matryoshka 256.

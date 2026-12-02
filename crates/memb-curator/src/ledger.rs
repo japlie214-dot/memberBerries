@@ -1,7 +1,7 @@
 //! Durable list of curation proposals, shared by every process that opens the store.
 //!
 //! A proposal is only a record of something the model suggested. Nothing here changes
-//! a note: applying one needs the user's explicit approval of that exact proposal, and
+//! a node: applying one needs the user's explicit approval of that exact proposal, and
 //! the record can be claimed once. Records older than the staging limit expire.
 //!
 //! All functions take the open database and are meant to run inside
@@ -24,7 +24,7 @@ pub enum Status {
     /// never applied a second time.
     Applying,
     Applied,
-    /// Applied, then every note edit it made was reversed.
+    /// Applied, then every node edit it made was reversed.
     RolledBack,
     Rejected,
     Expired,
@@ -40,8 +40,9 @@ pub struct StoredProposal {
     pub action: Value,
     /// Verified `(session_id, chunk_id)` pairs the host attached.
     pub sources: Vec<(String, String)>,
-    /// The note the applied action created or changed.
-    pub note_id: Option<u64>,
+    /// The node the applied action created or changed. Stored under its old key `note_id`.
+    #[serde(rename = "note_id", alias = "node_id")]
+    pub node_id: Option<u64>,
     /// Revision ids the applied action wrote, so it can be rolled back as one edit.
     #[serde(default)]
     pub revisions: Vec<u64>,
@@ -97,7 +98,7 @@ pub fn add(
                 decided_ms: None,
                 action,
                 sources,
-                note_id: None,
+                node_id: None,
                 revisions: Vec::new(),
                 auto: false,
             },
@@ -151,7 +152,7 @@ fn transition(
     now_ms: u64,
     from: &[Status],
     to: Status,
-    note_id: Option<u64>,
+    node_id: Option<u64>,
     revisions: Option<(Vec<u64>, bool)>,
 ) -> Result<StoredProposal, String> {
     let w = db.begin_write().map_err(|e| e.to_string())?;
@@ -168,7 +169,7 @@ fn transition(
         let updated = StoredProposal {
             status: to,
             decided_ms: Some(now_ms),
-            note_id: note_id.or(current.note_id),
+            node_id: node_id.or(current.node_id),
             revisions: revisions.as_ref().map_or(current.revisions.clone(), |r| r.0.clone()),
             auto: revisions.as_ref().map_or(current.auto, |r| r.1),
             ..current
@@ -186,9 +187,9 @@ pub fn claim(db: &Database, id: u64, now_ms: u64) -> Result<StoredProposal, Stri
     transition(db, id, now_ms, &[Status::Pending], Status::Applying, None, None)
 }
 
-/// Applying to applied, recording the note that was created or changed.
-pub fn finish(db: &Database, id: u64, now_ms: u64, note_id: Option<u64>) -> Result<(), String> {
-    finish_recorded(db, id, now_ms, note_id, Vec::new(), false)
+/// Applying to applied, recording the node that was created or changed.
+pub fn finish(db: &Database, id: u64, now_ms: u64, node_id: Option<u64>) -> Result<(), String> {
+    finish_recorded(db, id, now_ms, node_id, Vec::new(), false)
 }
 
 /// Like `finish`, also recording the revisions the action wrote and whether memb applied
@@ -197,11 +198,11 @@ pub fn finish_recorded(
     db: &Database,
     id: u64,
     now_ms: u64,
-    note_id: Option<u64>,
+    node_id: Option<u64>,
     revisions: Vec<u64>,
     auto: bool,
 ) -> Result<(), String> {
-    transition(db, id, now_ms, &[Status::Applying], Status::Applied, note_id, Some((revisions, auto))).map(|_| ())
+    transition(db, id, now_ms, &[Status::Applying], Status::Applied, node_id, Some((revisions, auto))).map(|_| ())
 }
 
 /// Applied to rolled back, after the store reversed the recorded revisions.
@@ -281,7 +282,11 @@ mod tests {
         assert!(finish(&db, b, 3_002, Some(9)).is_err(), "only a claimed proposal can finish");
         finish(&db, a, 3_003, Some(9)).unwrap();
         let done = get(&db, a).unwrap().unwrap();
-        assert_eq!((done.status, done.note_id), (Status::Applied, Some(9)));
+        // T064: the ledger row still stores the node under its old key `note_id`.
+        let stored = serde_json::to_value(&done).unwrap();
+        assert_eq!(stored["note_id"], 9, "{stored}");
+        assert!(stored.get("node_id").is_none(), "{stored}");
+        assert_eq!((done.status, done.node_id), (Status::Applied, Some(9)));
         assert!(claim(&db, a, 3_004).is_err());
         assert!(reject(&db, a, 3_005).is_err(), "an applied proposal cannot be rejected");
 

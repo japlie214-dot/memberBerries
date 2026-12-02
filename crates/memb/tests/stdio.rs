@@ -9,6 +9,8 @@ struct Client {
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
+    /// The server's answer to `initialize` (protocol version, instructions).
+    init: Value,
 }
 impl Client {
     fn start(path: &Path) -> Self {
@@ -38,9 +40,11 @@ impl Client {
             child,
             input,
             output,
+            init: Value::Null,
         };
         let init = c.rpc("initialize", json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}));
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+        c.init = init;
         writeln!(
             c.input,
             "{}",
@@ -109,7 +113,7 @@ fn cli_search_falls_back_when_embedding_server_is_absent() {
         .unwrap();
     assert!(output.status.success());
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["notes"][0]["title"], "Synthetic apple");
+    assert_eq!(result["nodes"][0]["title"], "Synthetic apple");
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -142,7 +146,7 @@ fn supervisor_configuration_does_not_contact_unrelated_listener() {
         .unwrap();
     assert!(output.status.success());
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["notes"][0]["title"], "Synthetic apple");
+    assert_eq!(result["nodes"][0]["title"], "Synthetic apple");
     assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -190,11 +194,11 @@ fn unified_graph_requires_consent_for_mutations() {
     assert!(a.tool("remember", json!({"title":"secret","desc":"sk-1234567890abcdefghijkl","form":"topic","confirmed":true})).0);
     let mut approved = draft.clone();
     approved["confirmed"] = json!(true);
-    let id = a.tool("remember", approved).1["note"]["id"]
+    let id = a.tool("remember", approved).1["node"]["id"]
         .as_u64()
         .unwrap();
     assert_eq!(
-        b.tool("inspect", json!({"id":id})).1["note"]["properties"]["source"],
+        b.tool("inspect", json!({"id":id})).1["node"]["properties"]["source"],
         "test"
     );
     assert!(a.tool("inspect", json!({"id":id,"project":"alpha"})).0);
@@ -204,32 +208,32 @@ fn unified_graph_requires_consent_for_mutations() {
             "update",
             json!({"id":id,"title":"Changed","confirmed":true})
         )
-        .1["note"]["title"],
+        .1["node"]["title"],
         "Changed"
     );
-    assert!(!b.tool("search", json!({"query":"Changed"})).1["notes"]
+    assert!(!b.tool("search", json!({"query":"Changed"})).1["nodes"]
         .as_array()
         .unwrap()
         .is_empty());
-    let knowledge = a.tool("remember", json!({"title":"Care","desc":"Synthetic","form":"knowledge","parents":[id],"confirmed":true})).1["note"]["id"].as_u64().unwrap();
+    let knowledge = a.tool("remember", json!({"title":"Care","desc":"Synthetic","form":"knowledge","parents":[id],"confirmed":true})).1["node"]["id"].as_u64().unwrap();
     let denied = a.tool("retract", json!({"id":id,"confirmed":true}));
     assert!(denied.0);
     let message = denied.1.as_str().unwrap();
     assert!(message.contains("migrate_to_topic_id"));
     assert!(message.contains("force_cascade"));
     assert!(!message.contains("Orchard"));
-    let claim = a.tool("remember", json!({"title":"Water","desc":"Synthetic","form":"claim","parents":[knowledge],"confirmed":true})).1["note"]["id"].as_u64().unwrap();
+    let claim = a.tool("remember", json!({"title":"Water","desc":"Synthetic","form":"claim","parents":[knowledge],"confirmed":true})).1["node"]["id"].as_u64().unwrap();
     assert!(a.tool("supersede", json!({"id":claim,"title":"Replacement","desc":"Synthetic","form":"claim","parents":[knowledge]})).0);
     let replacement = a.tool("supersede", json!({"id":claim,"title":"Replacement","desc":"Synthetic","form":"claim","parents":[knowledge],"confirmed":true}));
     assert!(!replacement.0);
-    let replacement_id = replacement.1["note"]["id"].as_u64().unwrap();
+    let replacement_id = replacement.1["node"]["id"].as_u64().unwrap();
     assert!(a.tool("retract", json!({"id":replacement_id})).0);
     assert!(
         !a.tool("retract", json!({"id":replacement_id,"confirmed":true}))
             .0
     );
     assert_eq!(
-        a.tool("inspect", json!({"id":replacement_id})).1["note"]["status"],
+        a.tool("inspect", json!({"id":replacement_id})).1["node"]["status"],
         "retracted"
     );
     drop(a);
@@ -286,7 +290,7 @@ fn hooks_honor_the_capture_switch_exclusions_and_deduplicate() {
         !client
             .tool(
                 "remember",
-                json!({"title":"Orchard","desc":"Synthetic note","form":"topic","confirmed":true})
+                json!({"title":"Orchard","desc":"Synthetic node","form":"topic","confirmed":true})
             )
             .0
     );
@@ -294,7 +298,7 @@ fn hooks_honor_the_capture_switch_exclusions_and_deduplicate() {
     assert!(first.status.success());
     assert!(String::from_utf8(first.stdout)
         .unwrap()
-        .contains("Synthetic note"));
+        .contains("Synthetic node"));
     let second = invoke(true, false, false);
     assert!(second.stdout.is_empty());
     assert!(
@@ -345,7 +349,7 @@ fn curator_proposals_require_preview_and_single_use_consent() {
             "remember",
             json!({"title":"Topic","desc":"Synthetic","form":"topic","confirmed":true}),
         )
-        .1["note"]["id"]
+        .1["node"]["id"]
         .as_u64()
         .unwrap();
     let action = json!({"action":"KNOWLEDGE_UPSERT","title":"Proposed","desc":"Synthetic","parents":[topic]});
@@ -369,7 +373,7 @@ fn curator_proposals_require_preview_and_single_use_consent() {
     let id = preview.1["proposal_id"].as_u64().unwrap();
     assert!(c.tool("curator_apply", json!({"proposal_id":id})).0);
     assert_eq!(
-        c.tool("search", json!({"query":"Proposed"})).1["notes"]
+        c.tool("search", json!({"query":"Proposed"})).1["nodes"]
             .as_array()
             .unwrap()
             .len(),
@@ -377,9 +381,9 @@ fn curator_proposals_require_preview_and_single_use_consent() {
     );
     let applied = c.tool("curator_apply", json!({"proposal_id":id,"confirmed":true}));
     assert!(!applied.0);
-    let note = c.tool("inspect", json!({"id":applied.1["note_id"]}));
+    let node = c.tool("inspect", json!({"id":applied.1["node_id"]}));
     assert_eq!(
-        note.1["note"]["properties"]["source_chunks"][0]["chunk_id"],
+        node.1["node"]["properties"]["source_chunks"][0]["chunk_id"],
         "chk_synthetic_0000"
     );
     assert!(
@@ -432,7 +436,7 @@ fn mirror_is_create_only() {
     let file = out.join("topic-1.md");
     let mirrored = std::fs::read_to_string(&file).unwrap();
     assert!(mirrored.contains("Synthetic"));
-    // The front matter names the note's type `form`, not the old `kind`.
+    // The front matter names the node's type `form`, not the old `kind`.
     assert!(mirrored.contains("
 form: topic
 ") && !mirrored.contains("
@@ -487,7 +491,7 @@ fn rollback_previews_requires_confirmation_and_rejects_conflicts() {
     let text = String::from_utf8(cancelled.stdout).unwrap();
     assert!(text.contains("Original") && text.contains("Changed"));
     assert_eq!(
-        client.tool("inspect", json!({"id":1})).1["note"]["title"],
+        client.tool("inspect", json!({"id":1})).1["node"]["title"],
         "Changed"
     );
     let mut stale = start("2");
@@ -503,7 +507,7 @@ fn rollback_previews_requires_confirmation_and_rejects_conflicts() {
     writeln!(stale.stdin.take().unwrap(), "ROLLBACK 2").unwrap();
     assert!(!stale.wait().unwrap().success());
     assert_eq!(
-        client.tool("inspect", json!({"id":1})).1["note"]["title"],
+        client.tool("inspect", json!({"id":1})).1["node"]["title"],
         "Later"
     );
     let mut success = start("3");
@@ -511,7 +515,7 @@ fn rollback_previews_requires_confirmation_and_rejects_conflicts() {
     let result = success.wait_with_output().unwrap();
     assert!(result.status.success());
     assert_eq!(
-        client.tool("inspect", json!({"id":1})).1["note"]["title"],
+        client.tool("inspect", json!({"id":1})).1["node"]["title"],
         "Changed"
     );
     let unsupported = start("1").wait_with_output().unwrap();
@@ -543,7 +547,7 @@ fn hygiene_warnings_never_block_or_change_what_is_stored() {
     let description = remember["description"].as_str().unwrap();
     assert!(description.contains("raw dumps") && description.contains("task progress"));
 
-    // A normal note: saved, no warnings key.
+    // A normal node: saved, no warnings key.
     let (error, normal) = client.tool(
         "remember",
         json!({"title":"Pump change","desc":"Water the orchard on Mondays after the pump change.","form":"topic","confirmed":true}),
@@ -562,20 +566,20 @@ fn hygiene_warnings_never_block_or_change_what_is_stored() {
     );
     assert!(!error, "a dump must still be saved");
     assert!(saved["warnings"][0].as_str().unwrap().starts_with("looks like a raw dump"));
-    assert_eq!(saved["note"]["desc"].as_str().unwrap(), dump);
-    let id = saved["note"]["id"].as_u64().unwrap();
+    assert_eq!(saved["node"]["desc"].as_str().unwrap(), dump);
+    let id = saved["node"]["id"].as_u64().unwrap();
     let (_, read_back) = client.tool("inspect", json!({"id":id}));
-    assert_eq!(read_back["note"]["desc"].as_str().unwrap(), dump);
+    assert_eq!(read_back["node"]["desc"].as_str().unwrap(), dump);
 
-    // An oversized body: saved, with a large-note warning.
+    // An oversized body: saved, with a large-node warning.
     let long = "A durable sentence about the orchard. ".repeat(60);
     let (error, big) = client.tool(
         "remember",
-        json!({"title":"Long note","desc":long.clone(),"form":"topic","confirmed":true}),
+        json!({"title":"Long node","desc":long.clone(),"form":"topic","confirmed":true}),
     );
     assert!(!error);
-    assert!(big["warnings"][0].as_str().unwrap().starts_with("large note"));
-    assert_eq!(big["note"]["desc"].as_str().unwrap(), long.trim());
+    assert!(big["warnings"][0].as_str().unwrap().starts_with("large node"));
+    assert_eq!(big["node"]["desc"].as_str().unwrap(), long.trim());
 
     // Update with a dump body warns too; a normal update does not.
     let (error, updated) = client.tool("update", json!({"id":1,"desc":dump.clone(),"confirmed":true}));
@@ -630,21 +634,21 @@ fn form_is_the_only_name_advertised_and_written_and_the_old_kind_name_is_still_a
     // The new name works everywhere a draft is taken, and replies say `form`.
     let (error, topic) = client.tool("remember", json!({"title":"Orchard","desc":"Synthetic","form":"topic","confirmed":true}));
     assert!(!error);
-    assert_eq!(topic["note"]["form"], "topic");
-    assert!(topic["note"].get("kind").is_none(), "{topic}");
-    assert_eq!(topic["note"]["pocket"], "memory");
-    assert_eq!(topic["note"]["form_version"], 1);
-    let topic = topic["note"]["id"].as_u64().unwrap();
+    assert_eq!(topic["node"]["form"], "topic");
+    assert!(topic["node"].get("kind").is_none(), "{topic}");
+    assert_eq!(topic["node"]["pocket"], "memory");
+    assert_eq!(topic["node"]["form_version"], 1);
+    let topic = topic["node"]["id"].as_u64().unwrap();
 
     // The old name is accepted as input by remember and by supersede, and nothing echoes it back.
     let (error, fact) = client.tool("remember", json!({"title":"Care","desc":"Synthetic","kind":"fact","parents":[topic],"confirmed":true}));
     assert!(!error, "{fact}");
-    assert_eq!(fact["note"]["form"], "fact");
-    assert!(fact["note"].get("kind").is_none(), "{fact}");
-    let fact = fact["note"]["id"].as_u64().unwrap();
+    assert_eq!(fact["node"]["form"], "fact");
+    assert!(fact["node"].get("kind").is_none(), "{fact}");
+    let fact = fact["node"]["id"].as_u64().unwrap();
     let (error, claim) = client.tool("remember", json!({"title":"Water","desc":"Synthetic","kind":"claim","parents":[fact],"confirmed":true}));
     assert!(!error, "{claim}");
-    let claim = claim["note"]["id"].as_u64().unwrap();
+    let claim = claim["node"]["id"].as_u64().unwrap();
     let (error, replaced) = client.tool("supersede", json!({"id":claim,"title":"Water v2","desc":"Synthetic","kind":"claim","parents":[fact],"confirmed":true}));
     assert!(!error, "{replaced}");
     assert!(!replaced.to_string().contains("\"kind\""), "{replaced}");
@@ -657,7 +661,7 @@ fn form_is_the_only_name_advertised_and_written_and_the_old_kind_name_is_still_a
     // Inspect and search show `form`, and so does the graph view.
     let (error, inspected) = client.tool("inspect", json!({"id": fact}));
     assert!(!error);
-    assert_eq!(inspected["note"]["form"], "fact");
+    assert_eq!(inspected["node"]["form"], "fact");
     assert!(!inspected.to_string().contains("\"kind\""), "{inspected}");
     let (error, found) = client.tool("search", json!({"query":"Synthetic"}));
     assert!(!error);
@@ -666,8 +670,99 @@ fn form_is_the_only_name_advertised_and_written_and_the_old_kind_name_is_still_a
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// True when `text` uses the old word as a word (so `note`, `notes` and `note_id`, not `notice`).
+fn says_note(text: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.eq_ignore_ascii_case("note") || w.eq_ignore_ascii_case("notes"))
+}
+
 #[test]
-fn fact_is_a_note_form_the_old_name_still_works_and_validation_errors_say_what_is_wrong() {
+fn node_is_the_only_word_advertised_replied_and_used_in_errors_and_the_old_cli_flag_still_works() {
+    let root = std::env::temp_dir().join(format!(
+        "memb-node-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    let mut client = Client::start(&root);
+
+    // Every schema key, enum value and description the server advertises says node, never note.
+    let tools = client.rpc("tools/list", json!({}));
+    assert!(!says_note(&tools["result"].to_string()), "tools/list still says note: {}", tools["result"]);
+    let mut words = vec![];
+    json_words(&tools["result"], &mut words);
+    assert!(words.iter().any(|w| w == "node" || w == "nodes"), "tools/list never says node");
+    assert!(!says_note(&client.init["result"].to_string()), "the server instructions still say note: {}", client.init["result"]);
+
+    // Every tool's successful reply says node/nodes.
+    let mut replies = vec![];
+    let (error, topic) = client.tool("remember", json!({"title":"Orchard","desc":"Synthetic","form":"topic","confirmed":true}));
+    assert!(!error, "{topic}");
+    assert!(topic["node"]["id"].is_u64() && topic.get("note").is_none(), "{topic}");
+    let topic_id = topic["node"]["id"].as_u64().unwrap();
+    replies.push(topic);
+    let (error, fact) = client.tool("remember", json!({"title":"Care","desc":"Synthetic","form":"fact","parents":[topic_id],"confirmed":true}));
+    assert!(!error, "{fact}");
+    let fact_id = fact["node"]["id"].as_u64().unwrap();
+    replies.push(fact);
+    let (error, claim) = client.tool("remember", json!({"title":"Water","desc":"Synthetic","form":"claim","parents":[fact_id],"confirmed":true}));
+    assert!(!error, "{claim}");
+    let claim_id = claim["node"]["id"].as_u64().unwrap();
+    replies.push(claim);
+    let (error, updated) = client.tool("update", json!({"id":fact_id,"desc":"Synthetic again","confirmed":true}));
+    assert!(!error, "{updated}");
+    assert!(updated["node"]["id"].is_u64(), "{updated}");
+    replies.push(updated);
+    let (error, replaced) = client.tool("supersede", json!({"id":claim_id,"title":"Water v2","desc":"Synthetic","form":"claim","parents":[fact_id],"confirmed":true}));
+    assert!(!error, "{replaced}");
+    assert!(replaced["node"]["id"].is_u64(), "{replaced}");
+    let replaced_id = replaced["node"]["id"].as_u64().unwrap();
+    replies.push(replaced);
+    let (error, inspected) = client.tool("inspect", json!({"id":fact_id}));
+    assert!(!error && inspected["node"]["id"].is_u64(), "{inspected}");
+    replies.push(inspected);
+    let (error, found) = client.tool("search", json!({"query":"Synthetic"}));
+    assert!(!error && found["nodes"].as_array().is_some_and(|n| !n.is_empty()), "{found}");
+    replies.push(found);
+    // A topic with dependents is refused (and the refusal says node); a leaf claim is retracted.
+    let (error, refused) = client.tool("retract", json!({"id":topic_id,"confirmed":true}));
+    assert!(error && !says_note(&refused.to_string()), "{refused}");
+    let new_claim = replaced_id;
+    let (error, retracted) = client.tool("retract", json!({"id":new_claim,"confirmed":true}));
+    assert!(!error, "{retracted}");
+    assert!(retracted.get("affected_nodes").is_some(), "{retracted}");
+    replies.push(retracted);
+    for reply in &replies {
+        assert!(!says_note(&reply.to_string()), "a reply still says note: {reply}");
+    }
+
+    // Every error sentence says node too: not found, a limit, a missing parent, and a bad argument.
+    let (error, missing) = client.tool("update", json!({"id":9999,"desc":"x","confirmed":true}));
+    assert!(error && !says_note(&missing.to_string()), "{missing}");
+    let (error, missing_parent) = client.tool("remember", json!({"title":"Orphan","desc":"x","form":"fact","parents":[],"confirmed":true}));
+    assert!(error && !says_note(&missing_parent.to_string()), "{missing_parent}");
+    let (error, absent_parent) = client.tool("remember", json!({"title":"Orphan","desc":"x","form":"fact","parents":[9999],"confirmed":true}));
+    assert!(error && !says_note(&absent_parent.to_string()), "{absent_parent}");
+    let (error, bad) = client.tool("inspect", json!({}));
+    assert!(error && !says_note(&bad.to_string()), "{bad}");
+    drop(client);
+
+    // `memb history --node` and the old spelling `--note` both work.
+    for flag in ["--node", "--note"] {
+        let run = Command::new(env!("CARGO_BIN_EXE_memb"))
+            .args(["history", flag, &fact_id.to_string()])
+            .env("MEMB_DATA_DIR", &root)
+            .env("MEMB_NO_FIRST_RUN", "1")
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{flag}: {}", String::from_utf8_lossy(&run.stderr));
+        let text = String::from_utf8_lossy(&run.stdout).to_string();
+        assert!(text.contains("\"node\""), "{flag}: {text}");
+        assert!(!says_note(&text), "{flag}: {text}");
+    }
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn fact_is_a_node_form_the_old_name_still_works_and_validation_errors_say_what_is_wrong() {
     let root = std::env::temp_dir().join(format!(
         "memb-fact-{}-{}",
         std::process::id(),
@@ -684,35 +779,35 @@ fn fact_is_a_note_form_the_old_name_still_works_and_validation_errors_say_what_i
     let kinds = remember["inputSchema"]["properties"]["form"]["enum"].as_array().unwrap();
     assert!(kinds.contains(&json!("fact")) && kinds.contains(&json!("knowledge")));
     let description = remember["description"].as_str().unwrap();
-    assert!(description.contains("`fact`") && description.contains("topic note ids"));
+    assert!(description.contains("`fact`") && description.contains("topic node ids"));
 
     let (error, topic) = client.tool("remember", json!({"title":"Orchard","desc":"Synthetic","form":"topic","confirmed":true}));
     assert!(!error);
-    let topic = topic["note"]["id"].as_u64().unwrap();
+    let topic = topic["node"]["id"].as_u64().unwrap();
 
     // A fact is stored and read back as `fact`.
     let (error, fact) = client.tool("remember", json!({"title":"Care","desc":"Synthetic","form":"fact","parents":[topic],"confirmed":true}));
     assert!(!error);
-    assert_eq!(fact["note"]["form"], "fact");
-    let fact = fact["note"]["id"].as_u64().unwrap();
+    assert_eq!(fact["node"]["form"], "fact");
+    let fact = fact["node"]["id"].as_u64().unwrap();
 
     // The old name is accepted as input, and what is stored and returned is `fact`.
     let (error, old) = client.tool("remember", json!({"title":"Old name","desc":"Synthetic","form":"knowledge","parents":[topic],"confirmed":true}));
     assert!(!error);
-    assert_eq!(old["note"]["form"], "fact");
-    let inspected = client.tool("inspect", json!({"id":old["note"]["id"]}));
-    assert_eq!(inspected.1["note"]["form"], "fact");
+    assert_eq!(old["node"]["form"], "fact");
+    let inspected = client.tool("inspect", json!({"id":old["node"]["id"]}));
+    assert_eq!(inspected.1["node"]["form"], "fact");
 
     // A claim under a fact works; the mistakes a model makes get the real reason, not the catch-all.
     let (error, _) = client.tool("remember", json!({"title":"Water","desc":"Synthetic","form":"claim","parents":[fact],"confirmed":true}));
     assert!(!error);
     let cases = [
-        (json!({"title":"No parent","desc":"Synthetic","form":"fact","confirmed":true}), "a fact note needs 1 to 8 parent ids"),
-        (json!({"title":"No parent","desc":"Synthetic","form":"claim","confirmed":true}), "a claim note needs 1 to 8 parent ids"),
-        (json!({"title":"Wrong parent","desc":"Synthetic","form":"fact","parents":[fact],"confirmed":true}), "a fact's parents must be active topic notes"),
-        (json!({"title":"Wrong parent","desc":"Synthetic","form":"claim","parents":[topic],"confirmed":true}), "a claim's parents must be active fact notes"),
-        (json!({"title":"Missing parent","desc":"Synthetic","form":"fact","parents":[9999],"confirmed":true}), "a parent id does not refer to an existing note"),
-        (json!({"title":"Topic with parent","desc":"Synthetic","form":"topic","parents":[topic],"confirmed":true}), "a topic note must not have parents"),
+        (json!({"title":"No parent","desc":"Synthetic","form":"fact","confirmed":true}), "a fact node needs 1 to 8 parent ids"),
+        (json!({"title":"No parent","desc":"Synthetic","form":"claim","confirmed":true}), "a claim node needs 1 to 8 parent ids"),
+        (json!({"title":"Wrong parent","desc":"Synthetic","form":"fact","parents":[fact],"confirmed":true}), "a fact's parents must be active topic nodes"),
+        (json!({"title":"Wrong parent","desc":"Synthetic","form":"claim","parents":[topic],"confirmed":true}), "a claim's parents must be active fact nodes"),
+        (json!({"title":"Missing parent","desc":"Synthetic","form":"fact","parents":[9999],"confirmed":true}), "a parent id does not refer to an existing node"),
+        (json!({"title":"Topic with parent","desc":"Synthetic","form":"topic","parents":[topic],"confirmed":true}), "a topic node must not have parents"),
     ];
     for (args, expected) in cases {
         let (error, message) = client.tool("remember", args);

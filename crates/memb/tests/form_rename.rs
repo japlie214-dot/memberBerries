@@ -1,4 +1,4 @@
-//! T061: a note's type is called `form`. The old name `kind` is still read, but nothing a user or
+//! T061: a node's type is called `form`. The old name `kind` is still read, but nothing a user or
 //! an agent reads may advertise it: not the docs, the skill text in the packages, the example
 //! config, nor the scripts' tool calls. (The tool schemas and replies are checked in stdio.rs.)
 
@@ -52,7 +52,7 @@ fn docs_skills_config_and_scripts_never_advertise_the_old_kind_name() {
 }
 
 #[test]
-fn the_scan_notices_a_stray_kind_and_lets_the_alias_note_through() {
+fn the_scan_notices_a_stray_kind_and_lets_the_alias_node_through() {
     assert_eq!(stray_kind("| `remember` | `title`, `kind` |").len(), 1);
     assert_eq!(stray_kind("{\"kind\": \"topic\"}").len(), 1);
     assert!(stray_kind("Before 0.23.0 the field was called `kind`; it is still read.").is_empty());

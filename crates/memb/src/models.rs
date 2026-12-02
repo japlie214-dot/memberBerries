@@ -382,7 +382,7 @@ pub fn run(root: &Path, args: &[String]) -> i32 {
             };
             let (dir, manifest) = (variant_dir(root, variant), variant.manifest());
             if is_disabled(root) {
-                println!("note: automatic use is disabled; installing turns it back on");
+                println!("notice: automatic use is disabled; installing turns it back on");
             }
             println!(
                 "memb will download the {} build: {} files ({:.0} MB) from {}\nto {}\nEvery file is checked against a pinned size and SHA-256. Nothing else is downloaded.",

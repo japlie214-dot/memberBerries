@@ -2,7 +2,7 @@
 //! can stay a short fixed sentence while the technical detail is still somewhere to look.
 //!
 //! What goes in: the time, the tool, the failure kind and the technical error text (which may
-//! contain a path). What never goes in: note text, a query, or anything that looks like a
+//! contain a path). What never goes in: node text, a query, or anything that looks like a
 //! credential. Only failures of the machine or the store are logged (busy, data folder, damaged,
 //! internal), never a caller's mistake. The file is capped (256 KiB, one rotated copy), written
 //! only when it is an ordinary file (a link or a folder in its place is left alone), and every

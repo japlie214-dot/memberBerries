@@ -2,10 +2,10 @@
 //!
 //! `memb curate` is the only place memb starts a model, and only the command the user
 //! configured (`[curator] cli_command`). It sends staged conversation chunks to that
-//! command, turns the answer into pending proposals and changes no note. A proposal
-//! only changes a note when the user types its confirmation in `proposals apply`.
+//! command, turns the answer into pending proposals and changes no node. A proposal
+//! only changes a node when the user types its confirmation in `proposals apply`.
 use crate::config::Config;
-use memb_curator::backend::{self, Backend, PromptNote};
+use memb_curator::backend::{self, Backend, PromptNode};
 use memb_curator::{links, packets, quota};
 use memb_curator::ledger::{self, Status, StoredProposal};
 use memb_curator::{CuratorAction, Proposal};
@@ -190,7 +190,7 @@ pub struct Summary {
     pub packets: usize,
     /// Packets left out because the model already judged identical content.
     pub packets_already_judged: usize,
-    /// Links stored this run: (chunk to chunk, chunk to note).
+    /// Links stored this run: (chunk to chunk, chunk to node).
     pub links: (usize, usize),
     /// Chunks that got a summary this run (a dry run reports how many would).
     pub summarized: usize,
@@ -211,7 +211,7 @@ impl Summary {
                "expired_chunks": self.expired_chunks, "expired_proposals": self.expired_proposals,
                "chunks_sent": self.chunks_sent, "prompt_bytes": self.prompt_bytes,
                "packets": self.packets, "packets_already_judged": self.packets_already_judged,
-               "chunk_links": self.links.0, "note_links": self.links.1,
+               "chunk_links": self.links.0, "node_links": self.links.1,
                "summarized": self.summarized, "embedded": self.embedded,
                "proposals": self.proposals, "auto_applied": self.auto_applied,
                "held_for_review": self.held_for_review, "skipped": self.skipped})
@@ -222,7 +222,7 @@ impl Summary {
 /// expiry is recorded, so the user can see how much text would leave memb.
 ///
 /// Order: expire, stage, Layer 1 (summaries and summary vectors), links between staged
-/// chunks and between chunks and notes, evidence packets, then one model call for the
+/// chunks and between chunks and nodes, evidence packets, then one model call for the
 /// packets it has not already judged. Chunks that meet none of the three Phase 3 rules
 /// are in no packet and stay staged until the staging limit.
 pub fn run_curate(
@@ -259,18 +259,18 @@ pub fn run_curate(
         (summarized, embedded) = summarize_staged(store, models, now, &staged, notice)?;
         staged = store.with_db(|db| memb_scroll::list_staged_chunks(db, MAX_CHUNKS_PER_RUN))?;
     }
-    let all_notes = store.load_all_notes()?;
+    let all_nodes = store.load_all_nodes()?;
     // Layer 2 links: no model call. A dry run only reads the links stored earlier.
     let mut links_made = (0, 0);
     if !dry_run && !staged.is_empty() {
         // Best effort: with no embedding backend there are no vectors to link.
-        if let Ok(Some((tag, nodes))) = memb_rag::note_vectors(store) {
+        if let Ok(Some((tag, nodes))) = memb_rag::node_vectors(store) {
             links_made = store.with_db(|db| links::refresh_links(db, &staged, &nodes, &tag))?;
         }
     }
     let ids: Vec<String> = staged.iter().map(|c| c.chunk_id.clone()).collect();
     let link_set = store.with_db(|db| links::read_links(db, &ids))?;
-    let all_packets = packets::build_linked_packets(&staged, &link_set, &all_notes);
+    let all_packets = packets::build_linked_packets(&staged, &link_set, &all_nodes);
     let ttl = ttl_ms(cfg);
     let mut fresh = Vec::new();
     let mut already_judged = 0;
@@ -281,10 +281,10 @@ pub fn run_curate(
             fresh.push(packet);
         }
     }
-    let catalog: Vec<PromptNote> = all_notes
+    let catalog: Vec<PromptNode> = all_nodes
         .values()
-        .filter(|n| n.status == memb_core::NoteStatus::Active)
-        .map(|n| PromptNote {
+        .filter(|n| n.status == memb_core::NodeStatus::Active)
+        .map(|n| PromptNode {
             id: n.id,
             form: format!("{:?}", n.form).to_lowercase(),
             title: n.title.clone(),
@@ -384,7 +384,7 @@ fn apply_recorded(store: &Store, id: u64, prepared: Proposal, now: u64, auto: bo
     let ops = revision_ops(prepared.action());
     let mark = store.latest_revision_id()?;
     match prepared.apply_after_user_approval(store) {
-        Ok(note) => {
+        Ok(node) => {
             let revisions: Vec<u64> = store
                 .list_revisions(None, 200)?
                 .into_iter()
@@ -392,11 +392,11 @@ fn apply_recorded(store: &Store, id: u64, prepared: Proposal, now: u64, auto: bo
                 .map(|r| r.rev_id)
                 .rev()
                 .collect();
-            store.with_db(|db| ledger::finish_recorded(db, id, now, note, revisions, auto))?;
-            Ok(note)
+            store.with_db(|db| ledger::finish_recorded(db, id, now, node, revisions, auto))?;
+            Ok(node)
         }
         Err(reason) => {
-            // It cannot be applied as proposed (for example the note changed); it is
+            // It cannot be applied as proposed (for example the node changed); it is
             // not retried silently.
             let _ = store.with_db(|db| ledger::reject(db, id, now));
             Err(reason)
@@ -404,17 +404,17 @@ fn apply_recorded(store: &Store, id: u64, prepared: Proposal, now: u64, auto: bo
     }
 }
 
-/// True when the action would change more than one note or remove a whole subtree; those
+/// True when the action would change more than one node or remove a whole subtree; those
 /// are never applied automatically.
 fn is_cascade(store: &Store, action: &CuratorAction) -> Result<bool, String> {
     let CuratorAction::Retract { id, .. } = action else { return Ok(false) };
-    let all = store.load_all_notes()?;
+    let all = store.load_all_nodes()?;
     let Some(target) = all.get(id) else { return Ok(false) };
     Ok(match target.form {
         memb_core::Form::Topic => true,
         memb_core::Form::Fact => all
             .values()
-            .any(|n| n.status == memb_core::NoteStatus::Active && n.parents.contains(id)),
+            .any(|n| n.status == memb_core::NodeStatus::Active && n.parents.contains(id)),
         memb_core::Form::Claim => false,
     })
 }
@@ -467,7 +467,7 @@ fn auto_apply(
     Ok((applied, held))
 }
 
-/// Reverses every note edit a proposal made, after a typed `ROLLBACK <id>`. Returns false
+/// Reverses every node edit a proposal made, after a typed `ROLLBACK <id>`. Returns false
 /// when the user did not confirm.
 pub fn rollback_interactive(
     store: &Store,
@@ -481,14 +481,14 @@ pub fn rollback_interactive(
         return Err(format!("proposal is {:?}, not applied", p.status).to_lowercase());
     }
     if p.revisions.is_empty() {
-        return Err("this proposal recorded no note edits (applied before rollback records existed)".into());
+        return Err("this proposal recorded no node edits (applied before rollback records existed)".into());
     }
     let revisions: Vec<Value> = p
         .revisions
         .iter()
         .filter_map(|r| store.revision(*r).ok().flatten())
         .map(|r| {
-            json!({"revision": r.rev_id, "op": r.op, "note": r.note_id,
+            json!({"revision": r.rev_id, "op": r.op, "node": r.node_id,
                    "before": r.before.map(|n| json!({"title": n.title, "status": n.status})),
                    "after": r.after.map(|n| json!({"title": n.title, "status": n.status}))})
         })
@@ -531,10 +531,10 @@ pub fn threshold_due(store: &Store, now: u64) -> Result<bool, String> {
 /// Merge plans one routine run may turn into proposals (two proposals each).
 const MAX_MERGES_PER_RUN: usize = 3;
 
-/// Phase 4 graph consolidation: turns near-duplicate knowledge or claim notes into pending
+/// Phase 4 graph consolidation: turns near-duplicate knowledge or claim nodes into pending
 /// proposals (an update of the survivor and a retraction of the duplicate), at most
 /// [`MAX_MERGES_PER_RUN`] per run, and never the same pair twice until one of the two
-/// notes changes. Nothing is applied here: the proposals wait for you like any other, and
+/// nodes changes. Nothing is applied here: the proposals wait for you like any other, and
 /// `memb proposals rollback` reverses an applied merge. Returns how many merges were proposed.
 pub fn consolidation_pass(
     store: &Store,
@@ -546,10 +546,10 @@ pub fn consolidation_pass(
     if pending + 2 * MAX_MERGES_PER_RUN > ledger::MAX_PENDING {
         return Ok(0);
     }
-    let notes = store.load_all_notes()?;
+    let nodes = store.load_all_nodes()?;
     let ttl = ttl_ms(cfg);
     let mut made = 0;
-    for plan in memb_curator::consolidate::find_merges(&notes, vectors, MAX_MERGES_PER_RUN) {
+    for plan in memb_curator::consolidate::find_merges(&nodes, vectors, MAX_MERGES_PER_RUN) {
         if store.with_db(|db| links::hash_seen(db, &plan.hash, now, ttl))? {
             continue;
         }
@@ -576,7 +576,7 @@ pub fn consolidation_pass(
 /// The routine's consolidation step: needs an embedding backend (without one there are no
 /// vectors, so nothing is proposed). Failures never fail the routine.
 pub fn consolidate_routine(store: &Store, cfg: &Config, now: u64) -> usize {
-    match memb_rag::note_vectors(store) {
+    match memb_rag::node_vectors(store) {
         Ok(Some((_tag, vectors))) => consolidation_pass(store, cfg, now, &vectors).unwrap_or(0),
         _ => 0,
     }
@@ -642,8 +642,8 @@ fn action_name(action: &Value) -> &str {
 fn brief(p: &StoredProposal) -> Value {
     let target = p.action.get("id").or_else(|| p.action.get("old_id")).cloned().unwrap_or(Value::Null);
     json!({"id": p.id, "status": p.status, "created_ms": p.created_ms,
-           "action": action_name(&p.action), "note": target, "sources": p.sources.len(),
-           "applied_note": p.note_id})
+           "action": action_name(&p.action), "node": target, "sources": p.sources.len(),
+           "applied_node": p.node_id})
 }
 
 pub fn list(store: &Store, status: Option<Status>, limit: usize) -> Result<Vec<Value>, String> {
@@ -652,7 +652,7 @@ pub fn list(store: &Store, status: Option<Status>, limit: usize) -> Result<Vec<V
 }
 
 /// Everything the user needs to judge one proposal: the exact action, its sources and
-/// the current text of the note it would change.
+/// the current text of the node it would change.
 pub fn show(store: &Store, id: u64) -> Result<Value, String> {
     let p = store
         .with_db(|db| ledger::get(db, id))?
@@ -663,12 +663,12 @@ pub fn show(store: &Store, id: u64) -> Result<Value, String> {
         .or_else(|| p.action.get("old_id"))
         .and_then(Value::as_u64);
     let current = match target {
-        Some(note) => store.inspect(note)?,
+        Some(node) => store.inspect(node)?,
         None => None,
     };
     Ok(json!({"proposal": brief(&p), "action": p.action,
               "sources": p.sources.iter().map(|(s, c)| json!({"session_id": s, "chunk_id": c})).collect::<Vec<_>>(),
-              "current_note": current,
+              "current_node": current,
               "notice": "Review the exact action. Applying needs the typed confirmation and can be done once."}))
 }
 
@@ -722,8 +722,8 @@ pub fn apply_interactive(
         return Ok(false);
     }
     match apply_recorded(store, id, prepared, now, false) {
-        Ok(note) => {
-            writeln!(output, "Applied; note {}.", note.map_or_else(|| "unchanged".into(), |n| n.to_string()))
+        Ok(node) => {
+            writeln!(output, "Applied; node {}.", node.map_or_else(|| "unchanged".into(), |n| n.to_string()))
                 .map_err(|_| "output failed after apply")?;
             Ok(true)
         }
@@ -753,7 +753,7 @@ pub enum ProposalsCommand {
     Show(u64),
     Apply(u64),
     Reject(u64),
-    /// Undo every note edit of an applied proposal (typed confirmation).
+    /// Undo every node edit of an applied proposal (typed confirmation).
     Rollback(u64),
     /// What memb applied by itself, newest first.
     Audit(usize),
@@ -937,30 +937,30 @@ mod tests {
         assert_eq!(consolidation_pass(&store, &cfg, now + 1000, &vectors).unwrap(), 0);
         assert_eq!(store.with_db(|db| ledger::list(db, Some(&Status::Pending), 50)).unwrap().len(), 2);
         // Nothing changed until the user approves.
-        assert_eq!(store.load_all_notes().unwrap().get(&b).unwrap().status, memb_core::NoteStatus::Active);
+        assert_eq!(store.load_all_nodes().unwrap().get(&b).unwrap().status, memb_core::NodeStatus::Active);
         let ids: Vec<u64> = pending.iter().map(|p| p.id).collect();
         for id in &ids {
             let mut out = Vec::new();
             let applied = apply_interactive(&store, &cfg, *id, now + 2000, &mut std::io::Cursor::new(format!("APPLY {id}\n")), &mut out).unwrap();
             assert!(applied, "{}", String::from_utf8_lossy(&out));
         }
-        let notes = store.load_all_notes().unwrap();
-        assert_eq!(notes.get(&b).unwrap().status, memb_core::NoteStatus::Retracted);
-        let survivor = notes.get(&a).unwrap();
+        let nodes = store.load_all_nodes().unwrap();
+        assert_eq!(nodes.get(&b).unwrap().status, memb_core::NodeStatus::Retracted);
+        let survivor = nodes.get(&a).unwrap();
         assert_eq!(survivor.properties["merged_from"], json!([b]));
         assert!(survivor.parents.contains(&topic) && survivor.parents.contains(&other_topic), "the duplicate's parent edge moved to the survivor");
         let sources = survivor.properties["source_chunks"].as_array().unwrap();
-        assert!(sources.len() >= 2, "provenance of both notes: {sources:?}");
+        assert!(sources.len() >= 2, "provenance of both nodes: {sources:?}");
         // Reversible: roll both proposals back and the graph is as it was.
         for id in ids.iter().rev() {
             let mut out = Vec::new();
             let done = rollback_interactive(&store, *id, now + 3000, &mut std::io::Cursor::new(format!("ROLLBACK {id}\n")), &mut out).unwrap();
             assert!(done, "{}", String::from_utf8_lossy(&out));
         }
-        let notes = store.load_all_notes().unwrap();
-        assert_eq!(notes.get(&b).unwrap().status, memb_core::NoteStatus::Active);
-        assert!(notes.get(&a).unwrap().properties.get("merged_from").is_none());
-        assert_eq!(notes.get(&a).unwrap().parents, vec![topic]);
+        let nodes = store.load_all_nodes().unwrap();
+        assert_eq!(nodes.get(&b).unwrap().status, memb_core::NodeStatus::Active);
+        assert!(nodes.get(&a).unwrap().properties.get("merged_from").is_none());
+        assert_eq!(nodes.get(&a).unwrap().parents, vec![topic]);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -990,7 +990,7 @@ mod tests {
         assert!(err.contains("expired"), "{err}");
         assert!(output.is_empty(), "nothing was shown or asked for an expired proposal");
         assert!(store.with_db(|db| memb_scroll::list_staged_chunks(db, 5)).unwrap().is_empty());
-        assert_eq!(store.load_all_notes().unwrap().len(), 0);
+        assert_eq!(store.load_all_nodes().unwrap().len(), 0);
         // The raw chunk is kept for the owner; it is only no longer offered for curation.
         assert!(store.with_db(|db| memb_scroll::read_chunk(db, &chunk.chunk_id, 0, 1)).unwrap().is_some());
         // A configured shorter limit is honored.

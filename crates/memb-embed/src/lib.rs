@@ -12,7 +12,7 @@ pub const QUERY_LRU_CAP: usize = 256;
 pub const DOC_EMBED_CACHE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("doc_embed_cache_v3");
 /// The persistent i8 hot working set: one row per model tag (see `write_hot_set`).
 pub const HOT_SET: TableDefinition<&str, &[u8]> = TableDefinition::new("hot_set_v1");
-/// Earlier cache layouts (keyed by note id, content hash from `DefaultHasher`, whose output
+/// Earlier cache layouts (keyed by node id, content hash from `DefaultHasher`, whose output
 /// is not guaranteed stable between Rust releases). They are dropped when the new table is written.
 const OLD_DOC_CACHE_V1: TableDefinition<u64, &[u8]> = TableDefinition::new("doc_embed_cache_v1");
 const OLD_DOC_CACHE_V2: TableDefinition<u64, &[u8]> = TableDefinition::new("doc_embed_cache_v2");
@@ -34,7 +34,7 @@ pub fn sha256_file(path: &std::path::Path) -> Result<String, String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
-/// The text a note is embedded as: with the document prefix this is
+/// The text a node is embedded as: with the document prefix this is
 /// `title: <title> | text: <desc>`, the EmbeddingGemma retrieval-document format.
 pub fn document_text(title: &str, desc: &str) -> String {
     format!("{title} | text: {desc}")
@@ -64,7 +64,7 @@ pub fn server_document_text(title: &str, desc: &str) -> String {
 
 /// A cache key that is stable across runs, machines and Rust releases: SHA-256 over the
 /// model identity (which includes the truncation size) and the exact title and description.
-/// Equal content with the same model shares one vector, whatever the note id.
+/// Equal content with the same model shares one vector, whatever the node id.
 pub fn document_key(model_tag: &str, title: &str, desc: &str) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
@@ -133,7 +133,7 @@ pub fn hot_set_bytes(n: usize, dim: usize) -> usize {
     n * (8 + 4 + dim)
 }
 
-/// Persists the working set for one model tag: every active note's i8 vector, valid for
+/// Persists the working set for one model tag: every active node's i8 vector, valid for
 /// exactly one `project_kb_version`. Stored as one flat row: version, count, dimension,
 /// then all ids, all scales, all data.
 pub fn write_hot_set(
@@ -168,7 +168,7 @@ pub fn write_hot_set(
 }
 
 /// What is persisted of the vector index (for `memb doctor`): one `(tag, built at version,
-/// notes)` per hot set, and how many document vectors are cached (the part of a build that
+/// nodes)` per hot set, and how many document vectors are cached (the part of a build that
 /// survives an interruption).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IndexStatus {
@@ -560,7 +560,7 @@ mod tests {
             let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
             dot / (a.iter().map(|x| x * x).sum::<f32>().sqrt() * b.iter().map(|x| x * x).sum::<f32>().sqrt())
         };
-        // 40 topics of 25 notes each: a shared direction plus individual noise.
+        // 40 topics of 25 nodes each: a shared direction plus individual noise.
         let centers: Vec<Vec<f32>> = (0..40).map(|c| lcg_vec(1000 + c, dim)).collect();
         let docs: Vec<Vec<f32>> = (0..1000u64)
             .map(|i| {

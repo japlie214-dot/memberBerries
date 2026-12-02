@@ -26,7 +26,9 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Storage {
-    pub max_notes: usize,
+    /// Called `max_notes` before 0.24.0; a config.toml written with the old name still loads.
+    #[serde(alias = "max_notes")]
+    pub max_nodes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -44,7 +46,7 @@ pub struct Scroll {
 }
 
 /// `[embeddings.snowflake]`: Snowflake AI_EMBED as a cloud embedding backend. Having this
-/// table is the opt-in: memb then sends note titles, descriptions and search queries to
+/// table is the opt-in: memb then sends node titles, descriptions and search queries to
 /// Snowflake whenever no local model is in use.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,7 +67,7 @@ pub struct Snowflake {
 #[serde(default, deny_unknown_fields)]
 pub struct Embeddings {
     pub enabled: bool,
-    /// Loopback llama-server port. Setting it sends note text and queries to that local service.
+    /// Loopback llama-server port. Setting it sends node text and queries to that local service.
     pub port: Option<u16>,
     pub model_id: Option<String>,
     pub gemma_model_dir: Option<String>,
@@ -107,9 +109,9 @@ pub struct Curator {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Retrieval {
-    /// Most tokens of note text one hook injects into a prompt, approximated as 4 bytes a token.
+    /// Most tokens of node text one hook injects into a prompt, approximated as 4 bytes a token.
     pub max_inject_tokens: usize,
-    /// Notes a search starts from, before the one-hop expansion adds parents and children.
+    /// Nodes a search starts from, before the one-hop expansion adds parents and children.
     pub top_k: usize,
     /// A vector match with a cosine at or below this is dropped. Unset: the default of the
     /// embedding backend in use (measured per backend, see `memb_rag::default_score_floor`).
@@ -135,7 +137,7 @@ pub struct Scheduler {
 
 impl Default for Storage {
     fn default() -> Self {
-        Self { max_notes: 50_000 }
+        Self { max_nodes: 50_000 }
     }
 }
 
@@ -303,7 +305,7 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        within("storage.max_notes", self.storage.max_notes, 1, 50_000)?;
+        within("storage.max_nodes", self.storage.max_nodes, 1, 50_000)?;
         let s = &self.scroll;
         within("scroll.max_messages", s.max_messages, 10, 1000)?;
         within("scroll.retain_tail", s.retain_tail, 1, s.max_messages / 2)?;
@@ -590,7 +592,7 @@ model = \"m;DROP\"
     #[test]
     fn defaults_match_the_kit_example() {
         let kit = Config::parse(
-            "[storage]\nmax_notes = 50000\n[scroll]\nmax_messages = 90\nretain_tail = 10\nmin_prompt_chars = 100\ndedup_reset_every_n_chunks = 7\nignore_dirs = [\"*/tmp/*\", \"*/playground/*\"]\n[curator]\nbackend = \"cli\"\ncli_command = \"agy --model gemini-4-hydrogen-medium --disable-slash-commands --input-format stream-json --output-format stream-json --print-timeout 150s\"\nchunk_to_chunk_threshold = 0.72\nchunk_to_node_threshold = 0.70\nstaging_ttl_days = 30\n[scheduler]\nroutine_wib_hour = 15\nroutine_wib_minute = 45\ncooldown_hours = 20\nidle_sweep_hours = 24\nidle_sweep_min_messages = 45\n",
+            "[storage]\nmax_nodes = 50000\n[scroll]\nmax_messages = 90\nretain_tail = 10\nmin_prompt_chars = 100\ndedup_reset_every_n_chunks = 7\nignore_dirs = [\"*/tmp/*\", \"*/playground/*\"]\n[curator]\nbackend = \"cli\"\ncli_command = \"agy --model gemini-4-hydrogen-medium --disable-slash-commands --input-format stream-json --output-format stream-json --print-timeout 150s\"\nchunk_to_chunk_threshold = 0.72\nchunk_to_node_threshold = 0.70\nstaging_ttl_days = 30\n[scheduler]\nroutine_wib_hour = 15\nroutine_wib_minute = 45\ncooldown_hours = 20\nidle_sweep_hours = 24\nidle_sweep_min_messages = 45\n",
         )
         .unwrap();
         assert_eq!(kit.scroll.ignore_dirs.len(), 2);
@@ -634,7 +636,7 @@ model = \"m;DROP\"
         for bad in [
             "[storage]\nmax_noets = 1\n",
             "[nope]\nx = 1\n",
-            "[storage]\nmax_notes = \"many\"\n",
+            "[storage]\nmax_nodes = \"many\"\n",
             "storage = 3\n",
             "[[scroll]]\n",
         ] {
@@ -645,8 +647,8 @@ model = \"m;DROP\"
     #[test]
     fn ranges_are_enforced() {
         for bad in [
-            "[storage]\nmax_notes = 0\n",
-            "[storage]\nmax_notes = 50001\n",
+            "[storage]\nmax_nodes = 0\n",
+            "[storage]\nmax_nodes = 50001\n",
             "[scroll]\nmax_messages = 9\n",
             "[scroll]\nmax_messages = 20\nretain_tail = 11\n",
             "[scroll]\nretain_tail = 0\n",
@@ -760,7 +762,7 @@ cli_command = \"{default}\"
 
     #[test]
     fn errors_name_the_setting_but_never_echo_contents() {
-        let e = Config::parse("[storage]\nmax_notes = \"SECRET-VALUE-123\"\n").unwrap_err();
+        let e = Config::parse("[storage]\nmax_nodes = \"SECRET-VALUE-123\"\n").unwrap_err();
         assert!(!e.contains("SECRET-VALUE-123"), "{e}");
         assert!(e.contains("line 2"), "{e}");
     }
@@ -768,16 +770,16 @@ cli_command = \"{default}\"
     #[test]
     fn range_and_type_errors_never_repeat_the_value() {
         for (text, value) in [
-            ("[storage]\nmax_notes = 98765\n", "98765"),
+            ("[storage]\nmax_nodes = 98765\n", "98765"),
             ("[embeddings]\nport = 70000\n", "70000"),
             ("[scroll]\nignore_dirs = [42424]\n", "42424"),
             ("[scroll]\nmax_messages = 5555\n", "5555"),
             ("[scheduler]\ncooldown_hours = 31337\n", "31337"),
             ("[embeddings]\nmrl_dim = 31415\n", "31415"),
-            ("[storage]\nmax_notes = 99999999999999999999999999\n", "99999999999999999999999999"),
+            ("[storage]\nmax_nodes = 99999999999999999999999999\n", "99999999999999999999999999"),
             ("[scroll]\nignore_dirs = [-4242]\n", "4242"),
-            ("[storage]\nmax_notes = 12.75\n", "12.75"),
-            ("[storage]\nmax_notes = \"sekrit\"\n", "sekrit"),
+            ("[storage]\nmax_nodes = 12.75\n", "12.75"),
+            ("[storage]\nmax_nodes = \"sekrit\"\n", "sekrit"),
             ("[embeddings]\nmodel_id = \"sekrit id\"\n", "sekrit"),
         ] {
             let e = Config::parse(text).unwrap_err();

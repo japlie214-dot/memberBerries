@@ -9,7 +9,7 @@ use memb_scroll::{Role, ScrollLimits};
 use memb_store::Store;
 use serde_json::Value;
 
-const NOTE_MARKER: &str = "SECRET-NOTE-MARKER-4471";
+const NODE_MARKER: &str = "SECRET-NODE-MARKER-4471";
 const CHAT_MARKER: &str = "SECRET-CHAT-MARKER-9023";
 
 struct Env {
@@ -34,8 +34,8 @@ impl Env {
         let store = self.store();
         store
             .remember(Draft {
-                title: format!("title {NOTE_MARKER}"),
-                desc: format!("desc {NOTE_MARKER}"),
+                title: format!("title {NODE_MARKER}"),
+                desc: format!("desc {NODE_MARKER}"),
                 form: Form::Topic,
                 parents: vec![],
                 properties: BTreeMap::new(),
@@ -89,7 +89,7 @@ fn err(o: &Output) -> String {
 }
 
 #[test]
-fn inspect_session_shows_counts_epoch_and_injected_notes_but_no_text() {
+fn inspect_session_shows_counts_epoch_and_injected_nodes_but_no_text() {
     let e = Env::new("inspect");
     e.seed();
     for id in ["sess1", "cc_sess1"] {
@@ -99,7 +99,7 @@ fn inspect_session_shows_counts_epoch_and_injected_notes_but_no_text() {
         assert_eq!(v["session_key"], "cc_sess1");
         assert_eq!((v["messages"].as_u64(), v["max_messages"].as_u64()), (Some(3), Some(90)));
         assert_eq!((v["total_chunks"].as_u64(), v["dedup_epoch"].as_u64()), (Some(0), Some(0)));
-        assert_eq!(v["injected_note_ids"], serde_json::json!([5]));
+        assert_eq!(v["injected_node_ids"], serde_json::json!([5]));
         assert!(!out(&o).contains(CHAT_MARKER) && !err(&o).contains(CHAT_MARKER));
     }
     // sess2 rolled over once (90 messages): one chunk, ten messages kept.
@@ -149,7 +149,7 @@ fn history_is_the_revisions_command_under_its_phase_4_name() {
     assert_eq!(out(&history), out(&revisions));
     let line: Value = serde_json::from_str(out(&history).lines().next().unwrap()).unwrap();
     assert!(line.get("revision").is_some() && line.get("op").is_some(), "{line}");
-    assert!(!out(&history).contains(NOTE_MARKER), "revision lines carry metadata, not note text");
+    assert!(!out(&history).contains(NODE_MARKER), "revision lines carry metadata, not node text");
     assert_eq!(e.run(&["history", "--limit", "0"], &[]).status.code(), Some(2));
 }
 
@@ -173,7 +173,7 @@ fn routine_run_now_runs_one_pass_regardless_of_the_schedule() {
 }
 
 #[test]
-fn doctor_reports_health_without_any_note_or_chat_text() {
+fn doctor_reports_health_without_any_node_or_chat_text() {
     let e = Env::new("doctor");
     e.seed();
     let o = e.run(&["doctor"], &[]);
@@ -182,12 +182,12 @@ fn doctor_reports_health_without_any_note_or_chat_text() {
     for needle in ["ok   version: memb ", "ok   data dir:", "ok   database:", "ok   config:", "resources:", "hook files:", "scheduled task:", "curation model:", "check(s), 0 failed"] {
         assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
     }
-    assert!(text.contains("1 notes"), "{text}");
-    for private in [NOTE_MARKER, CHAT_MARKER] {
+    assert!(text.contains("1 nodes"), "{text}");
+    for private in [NODE_MARKER, CHAT_MARKER] {
         assert!(!text.contains(private) && !err(&o).contains(private), "doctor printed private text");
     }
     // A bad config is a failure that names the setting's file, never the value.
-    std::fs::write(e.data.join("config.toml"), "[storage]\nmax_notes = \"HUNTER2-VALUE\"\n").unwrap();
+    std::fs::write(e.data.join("config.toml"), "[storage]\nmax_nodes = \"HUNTER2-VALUE\"\n").unwrap();
     let bad = e.run(&["doctor"], &[]);
     assert_eq!(bad.status.code(), Some(1));
     assert!(out(&bad).contains("FAIL config:"), "{}", out(&bad));

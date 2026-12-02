@@ -21,11 +21,11 @@ pub enum ErrorKind {
     DataFolder,
     /// The store file is damaged or its content is inconsistent.
     Damaged,
-    /// The store holds as many notes as it may.
+    /// The store holds as many nodes as it may.
     LimitReached,
-    /// A note, parent or revision that the call names does not exist.
+    /// A node, parent or revision that the call names does not exist.
     NotFound,
-    /// The note exists but was retracted or superseded.
+    /// The node exists but was retracted or superseded.
     NotActive,
     /// The caller's request was refused (bad input, a rollback that cannot apply, a rule the
     /// store enforces); the message may quote what the caller sent, so it is never repeated.
@@ -69,7 +69,7 @@ pub fn classify(error: &str) -> ErrorKind {
     {
         return ErrorKind::Busy;
     }
-    if m.starts_with("store reached its note limit") {
+    if m.starts_with("store reached its node limit") {
         return ErrorKind::LimitReached;
     }
     // The caller asked for something the store refuses. Before the damage patterns: "unsupported
@@ -83,13 +83,13 @@ pub fn classify(error: &str) -> ErrorKind {
         || m.starts_with("rollback conflict")
         || m.starts_with("before-image does not satisfy")
         || has("cannot be rolled back")
-        || has("sole-linked fact note")
+        || has("sole-linked fact node")
         || (has(" parent ") && has("must have form"))
     {
         return ErrorKind::Invalid;
     }
-    if ((m.starts_with("note ") || m.starts_with("revision ")) && m.ends_with(" not found"))
-        || (m.starts_with("parent note ") && m.ends_with(" does not exist"))
+    if ((m.starts_with("node ") || m.starts_with("revision ")) && m.ends_with(" not found"))
+        || (m.starts_with("parent node ") && m.ends_with(" does not exist"))
         || (m.starts_with("migrate_to_topic_id ") && m.ends_with(" does not exist"))
     {
         return ErrorKind::NotFound;
@@ -97,7 +97,7 @@ pub fn classify(error: &str) -> ErrorKind {
     if m.starts_with("cannot update non-active")
         || m.starts_with("cannot retract non-active")
         || m.starts_with("cannot supersede non-active")
-        || (m.starts_with("parent note ") && m.ends_with(" is not active"))
+        || (m.starts_with("parent node ") && m.ends_with(" is not active"))
     {
         return ErrorKind::NotActive;
     }
@@ -251,8 +251,8 @@ mod tests {
             "legacy snapshot unavailable: x",
             "aborting v1->v2 migration: failed to deserialize legacy project 'a': x",
             "aborting v1->v2 migration: count mismatch (expected 3, migrated 2)",
-            "aborting v1->v2 migration: legacy project 'a' note 1 references missing parent 2",
-            "aborting migration: project 'a' note key/id mismatch",
+            "aborting v1->v2 migration: legacy project 'a' node 1 references missing parent 2",
+            "aborting migration: project 'a' node key/id mismatch",
             "migration ID overflow",
         ] {
             assert_eq!(classify(text), ErrorKind::Damaged, "{text}");
@@ -262,16 +262,16 @@ mod tests {
     #[test]
     fn requests_the_store_refuses_are_invalid_not_damage() {
         for text in [
-            "unsupported or inconsistent revision; only single-note updates can be rolled back",
-            "rollback conflict: current note differs from revision after-image",
-            "rollback conflict: note 4 differs from revision 9 after-image",
+            "unsupported or inconsistent revision; only single-node updates can be rolled back",
+            "rollback conflict: current node differs from revision after-image",
+            "rollback conflict: node 4 differs from revision 9 after-image",
             "before-image does not satisfy current validation",
             "give between 1 and 200 revisions",
             "revision 3 (`merge`) cannot be rolled back",
             "query exceeds 512 bytes",
-            "topic 4 has 2 sole-linked fact note(s); pass migrate_to_topic_id or force_cascade=true",
+            "topic 4 has 2 sole-linked fact node(s); pass migrate_to_topic_id or force_cascade=true",
             "Fact parent 3 must have form Topic, found Claim",
-            "supersede is restricted to claim notes",
+            "supersede is restricted to claim nodes",
             "migrate_to_topic_id must reference a different active topic",
         ] {
             assert_eq!(classify(text), ErrorKind::Invalid, "{text}");
@@ -295,7 +295,7 @@ mod tests {
             ("legacy projects changed since migration; refusing access", ErrorKind::Damaged),
             ("migration marker removed by database callback", ErrorKind::Damaged),
             ("aborting migration: existing v2 data without migration marker", ErrorKind::Damaged),
-            ("note key/id mismatch", ErrorKind::Damaged),
+            ("node key/id mismatch", ErrorKind::Damaged),
             ("revision key/id mismatch", ErrorKind::Damaged),
             ("counter collision", ErrorKind::Damaged),
             ("revision counter collision", ErrorKind::Damaged),
@@ -304,16 +304,16 @@ mod tests {
             ("counter overflow", ErrorKind::Damaged),
             ("inconsistent update revision", ErrorKind::Damaged),
             ("revision has no before-image", ErrorKind::Damaged),
-            ("store reached its note limit (50000)", ErrorKind::LimitReached),
+            ("store reached its node limit (50000)", ErrorKind::LimitReached),
             ("invalid properties JSON: expected value at line 1", ErrorKind::Invalid),
-            ("note 7 not found", ErrorKind::NotFound),
+            ("node 7 not found", ErrorKind::NotFound),
             ("revision 3 not found", ErrorKind::NotFound),
-            ("parent note 9 does not exist", ErrorKind::NotFound),
+            ("parent node 9 does not exist", ErrorKind::NotFound),
             ("migrate_to_topic_id 4 does not exist", ErrorKind::NotFound),
-            ("cannot update non-active note 5", ErrorKind::NotActive),
-            ("cannot retract non-active note", ErrorKind::NotActive),
-            ("cannot supersede non-active note", ErrorKind::NotActive),
-            ("parent note 2 is not active", ErrorKind::NotActive),
+            ("cannot update non-active node 5", ErrorKind::NotActive),
+            ("cannot retract non-active node", ErrorKind::NotActive),
+            ("cannot supersede non-active node", ErrorKind::NotActive),
+            ("parent node 2 is not active", ErrorKind::NotActive),
             ("something nobody wrote a pattern for", ErrorKind::Internal),
         ];
         for (text, kind) in cases {

@@ -1,6 +1,6 @@
 //! Opt-in sweep of the hybrid fusion (T039): lexical weight, minimum lexical score and graph
 //! propagation against the lexical-only and vector-only baselines, on two labelled corpora.
-//! Corpus A is flat (30 topic notes); corpus B is a graph (topics, knowledge notes, claims).
+//! Corpus A is flat (30 topic nodes); corpus B is a graph (topics, knowledge nodes, claims).
 //! Synthetic text only. Needs an installed model:
 //!
 //!   MEMB_BENCH_GEMMA_DIR=<model dir> MEMB_BENCH_OUT=<report file> \
@@ -24,7 +24,7 @@ struct Corpus {
     root: PathBuf,
     ids: Vec<u64>,
     docs: Vec<(u64, QuantizedVec)>,
-    /// (question, vector, index of the gold note in `ids`; None = off-topic)
+    /// (question, vector, index of the gold node in `ids`; None = off-topic)
     queries: Vec<(String, QuantizedVec, Option<usize>)>,
     texts: Vec<(String, String)>,
 }
@@ -48,14 +48,14 @@ fn open_store(tag: &str) -> (Store, PathBuf) {
 
 fn corpus_a(model: &GemmaEmbedder) -> Corpus {
     let (store, root) = open_store("a");
-    let ids: Vec<u64> = NOTES
+    let ids: Vec<u64> = NODES
         .iter()
         .map(|(t, d)| store.remember(Draft { title: (*t).into(), desc: (*d).into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id)
         .collect();
-    let docs = NOTES.iter().zip(&ids).map(|((t, d), id)| (*id, embed_doc(model, t, d))).collect();
+    let docs = NODES.iter().zip(&ids).map(|((t, d), id)| (*id, embed_doc(model, t, d))).collect();
     let queries = QUERIES.iter().enumerate().map(|(i, q)| ((*q).to_string(), embed_query(model, q), Some(i))).collect();
-    let texts = NOTES.iter().map(|(t, d)| ((*t).to_string(), (*d).to_string())).collect();
-    Corpus { name: "A: 30 flat notes, 30 questions", store, root, ids, docs, queries, texts }
+    let texts = NODES.iter().map(|(t, d)| ((*t).to_string(), (*d).to_string())).collect();
+    Corpus { name: "A: 30 flat nodes, 30 questions", store, root, ids, docs, queries, texts }
 }
 
 fn corpus_b(model: &GemmaEmbedder) -> Corpus {
@@ -64,11 +64,11 @@ fn corpus_b(model: &GemmaEmbedder) -> Corpus {
     let (store, root) = open_store("b");
     let mut by_name: BTreeMap<String, usize> = BTreeMap::new();
     let (mut ids, mut docs, mut texts) = (Vec::new(), Vec::new(), Vec::new());
-    let mut notes: Vec<&serde_json::Value> = json["notes"].as_array().unwrap().iter().collect();
+    let mut nodes: Vec<&serde_json::Value> = json["nodes"].as_array().unwrap().iter().collect();
     // topics first, then knowledge, then claims, so a parent always exists before its children
     let rank = |k: &str| match k { "topic" => 0, "knowledge" | "fact" => 1, _ => 2 };
-    notes.sort_by_key(|n| rank(n["kind"].as_str().unwrap()));
-    for n in notes {
+    nodes.sort_by_key(|n| rank(n["kind"].as_str().unwrap()));
+    for n in nodes {
         let kind = match n["kind"].as_str().unwrap() { "topic" => Form::Topic, "knowledge" | "fact" => Form::Fact, _ => Form::Claim };
         let parents: Vec<u64> = n["parents"].as_array().unwrap().iter().map(|p| ids[by_name[p.as_str().unwrap()]]).collect();
         let (title, desc) = (n["title"].as_str().unwrap(), n["desc"].as_str().unwrap());
@@ -76,7 +76,7 @@ fn corpus_b(model: &GemmaEmbedder) -> Corpus {
         by_name.insert(n["id"].as_str().unwrap().to_string(), ids.len());
         ids.push(id);
         texts.push((title.to_string(), desc.to_string()));
-        // only knowledge and claim notes are in the vector index, like the shipped hot set
+        // only knowledge and claim nodes are in the vector index, like the shipped hot set
         if kind != Form::Topic {
             docs.push((id, embed_doc(model, title, desc)));
         }
@@ -91,10 +91,10 @@ fn corpus_b(model: &GemmaEmbedder) -> Corpus {
             (text.to_string(), embed_query(model, text), gold)
         })
         .collect();
-    Corpus { name: "B: 138 graph notes (topic, knowledge, claim), 120 questions + 15 off-topic", store, root, ids, docs, queries, texts }
+    Corpus { name: "B: 138 graph nodes (topic, knowledge, claim), 120 questions + 15 off-topic", store, root, ids, docs, queries, texts }
 }
 
-/// recall@1, recall@3, recall@5 and MRR@10 over the questions that have a gold note.
+/// recall@1, recall@3, recall@5 and MRR@10 over the questions that have a gold node.
 fn metrics(ranked: &[(Option<usize>, Vec<usize>)]) -> [f64; 4] {
     let (mut r1, mut r3, mut r5, mut mrr, mut n) = (0.0, 0.0, 0.0, 0.0, 0.0);
     for (gold, got) in ranked {
@@ -154,7 +154,7 @@ fn run_queries(c: &Corpus, queries: &[(String, QuantizedVec, Option<usize>)], p:
 fn fusion_sweep() {
     let model = GemmaEmbedder::new(PathBuf::from(std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR")));
     let corpora = [corpus_a(&model), corpus_b(&model)];
-    let mut report = String::from("# Hybrid fusion sweep (T039)\n\nEmbeddingGemma 2 q4, 256-wide i8, vector floor 0.60, seeds = top 10; metrics over questions with a gold note.\n");
+    let mut report = String::from("# Hybrid fusion sweep (T039)\n\nEmbeddingGemma 2 q4, 256-wide i8, vector floor 0.60, seeds = top 10; metrics over questions with a gold node.\n");
     macro_rules! line {
         ($($arg:tt)*) => {{ let l = format!($($arg)*); println!("{l}"); let _ = writeln!(report, "{l}"); }};
     }
@@ -183,7 +183,7 @@ fn fusion_sweep() {
         row("hybrid, default parameters", run(c, &FusionParams::default()));
     }
 
-    // Keyword-style questions on corpus B: a note's title words plus the two rarest words of its
+    // Keyword-style questions on corpus B: a node's title words plus the two rarest words of its
     // description, the way someone types an identifier or a remembered phrase.
     {
         let c = &corpora[1];
@@ -256,11 +256,11 @@ fn fusion_sweep() {
     let mut rows: Vec<(f64, String)> = Vec::new();
     for lex_weight in [0.6, 1.0] {
         for min_lex_score in [0.3, 0.4, 0.5, 0.6] {
-            for (graph_weight, graph_adds_notes) in [(0.0, false), (0.1, false)] {
-                let p = FusionParams { lex_weight, min_lex_score, graph_weight, graph_adds_notes, ..FusionParams::default() };
+            for (graph_weight, graph_adds_nodes) in [(0.0, false), (0.1, false)] {
+                let p = FusionParams { lex_weight, min_lex_score, graph_weight, graph_adds_nodes, ..FusionParams::default() };
                 let (a, b) = (run(&corpora[0], &p), run(&corpora[1], &p));
                 let mean = (a[3] + b[3]) / 2.0;
-                rows.push((mean, format!("| {lex_weight} | {min_lex_score} | {graph_weight}{} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {mean:.3} |", if graph_adds_notes { " +parents" } else { "" }, a[0], a[3], b[0], b[1], b[3])));
+                rows.push((mean, format!("| {lex_weight} | {min_lex_score} | {graph_weight}{} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {mean:.3} |", if graph_adds_nodes { " +parents" } else { "" }, a[0], a[3], b[0], b[1], b[3])));
             }
         }
     }

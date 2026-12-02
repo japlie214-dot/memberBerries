@@ -11,26 +11,26 @@
 # See wiki/Configuration.md.
 
 [storage]
-max_notes = 50000            # 1..=50000; lowers the note limit, never raises it
+max_nodes = 50000            # 1..=50000; lowers the node limit, never raises it (called max_notes before 0.24.0, still accepted)
 
 [scroll]                     # chat capture through the host hooks (see wiki/Hooks.md)
 capture = true              # on by default: that is what memb is for. MEMB_SCROLL_CAPTURE=0 (or false here) turns it off; MEMB_NO_MEMORY=1 and ignore_dirs still apply
 max_messages = 90            # 10..=1000: a scroll that reaches this many messages becomes a chunk
 retain_tail = 10             # 1..=max_messages/2: messages kept as overlap after a rollover
-min_prompt_chars = 100       # prompts shorter than this never trigger note retrieval
-dedup_reset_every_n_chunks = 7   # a note may be injected again once the chunk count crosses a multiple of this (1 to N new chunks later)
+min_prompt_chars = 100       # prompts shorter than this never trigger node retrieval
+dedup_reset_every_n_chunks = 7   # a node may be injected again once the chunk count crosses a multiple of this (1 to N new chunks later)
 ignore_dirs = []             # patterns such as "*/tmp/*": matching working directories are never captured
 
 [embeddings]
 enabled = true               # false forces lexical-only search
 # threads = 4    # 1..=64: ONNX Runtime threads per embedding; unset picks half the physical cores (2 to 8), see wiki/Configuration.md
-# Off by default. Setting a port SENDS note text and queries to that loopback service
+# Off by default. Setting a port SENDS node text and queries to that loopback service
 # (a llama-server you start yourself; memb does not launch it).
 # port = 18432
 # model_id = "embeddinggemma-300m-q8"    # names the vector cache; required for a useful cache with a port
 # Off by default. In-process EmbeddingGemma 2 (ONNX); %VAR% is expanded, the path must be absolute.
 # gemma_model_dir = "%LOCALAPPDATA%\\memberBerries\\models\\embeddinggemma-2"   # not needed after `memb models install`
-# Cloud embeddings through Snowflake AI_EMBED. SENDS note titles, descriptions and queries to Snowflake;
+# Cloud embeddings through Snowflake AI_EMBED. SENDS node titles, descriptions and queries to Snowflake;
 # used only when no local model is chosen or installed. key_file is the PATH of an unencrypted PKCS#8 .p8; never paste a key here.
 # [embeddings.snowflake]
 # account = "ab14212.ap-southeast-1"
@@ -45,8 +45,8 @@ enabled = true               # false forces lexical-only search
 # The kit's `binary` and `model_path` keys are rejected: memb never starts an embedding server.
 
 [retrieval]                  # what a search returns and what a hook may put into a prompt (see wiki/Hooks.md)
-max_inject_tokens = 750      # 50..=8000: most text one hook injects, about 4 bytes a token (750 = 3000 bytes); notes are added best match first and one that would not fit is left out
-top_k = 5                    # 1..=20: notes a search starts from, before parents and children are added (at most 8, or top_k if larger)
+max_inject_tokens = 750      # 50..=8000: most text one hook injects, about 4 bytes a token (750 = 3000 bytes); nodes are added best match first and one that would not fit is left out
+top_k = 5                    # 1..=20: nodes a search starts from, before parents and children are added (at most 8, or top_k if larger)
 # score_floor = 0.60       # 0.0..=0.95, normally leave it unset: a vector match whose cosine is at or below this is dropped. Unset, the default of the embedding backend in use applies: 0.60 for the local EmbeddingGemma model, 0.25 for Snowflake and 0.25 for a loopback llama-server (all measured; Snowflake and llama-server scores run much lower), 0.25 for vectors of an unknown origin (see evidence/t045-score-floor-per-backend.md)
 
 [curator]                    # used by `memb curate` (you run it; see wiki/Operations.md)

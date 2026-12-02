@@ -3,11 +3,11 @@
 //! The scheduler is a decision only: callers must persist successful runs and
 //! provide their own wake delay, governor and pipeline. Rollback planning does
 //! not mutate the store: atomic compare-and-restore, revision allocation, graph
-//! validation and grouped multi-note revisions require a store-owned API.
+//! validation and grouped multi-node revisions require a store-owned API.
 //! Mirror output is create-only; it neither updates nor removes existing files,
 //! imports edits, nor guarantees an atomic multi-file snapshot.
 
-use memb_core::{Form, Note, NoteStatus};
+use memb_core::{Form, Node, NodeStatus};
 use memb_store::{Revision, Store};
 use redb::{ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
@@ -154,20 +154,20 @@ pub fn finish_daily_routine(db: &redb::Database, claim: RoutineClaim, now_ms: u6
 #[derive(Debug, Clone, PartialEq)]
 pub struct RollbackPlan {
     pub revision_id: u64,
-    pub expected_current: Note,
-    pub restore: Note,
+    pub expected_current: Node,
+    pub restore: Node,
 }
 
-/// Plan only a single-note update whose exact after-image is still current.
+/// Plan only a single-node update whose exact after-image is still current.
 /// Creation, status changes and grouped operations need graph-aware restoration.
-pub fn plan_rollback(revision: &Revision, current: Option<&Note>) -> Result<RollbackPlan, String> {
-    if revision.op != "update" { return Err("only single-note updates can be planned; grouped and lifecycle operations require store support".into()); }
+pub fn plan_rollback(revision: &Revision, current: Option<&Node>) -> Result<RollbackPlan, String> {
+    if revision.op != "update" { return Err("only single-node updates can be planned; grouped and lifecycle operations require store support".into()); }
     let before = revision.before.as_ref().ok_or("revision has no before image")?;
     let after = revision.after.as_ref().ok_or("revision has no after image")?;
-    if before.id != revision.note_id || after.id != revision.note_id || before.form != after.form || before.status != NoteStatus::Active || after.status != NoteStatus::Active || before.supersedes != after.supersedes || before.created_at_ms != after.created_at_ms {
+    if before.id != revision.node_id || after.id != revision.node_id || before.form != after.form || before.status != NodeStatus::Active || after.status != NodeStatus::Active || before.supersedes != after.supersedes || before.created_at_ms != after.created_at_ms {
         return Err("inconsistent or lifecycle revision".into());
     }
-    if current != Some(after) { return Err("revision is stale or current note is missing".into()); }
+    if current != Some(after) { return Err("revision is stale or current node is missing".into()); }
     Ok(RollbackPlan { revision_id: revision.rev_id, expected_current: after.clone(), restore: before.clone() })
 }
 
@@ -176,50 +176,50 @@ pub fn rollback_revision(_store: &Store, _rev_id: u64) -> Result<String, String>
     Err("rollback unavailable: store lacks an atomic, graph-validated, versioned rollback API".into())
 }
 
-/// Create mirror files for active notes in an existing caller-selected directory.
+/// Create mirror files for active nodes in an existing caller-selected directory.
 /// Existing files (including symlinks) are never opened or overwritten. A failure
 /// may leave earlier newly-created files in place. Use a dedicated empty directory.
 pub fn sync_obsidian_mirror(store: &Store, vault_dir: &Path) -> Result<usize, String> {
-    let notes = store.load_all_notes()?;
-    write_obsidian_mirror(&notes, vault_dir)
+    let nodes = store.load_all_nodes()?;
+    write_obsidian_mirror(&nodes, vault_dir)
 }
 
 /// Validate and export the exact caller-supplied snapshot, without rereading the store.
 /// Validation occurs before any output is created. Callers can additionally apply
 /// their own policy to this same snapshot before passing it here.
-pub fn write_obsidian_mirror(notes: &BTreeMap<u64, Note>, dir: &Path) -> Result<usize, String> {
+pub fn write_obsidian_mirror(nodes: &BTreeMap<u64, Node>, dir: &Path) -> Result<usize, String> {
     if !dir.is_dir() { return Err("mirror destination must be an existing directory".into()); }
-    for note in notes.values().filter(|n| n.status == NoteStatus::Active) {
-        memb_core::reject_secrets(&note.title).map_err(|e| e.to_string())?;
-        memb_core::reject_secrets(&note.desc).map_err(|e| e.to_string())?;
-        memb_core::validate_properties(&note.properties).map_err(|e| e.to_string())?;
+    for node in nodes.values().filter(|n| n.status == NodeStatus::Active) {
+        memb_core::reject_secrets(&node.title).map_err(|e| e.to_string())?;
+        memb_core::reject_secrets(&node.desc).map_err(|e| e.to_string())?;
+        memb_core::validate_properties(&node.properties).map_err(|e| e.to_string())?;
     }
     let mut count = 0;
-    for note in notes.values().filter(|n| n.status == NoteStatus::Active) {
-        let form = match note.form { Form::Topic => "topic", Form::Fact => "fact", Form::Claim => "claim" };
-        let path = dir.join(format!("{form}-{}.md", note.id));
-        let properties = serde_json::to_string(&note.properties).map_err(|e| e.to_string())?;
+    for node in nodes.values().filter(|n| n.status == NodeStatus::Active) {
+        let form = match node.form { Form::Topic => "topic", Form::Fact => "fact", Form::Claim => "claim" };
+        let path = dir.join(format!("{form}-{}.md", node.id));
+        let properties = serde_json::to_string(&node.properties).map_err(|e| e.to_string())?;
         // JSON values are valid YAML scalars/collections and escape newlines.
-        let title = serde_json::to_string(&note.title).map_err(|e| e.to_string())?;
+        let title = serde_json::to_string(&node.title).map_err(|e| e.to_string())?;
         // Provenance is also a key of its own, so a vault tool can list and filter by it.
-        let source_chunks = note
+        let source_chunks = node
             .properties
             .get("source_chunks")
             .map(|v| format!("source_chunks: {}\n", serde_json::to_string(v).unwrap_or_default()))
             .unwrap_or_default();
-        let mut text = format!("---\nid: {}\nform: {form}\ntitle: {title}\n{source_chunks}properties: {properties}\n---\n\n# {}\n\n{}\n", note.id, note.title, note.desc);
-        if !note.parents.is_empty() {
+        let mut text = format!("---\nid: {}\nform: {form}\ntitle: {title}\n{source_chunks}properties: {properties}\n---\n\n# {}\n\n{}\n", node.id, node.title, node.desc);
+        if !node.parents.is_empty() {
             text.push_str("\n## Parents\n");
-            for parent in &note.parents {
-                if let Some(p) = notes.get(parent).filter(|p| p.status == NoteStatus::Active) {
+            for parent in &node.parents {
+                if let Some(p) = nodes.get(parent).filter(|p| p.status == NodeStatus::Active) {
                     let k = match p.form { Form::Topic => "topic", Form::Fact => "fact", Form::Claim => "claim" };
                     text.push_str(&format!("- [[{k}-{}]]\n", p.id));
                 }
             }
         }
-        let children: Vec<&Note> = notes
+        let children: Vec<&Node> = nodes
             .values()
-            .filter(|c| c.status == NoteStatus::Active && c.parents.contains(&note.id))
+            .filter(|c| c.status == NodeStatus::Active && c.parents.contains(&node.id))
             .collect();
         if !children.is_empty() {
             text.push_str("\n## Children\n");
@@ -240,8 +240,8 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn note(id: u64) -> Note {
-        Note { id, title: "Synthetic".into(), desc: "Test".into(), form: Form::Topic, status: NoteStatus::Active, parents: vec![], properties: BTreeMap::new(), supersedes: None, created_at_ms: 1, updated_at_ms: 1, pocket: "memory".into(), form_version: 1 }
+    fn node(id: u64) -> Node {
+        Node { id, title: "Synthetic".into(), desc: "Test".into(), form: Form::Topic, status: NodeStatus::Active, parents: vec![], properties: BTreeMap::new(), supersedes: None, created_at_ms: 1, updated_at_ms: 1, pocket: "memory".into(), form_version: 1 }
     }
     #[test]
     fn configured_policy_moves_the_target_time_cooldown_and_catch_up() {
@@ -358,9 +358,9 @@ mod tests {
     }
     #[test]
     fn rollback_requires_exact_current_image_and_safe_operation() {
-        let before = note(1);
+        let before = node(1);
         let mut after = before.clone(); after.desc = "changed".into();
-        let mut rev = Revision { rev_id: 2, ts_ms: 2, op: "update".into(), note_id: 1, before: Some(before.clone()), after: Some(after.clone()) };
+        let mut rev = Revision { rev_id: 2, ts_ms: 2, op: "update".into(), node_id: 1, before: Some(before.clone()), after: Some(after.clone()) };
         assert_eq!(plan_rollback(&rev, Some(&after)).unwrap().restore, before);
         assert!(plan_rollback(&rev, Some(&before)).is_err());
         rev.op = "supersede_old".into();
@@ -371,10 +371,10 @@ mod tests {
         let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("memb-ops-sensitive-{}-{unique}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
-        let mut sensitive = note(2);
+        let mut sensitive = node(2);
         sensitive.properties.insert("password".into(), serde_json::json!("abcdefghijk"));
-        let notes = BTreeMap::from([(1, note(1)), (2, sensitive)]);
-        assert!(write_obsidian_mirror(&notes, &dir).is_err());
+        let nodes = BTreeMap::from([(1, node(1)), (2, sensitive)]);
+        assert!(write_obsidian_mirror(&nodes, &dir).is_err());
         assert!(!dir.join("topic-1.md").exists());
         std::fs::remove_dir(dir).unwrap();
     }
@@ -383,7 +383,7 @@ mod tests {
         let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("memb-ops-snapshot-{}-{unique}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
-        let mut current = BTreeMap::from([(1, note(1))]);
+        let mut current = BTreeMap::from([(1, node(1))]);
         let snapshot = current.clone();
         current.get_mut(&1).unwrap().desc = "password: abcdefghijk".into();
         write_obsidian_mirror(&snapshot, &dir).unwrap();
@@ -397,22 +397,22 @@ mod tests {
         let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("memb-ops-mirror-links-{}-{unique}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
-        let mut knowledge = note(2);
+        let mut knowledge = node(2);
         knowledge.form = Form::Fact;
         knowledge.parents = vec![1];
         knowledge.properties.insert("source_chunks".into(), serde_json::json!([{"session_id": "s", "chunk_id": "c1"}]));
-        let notes = BTreeMap::from([(1, note(1)), (2, knowledge)]);
-        assert_eq!(write_obsidian_mirror(&notes, &dir).unwrap(), 2);
+        let nodes = BTreeMap::from([(1, node(1)), (2, knowledge)]);
+        assert_eq!(write_obsidian_mirror(&nodes, &dir).unwrap(), 2);
         let child = std::fs::read_to_string(dir.join("fact-2.md")).unwrap();
         let (front, _) = child.split_once("\n---\n").unwrap();
         assert!(front.contains("source_chunks: [{\"chunk_id\":\"c1\",\"session_id\":\"s\"}]"), "{front}");
         assert!(child.contains("## Parents\n- [[topic-1]]"), "{child}");
         let parent = std::fs::read_to_string(dir.join("topic-1.md")).unwrap();
         assert!(parent.contains("## Children\n- [[fact-2]]"), "{parent}");
-        assert!(!parent.contains("source_chunks:"), "a note without provenance has no such key");
+        assert!(!parent.contains("source_chunks:"), "a node without provenance has no such key");
         // A retracted child is not linked.
-        let mut gone = notes.clone();
-        gone.get_mut(&2).unwrap().status = NoteStatus::Retracted;
+        let mut gone = nodes.clone();
+        gone.get_mut(&2).unwrap().status = NodeStatus::Retracted;
         let dir2 = dir.join("second");
         std::fs::create_dir(&dir2).unwrap();
         write_obsidian_mirror(&gone, &dir2).unwrap();
@@ -425,13 +425,13 @@ mod tests {
         let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("memb-ops-test-{}-{unique}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
-        let notes = BTreeMap::from([(1, note(1))]);
+        let nodes = BTreeMap::from([(1, node(1))]);
         let path = dir.join("topic-1.md");
         std::fs::write(&path, "user content").unwrap();
-        assert!(write_obsidian_mirror(&notes, &dir).is_err());
+        assert!(write_obsidian_mirror(&nodes, &dir).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "user content");
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(write_obsidian_mirror(&notes, &dir).unwrap(), 1);
+        assert_eq!(write_obsidian_mirror(&nodes, &dir).unwrap(), 1);
         assert!(std::fs::read_to_string(&path).unwrap().contains("properties: {}"));
         std::fs::remove_dir_all(dir).unwrap();
     }

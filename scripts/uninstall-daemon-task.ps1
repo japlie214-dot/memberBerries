@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
   Stops and removes the Scheduled Task created by install-daemon-task.ps1.
-  Use -WhatIf to see what would happen. Your notes and data directory are not touched.
+  Use -WhatIf to see what would happen. Your nodes and data directory are not touched.
 #>
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = "Medium")]
 param(

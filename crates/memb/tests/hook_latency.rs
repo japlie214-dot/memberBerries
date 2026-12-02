@@ -87,7 +87,7 @@ fn a_hook_never_waits_for_the_model_and_still_returns_lexical_hits() {
     ] {
         std::thread::sleep(Duration::from_secs(pause));
         let (took, out) = hook(&data, &model, &format!("t040-{}", rows.len()), PROMPT);
-        println!("hook {label}: {:.2} s, injected the ledger note: {}", took.as_secs_f64(), out.contains("Quarantine ledger"));
+        println!("hook {label}: {:.2} s, injected the ledger node: {}", took.as_secs_f64(), out.contains("Quarantine ledger"));
         rows.push((label, took, out));
     }
     for (label, took, out) in &rows {

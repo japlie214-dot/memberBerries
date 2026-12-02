@@ -14,6 +14,16 @@ shutil.rmtree(live, ignore_errors=True)
 live.mkdir()
 
 
+def norm(value):
+    """Read any program's reply as if it said node/nodes (programs before 0.24.0 say note/notes)."""
+    if isinstance(value, dict):
+        ren = {"note": "node", "notes": "nodes", "affected_notes": "affected_nodes", "note_id": "node_id"}
+        return {ren.get(k, k): norm(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [norm(v) for v in value]
+    return value
+
+
 def call(exe, data, frames_tail):
     frames = [
         {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "r", "version": "1"}}},
@@ -32,7 +42,7 @@ def tool(i, name, args):
 
 def text(r):
     assert not r["result"]["isError"], r
-    return json.loads(r["result"]["content"][0]["text"])
+    return norm(json.loads(r["result"]["content"][0]["text"]))
 
 
 # 1. Populate with the real v0.3.0 binary: two projects, full graph in alpha.
@@ -41,8 +51,8 @@ def old_write(project, items):
     for kind, title, body, parents in items:
         pr = [ids[p] for p in parents]
         out, err, rc = call(OLD, live, [tool(2, "remember", {"project": project, "title": title, "body": body, "kind": kind, "parents": pr, "confirmed": True})])
-        note = text(out[0])["note"]
-        ids[title] = note["id"]
+        node = text(out[0])["node"]
+        ids[title] = node["id"]
     return ids
 
 alpha = old_write("alpha", [("topic", "Orchard", "Fruit trees", []), ("knowledge", "Irrigation", "Water schedule", ["Orchard"]), ("claim", "Water on Fridays", "Hose check every Friday", ["Irrigation"])])
@@ -65,18 +75,18 @@ out, err, rc = call(NEW, copy, [tool(2, "search", {"query": "orchard"}), tool(3,
 print("stderr:", repr(err), "rc:", rc)
 found = {}
 for o, q in zip(out, ("orchard", "garage", "friday")):
-    notes = text(o)["notes"]
-    found[q] = [(n["form"], n["title"], n["desc"]) for n in notes]
+    nodes = text(o)["nodes"]
+    found[q] = [(n["form"], n["title"], n["desc"]) for n in nodes]
 print(json.dumps(found, indent=1))
 assert any(t == "Orchard" for _, t, _ in found["orchard"])
 assert ("topic", "Garage", "Tools and bikes") in found["garage"]
 assert any(t == "Water on Fridays" and d == "Hose check every Friday" for _, t, d in found["friday"])
 
-# 4. Every legacy note present exactly once (6 expected: 3 alpha + 2 beta = 5).
+# 4. Every legacy node present exactly once (6 expected: 3 alpha + 2 beta = 5).
 allq = set()
 for q in ("orchard", "irrigation", "water", "garage", "kitchen"):
     out, _, _ = call(NEW, copy, [tool(2, "search", {"query": q})])
-    allq |= {(n["title"]) for n in text(out[0])["notes"]}
+    allq |= {(n["title"]) for n in text(out[0])["nodes"]}
 print("titles after migration:", sorted(allq))
 assert allq == {"Orchard", "Irrigation", "Water on Fridays", "Garage", "Kitchen"}, allq
 

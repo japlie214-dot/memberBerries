@@ -1,4 +1,4 @@
-use memb_core::Note;
+use memb_core::Node;
 use memb_embed::QuantizedVec;
 use memb_store::Store;
 
@@ -10,22 +10,22 @@ thread_local! {
 }
 
 /// Answers lexically because the chosen embedding backend gave no vector, and remembers that.
-fn lexical_fallback(store: &Store, query: &str) -> Result<Vec<Note>, String> {
+fn lexical_fallback(store: &Store, query: &str) -> Result<Vec<Node>, String> {
     FELL_BACK.with(|f| f.set(true));
     hybrid_search(store, query, None, &[])
 }
 
 /// `search`, plus whether the answer is keyword matching only because the embedding backend that
 /// was chosen was unavailable. A caller that shows the answer to a model or a person can say so.
-pub fn search_noted(store: &Store, query: &str) -> Result<(Vec<Note>, bool), String> {
+pub fn search_with_notice(store: &Store, query: &str) -> Result<(Vec<Node>, bool), String> {
     FELL_BACK.with(|f| f.set(false));
-    let notes = search(store, query)?;
-    Ok((notes, FELL_BACK.with(|f| f.replace(false))))
+    let nodes = search(store, query)?;
+    Ok((nodes, FELL_BACK.with(|f| f.replace(false))))
 }
 
 /// Embeddings are opt-in. Set MEMB_EMBED_PORT for a loopback server and
 /// MEMB_EMBED_MODEL_ID to a stable model/version identifier to enable caches.
-pub fn search(store: &Store, query: &str) -> Result<Vec<Note>, String> {
+pub fn search(store: &Store, query: &str) -> Result<Vec<Node>, String> {
     memb_core::validate_query(query).map_err(|e| e.to_string())?;
     // `embeddings.enabled = false` in config.toml (or MEMB_EMBED_DISABLE=1) forces lexical search.
     if std::env::var("MEMB_EMBED_DISABLE").ok().as_deref() == Some("1") {
@@ -50,7 +50,7 @@ pub fn search(store: &Store, query: &str) -> Result<Vec<Note>, String> {
     }
     // Supervision is deliberately disabled: reserving a port and then spawning
     // a child cannot establish that the responding listener belongs to it.
-    // Never probe or send note content to an unauthenticated child endpoint.
+    // Never probe or send node content to an unauthenticated child endpoint.
     hybrid_search(store, query, None, &[])
 }
 
@@ -309,7 +309,7 @@ fn search_with_snowflake(
     store: &Store,
     query: &str,
     client: &std::sync::Arc<memb_embed::snowflake::Client>,
-) -> Result<Vec<Note>, String> {
+) -> Result<Vec<Node>, String> {
     let Ok(mrl) = memb_embed::mrl_dim_from_env() else {
         return lexical_fallback(store, query);
     };
@@ -330,18 +330,18 @@ fn search_with_snowflake(
     if let Ok(mut c) = cache.lock() {
         c.insert(key, q.clone());
     }
-    // Notes that are not cached yet go out in batches (one statement per 16), not one by one.
+    // Nodes that are not cached yet go out in batches (one statement per 16), not one by one.
     let (client, width) = (client.clone(), q.data.len());
-    let embed: NoteEmbedder = std::sync::Arc::new(move |notes: &[&Note]| {
-        let texts: Vec<String> = notes.iter().map(|n| memb_embed::snowflake::document_text(&n.title, &n.desc)).collect();
+    let embed: NodeEmbedder = std::sync::Arc::new(move |nodes: &[&Node]| {
+        let texts: Vec<String> = nodes.iter().map(|n| memb_embed::snowflake::document_text(&n.title, &n.desc)).collect();
         embed_snowflake(&client, &texts, mrl).ok().filter(|v| v.iter().all(|x| x.data.len() == width))
     });
     search_with_index(store, query, &q, Backend::Snowflake, hot_set_nowait(store, &tag, embed)?)
 }
 
-/// What a note is embedded as by the active backend, with the tag of the vector.
+/// What a node is embedded as by the active backend, with the tag of the vector.
 /// `Ok(None)` when no embedding backend is configured.
-pub fn embed_note(title: &str, desc: &str) -> Result<Option<(String, QuantizedVec)>, String> {
+pub fn embed_node(title: &str, desc: &str) -> Result<Option<(String, QuantizedVec)>, String> {
     let local = std::env::var_os("MEMB_GEMMA_MODEL_DIR").is_some_and(|p| !p.is_empty())
         || std::env::var("MEMB_EMBED_PORT").ok().and_then(|p| p.parse::<u16>().ok()).is_some_and(|p| p != 0);
     if !local && std::env::var("MEMB_EMBED_DISABLE").ok().as_deref() != Some("1") {
@@ -352,21 +352,21 @@ pub fn embed_note(title: &str, desc: &str) -> Result<Option<(String, QuantizedVe
     embed_text(&memb_embed::document_text(title, desc), false)
 }
 
-/// Vectors of every active knowledge and claim note, embedded with the configured
-/// backend, for linking chunks to notes. Uses and fills the same durable document cache
-/// as search, so unchanged notes are never embedded twice. Returns the model tag the
+/// Vectors of every active knowledge and claim node, embedded with the configured
+/// backend, for linking chunks to nodes. Uses and fills the same durable document cache
+/// as search, so unchanged nodes are never embedded twice. Returns the model tag the
 /// vectors carry (chunk summary vectors with the same tag are comparable), or `Ok(None)`
-/// when no embedding backend is configured. A note that fails to embed is skipped.
-pub fn note_vectors(store: &Store) -> Result<Option<(String, Vec<(u64, QuantizedVec)>)>, String> {
+/// when no embedding backend is configured. A node that fails to embed is skipped.
+pub fn node_vectors(store: &Store) -> Result<Option<(String, Vec<(u64, QuantizedVec)>)>, String> {
     // The tag depends on the model and truncation, so ask the backend once with a tiny text.
     let Some((tag, probe)) = embed_text("memb", false)? else {
         return Ok(None);
     };
-    let notes = store.load_all_notes()?;
-    let wanted: Vec<&Note> = notes
+    let nodes = store.load_all_nodes()?;
+    let wanted: Vec<&Node> = nodes
         .values()
         .filter(|n| {
-            n.status == memb_core::NoteStatus::Active
+            n.status == memb_core::NodeStatus::Active
                 && matches!(n.form, memb_core::Form::Fact | memb_core::Form::Claim)
         })
         .collect();
@@ -379,15 +379,15 @@ pub fn note_vectors(store: &Store) -> Result<Option<(String, Vec<(u64, Quantized
         .unwrap_or_default();
     let mut fresh = Vec::new();
     let mut out = Vec::new();
-    for (note, key) in wanted.iter().zip(&keys) {
+    for (node, key) in wanted.iter().zip(&keys) {
         if let Some(v) = cached.get(key).filter(|v| v.data.len() == probe.data.len()) {
-            out.push((note.id, v.clone()));
+            out.push((node.id, v.clone()));
             continue;
         }
-        match embed_note(&note.title, &note.desc) {
+        match embed_node(&node.title, &node.desc) {
             Ok(Some((t, v))) if t == tag && v.data.len() == probe.data.len() => {
                 fresh.push((*key, v.clone()));
-                out.push((note.id, v));
+                out.push((node.id, v));
             }
             _ => continue,
         }
@@ -429,27 +429,27 @@ pub enum HotSource {
     Rebuilt { embedded: usize },
 }
 
-/// The working set for one model tag: the i8 vector of every active note, valid for one
+/// The working set for one model tag: the i8 vector of every active node, valid for one
 /// `project_kb_version`. Looks in this process first, then in the persisted row; only when
-/// the knowledge base changed since either was built are the notes read again, and then
-/// only notes whose content hash is not in the document cache are embedded. `embed_doc`
-/// returns `None` when a note cannot be embedded, which makes the whole call `Ok(None)`
+/// the knowledge base changed since either was built are the nodes read again, and then
+/// only nodes whose content hash is not in the document cache are embedded. `embed_doc`
+/// returns `None` when a node cannot be embedded, which makes the whole call `Ok(None)`
 /// (the caller then falls back to lexical search rather than ranking a partial set).
 pub fn hot_set(
     store: &Store,
     tag: &str,
-    mut embed_doc: impl FnMut(&Note) -> Option<QuantizedVec>,
+    mut embed_doc: impl FnMut(&Node) -> Option<QuantizedVec>,
 ) -> Result<Option<(HotVectors, HotSource)>, String> {
-    hot_set_batch(store, tag, |notes| notes.iter().map(|n| embed_doc(n)).collect::<Option<Vec<_>>>())
+    hot_set_batch(store, tag, |nodes| nodes.iter().map(|n| embed_doc(n)).collect::<Option<Vec<_>>>())
 }
 
-/// Like `hot_set`, but the notes that are not cached are handed over in one list, so a
+/// Like `hot_set`, but the nodes that are not cached are handed over in one list, so a
 /// backend with a per-request cost (Snowflake) can embed them in batches. `embed_docs` must
-/// return one vector per note, in order, or `None`.
+/// return one vector per node, in order, or `None`.
 pub fn hot_set_batch(
     store: &Store,
     tag: &str,
-    mut embed_docs: impl FnMut(&[&Note]) -> Option<Vec<QuantizedVec>>,
+    mut embed_docs: impl FnMut(&[&Node]) -> Option<Vec<QuantizedVec>>,
 ) -> Result<Option<(HotVectors, HotSource)>, String> {
     let version = store.kb_version()?;
     if let Some(hit) = hot_cache_lookup(store.root(), tag, version) {
@@ -462,10 +462,10 @@ pub fn hot_set_batch(
             return Ok(Some((hot, HotSource::Disk)));
         }
     }
-    let notes = store.load_all_notes()?;
-    let active: Vec<&Note> = notes
+    let nodes = store.load_all_nodes()?;
+    let active: Vec<&Node> = nodes
         .values()
-        .filter(|n| n.status == memb_core::NoteStatus::Active)
+        .filter(|n| n.status == memb_core::NodeStatus::Active)
         .collect();
     let keys: Vec<[u8; 32]> = active
         .iter()
@@ -474,18 +474,18 @@ pub fn hot_set_batch(
     let mut all = store
         .with_db(|db| memb_embed::get_document_vectors(db, &keys))
         .unwrap_or_default();
-    let missing: Vec<(&Note, [u8; 32])> = active
+    let missing: Vec<(&Node, [u8; 32])> = active
         .iter()
         .zip(&keys)
         .filter(|(_, k)| !all.contains_key(*k))
         .map(|(n, k)| (*n, *k))
         .collect();
-    // Notes are embedded in chunks and every chunk is saved at once, so a build that is
-    // interrupted (a failed embedding, a killed process) resumes from the notes already done.
+    // Nodes are embedded in chunks and every chunk is saved at once, so a build that is
+    // interrupted (a failed embedding, a killed process) resumes from the nodes already done.
     let mut embedded = 0usize;
     for chunk in missing.chunks(HOT_CHUNK) {
-        let notes: Vec<&Note> = chunk.iter().map(|(n, _)| *n).collect();
-        let vectors = match embed_docs(&notes) {
+        let nodes: Vec<&Node> = chunk.iter().map(|(n, _)| *n).collect();
+        let vectors = match embed_docs(&nodes) {
             Some(v) if v.len() == chunk.len() => v,
             _ => return Ok(None),
         };
@@ -495,12 +495,12 @@ pub fn hot_set_batch(
         all.extend(done);
     }
     let mut entries: Vec<(u64, QuantizedVec)> = Vec::new();
-    for (note, key) in active.iter().zip(&keys) {
+    for (node, key) in active.iter().zip(&keys) {
         let vector = all.get(key).ok_or("batch embedding ran out of vectors")?.clone();
         if entries.first().is_some_and(|(_, f)| f.data.len() != vector.data.len()) {
             return Ok(None);
         }
-        entries.push((note.id, vector));
+        entries.push((node.id, vector));
     }
     let _ = store.with_db(|db| memb_embed::write_hot_set(db, tag, version, &entries));
     let hot = std::sync::Arc::new(entries);
@@ -508,7 +508,7 @@ pub fn hot_set_batch(
     Ok(Some((hot, HotSource::Rebuilt { embedded })))
 }
 
-/// How many notes are embedded (and saved) at a time while a hot set is built.
+/// How many nodes are embedded (and saved) at a time while a hot set is built.
 pub const HOT_CHUNK: usize = 16;
 
 static BACKGROUND_BUILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -551,7 +551,7 @@ pub fn build_in_progress(root: &std::path::Path, tag: &str) -> bool {
 pub enum HotAnswer {
     /// The complete set for the current knowledge base.
     Complete(HotVectors, HotSource),
-    /// The vectors that exist already (notes not embedded yet are missing): rank with these
+    /// The vectors that exist already (nodes not embedded yet are missing): rank with these
     /// plus lexical search. `building` says whether a background build is running.
     Partial { vectors: HotVectors, embedded: usize, total: usize, building: bool },
 }
@@ -563,7 +563,7 @@ pub enum HotAnswer {
 pub fn hot_set_nowait(
     store: &Store,
     tag: &str,
-    embed_docs: std::sync::Arc<dyn Fn(&[&Note]) -> Option<Vec<QuantizedVec>> + Send + Sync>,
+    embed_docs: std::sync::Arc<dyn Fn(&[&Node]) -> Option<Vec<QuantizedVec>> + Send + Sync>,
 ) -> Result<HotAnswer, String> {
     let version = store.kb_version()?;
     if let Some(hit) = hot_cache_lookup(store.root(), tag, version) {
@@ -576,12 +576,12 @@ pub fn hot_set_nowait(
             return Ok(HotAnswer::Complete(hot, HotSource::Disk));
         }
     }
-    let notes = store.load_all_notes()?;
-    let active: Vec<&Note> = notes.values().filter(|n| n.status == memb_core::NoteStatus::Active).collect();
+    let nodes = store.load_all_nodes()?;
+    let active: Vec<&Node> = nodes.values().filter(|n| n.status == memb_core::NodeStatus::Active).collect();
     let keys: Vec<[u8; 32]> = active.iter().map(|n| memb_embed::document_key(tag, &n.title, &n.desc)).collect();
     let cached = store.with_db(|db| memb_embed::get_document_vectors(db, &keys)).unwrap_or_default();
     if cached.len() >= active.len() && keys.iter().all(|k| cached.contains_key(k)) {
-        // Nothing to embed (a note was retracted, or reworded to text that is already cached):
+        // Nothing to embed (a node was retracted, or reworded to text that is already cached):
         // assembling the set embeds nothing, so the embedder is never called.
         return match hot_set_batch(store, tag, |_| None)? {
             Some((hot, source)) => Ok(HotAnswer::Complete(hot, source)),
@@ -607,7 +607,7 @@ pub fn hot_set_nowait(
                     }
                 }
                 let _done = Done(key);
-                let _ = hot_set_batch(&store, &tag, |notes| embed_docs(notes));
+                let _ = hot_set_batch(&store, &tag, |nodes| embed_docs(nodes));
             });
         }
     }
@@ -618,7 +618,7 @@ fn search_with_gemma(
     store: &Store,
     query: &str,
     directory: std::path::PathBuf,
-) -> Result<Vec<Note>, String> {
+) -> Result<Vec<Node>, String> {
     // An unsupported MEMB_EMBED_MRL_DIM or a failed embedding degrades to lexical search.
     let Ok(mrl) = memb_embed::mrl_dim_from_env() else {
         return lexical_fallback(store, query);
@@ -629,13 +629,13 @@ fn search_with_gemma(
         Ok((tag, v)) => (tag, QuantizedVec::from_f32(&v)),
         Err(_) => return lexical_fallback(store, query),
     };
-    let embed: NoteEmbedder = {
+    let embed: NodeEmbedder = {
         let (tag, width) = (tag.clone(), q.data.len());
-        std::sync::Arc::new(move |notes: &[&Note]| {
-            notes
+        std::sync::Arc::new(move |nodes: &[&Node]| {
+            nodes
                 .iter()
-                .map(|note| {
-                    let (doc_tag, v) = gemma_embed(&directory, &memb_embed::document_text(&note.title, &note.desc), false).ok()?;
+                .map(|node| {
+                    let (doc_tag, v) = gemma_embed(&directory, &memb_embed::document_text(&node.title, &node.desc), false).ok()?;
                     let v = memb_embed::apply_mrl(v, mrl).ok()?;
                     (memb_embed::mrl_tag(&doc_tag, mrl) == tag && v.len() == width).then(|| QuantizedVec::from_f32(&v))
                 })
@@ -645,12 +645,12 @@ fn search_with_gemma(
     search_with_index(store, query, &q, Backend::Gemma, hot_set_nowait(store, &tag, embed)?)
 }
 
-/// Embeds a list of notes; `None` when any of them cannot be embedded.
-type NoteEmbedder = std::sync::Arc<dyn Fn(&[&Note]) -> Option<Vec<QuantizedVec>> + Send + Sync>;
+/// Embeds a list of nodes; `None` when any of them cannot be embedded.
+type NodeEmbedder = std::sync::Arc<dyn Fn(&[&Node]) -> Option<Vec<QuantizedVec>> + Send + Sync>;
 
 /// Ranks with whatever vectors exist: the complete set, or the cached part of one that is
 /// still being built (the rest is found by lexical search until the build finishes).
-fn search_with_index(store: &Store, query: &str, q: &QuantizedVec, backend: Backend, hot: HotAnswer) -> Result<Vec<Note>, String> {
+fn search_with_index(store: &Store, query: &str, q: &QuantizedVec, backend: Backend, hot: HotAnswer) -> Result<Vec<Node>, String> {
     match hot {
         HotAnswer::Complete(index, _) | HotAnswer::Partial { vectors: index, .. } => fuse(store, query, Some(q), &index, true, backend),
     }
@@ -667,12 +667,12 @@ fn search_with_server(
     query: &str,
     port: u16,
     model: Option<&str>,
-) -> Result<Vec<Note>, String> {
+) -> Result<Vec<Node>, String> {
     let Ok(mrl) = memb_embed::mrl_dim_from_env() else {
         return lexical_fallback(store, query);
     };
     // Without a stable model identity a vector cannot be tagged or cached, and embedding
-    // every note on every query is not an option: lexical search only.
+    // every node on every query is not an option: lexical search only.
     let Some(model) = model else {
         return hybrid_search(store, query, None, &[]);
     };
@@ -688,11 +688,11 @@ fn search_with_server(
         c.insert(key, query_vec.clone());
     }
     let width = query_vec.data.len();
-    let embed: NoteEmbedder = std::sync::Arc::new(move |notes: &[&Note]| {
-        notes
+    let embed: NodeEmbedder = std::sync::Arc::new(move |nodes: &[&Node]| {
+        nodes
             .iter()
-            .map(|note| {
-                memb_embed::local_embedding(port, &memb_embed::server_document_text(&note.title, &note.desc))
+            .map(|node| {
+                memb_embed::local_embedding(port, &memb_embed::server_document_text(&node.title, &node.desc))
                     .ok()
                     .filter(|v| v.data.len() == width)
             })
@@ -703,17 +703,17 @@ fn search_with_server(
 
 /// Hybrid retrieval combining lexical ranking + quantized vector scan by weighted score (`FusionParams`) + 1-hop graph expansion.
 /// Gracefully degrades to pure lexical search when `query_vec` is None (e.g. llama-server unavailable).
-/// `hot_index` may hold notes that are no longer active; they are filtered out here.
+/// `hot_index` may hold nodes that are no longer active; they are filtered out here.
 pub fn hybrid_search(
     store: &Store,
     query: &str,
     query_vec: Option<&QuantizedVec>,
     hot_index: &[(u64, QuantizedVec)],
-) -> Result<Vec<Note>, String> {
+) -> Result<Vec<Node>, String> {
     fuse(store, query, query_vec, hot_index, false, Backend::Other)
 }
 
-/// Notes a search starts from (before one-hop expansion) when `MEMB_RETRIEVAL_TOP_K` is unset.
+/// Nodes a search starts from (before one-hop expansion) when `MEMB_RETRIEVAL_TOP_K` is unset.
 pub const DEFAULT_TOP_K: usize = 5;
 /// The embedding backend a vector score came from: cosine ranges differ per model, so the
 /// default score floor is chosen per backend (T032, T045).
@@ -731,17 +731,17 @@ pub enum Backend {
 
 /// A vector match scoring at or below this cosine is dropped for a backend that was
 /// measured with the `injection_floor_sweep` benches. EmbeddingGemma q4 at 256 dimensions:
-/// unrelated notes score about 0.6 there, so the older 0.25 filtered nothing
+/// unrelated nodes score about 0.6 there, so the older 0.25 filtered nothing
 /// (evidence/t032-injection-floor.md).
 pub const GEMMA_SCORE_FLOOR: f32 = 0.60;
 /// Snowflake `AI_EMBED` (snowflake-arctic-embed-m-v1.5, 768-wide i8) scores much lower than
-/// the local model: right notes 0.239 to 0.577, the best off-topic match 0.260, so a floor of
+/// the local model: right nodes 0.239 to 0.577, the best off-topic match 0.260, so a floor of
 /// 0.60 would drop every vector hit (hybrid recall@5 falls from 1.00 to 0.63). 0.25 keeps 29 of
-/// 30 right notes and lets 1 of 12 off-topic questions through (evidence/t045-score-floor-per-backend.md).
+/// 30 right nodes and lets 1 of 12 off-topic questions through (evidence/t045-score-floor-per-backend.md).
 pub const SNOWFLAKE_SCORE_FLOOR: f32 = 0.25;
 /// A loopback llama-server (EmbeddingGemma 300M Q8_0, `--embedding --pooling mean`): right
-/// notes 0.206 to 0.657 and the best off-topic match 0.166 at 768 wide, right notes 0.313 to 0.690
-/// and the best off-topic match 0.296 at 256 wide; 0.25 keeps 29 and 30 of 30 right notes and gives
+/// nodes 0.206 to 0.657 and the best off-topic match 0.166 at 768 wide, right nodes 0.313 to 0.690
+/// and the best off-topic match 0.296 at 256 wide; 0.25 keeps 29 and 30 of 30 right nodes and gives
 /// hybrid recall@5 1.00 and 0.97 (evidence/t045-score-floor-per-backend.md).
 pub const LOOPBACK_SCORE_FLOOR: f32 = 0.25;
 /// The floor for a backend whose scores were not measured: permissive on purpose, so an
@@ -782,8 +782,8 @@ fn parse_params(top_k: Option<&str>, floor: Option<&str>, backend: Backend) -> (
     (top_k, floor)
 }
 
-/// `index_is_active`: every id in `hot_index` is an active note (a hot set is built from
-/// active notes at the current version), so no note needs to be read to check it.
+/// `index_is_active`: every id in `hot_index` is an active node (a hot set is built from
+/// active nodes at the current version), so no node needs to be read to check it.
 fn fuse(
     store: &Store,
     query: &str,
@@ -791,7 +791,7 @@ fn fuse(
     hot_index: &[(u64, QuantizedVec)],
     index_is_active: bool,
     backend: Backend,
-) -> Result<Vec<Note>, String> {
+) -> Result<Vec<Node>, String> {
     let (top_k, floor) = retrieval_params(backend);
     fuse_with(store, query, query_vec, hot_index, index_is_active, top_k, floor)
 }
@@ -804,18 +804,18 @@ pub struct FusionParams {
     /// Weight of the lexical list: a keyword match counts by its score between 0 and 1.
     pub lex_weight: f64,
     /// A lexical hit scoring below this is ignored (weak keyword overlap is noise next to a
-    /// vector match; a question quoting a note's own words scores high).
+    /// vector match; a question quoting a node's own words scores high).
     pub min_lex_score: f64,
-    /// Fraction of a candidate's score passed to each note one edge away (a claim's parent
-    /// knowledge note, a knowledge note's claims); 0 turns the graph off.
+    /// Fraction of a candidate's score passed to each node one edge away (a claim's parent
+    /// knowledge node, a knowledge node's claims); 0 turns the graph off.
     pub graph_weight: f64,
-    /// Whether a note that is not a candidate itself may enter the ranking through the graph.
-    pub graph_adds_notes: bool,
+    /// Whether a node that is not a candidate itself may enter the ranking through the graph.
+    pub graph_adds_nodes: bool,
 }
 
 impl Default for FusionParams {
     fn default() -> Self {
-        FusionParams { vec_weight: 1.0, lex_weight: 0.6, min_lex_score: 0.5, graph_weight: 0.0, graph_adds_notes: false }
+        FusionParams { vec_weight: 1.0, lex_weight: 0.6, min_lex_score: 0.5, graph_weight: 0.0, graph_adds_nodes: false }
     }
 }
 
@@ -832,8 +832,8 @@ pub fn fuse_scores(lexical: &[(u64, f64)], vectors: &[(u64, f32)], floor: f32, p
     scores
 }
 
-/// Passes `graph_weight` of each candidate's score to its neighbours, so a note whose claims
-/// (or whose knowledge note) also matched ranks above one that matched alone. Best first,
+/// Passes `graph_weight` of each candidate's score to its neighbours, so a node whose claims
+/// (or whose knowledge node) also matched ranks above one that matched alone. Best first,
 /// ties by id.
 pub fn apply_graph(
     base: &std::collections::BTreeMap<u64, f64>,
@@ -844,7 +844,7 @@ pub fn apply_graph(
     if p.graph_weight > 0.0 {
         for (id, score) in base {
             for near in neighbors.get(id).into_iter().flatten() {
-                if p.graph_adds_notes || base.contains_key(near) {
+                if p.graph_adds_nodes || base.contains_key(near) {
                     *total.entry(*near).or_default() += p.graph_weight * score;
                 }
             }
@@ -863,11 +863,11 @@ fn fuse_with(
     index_is_active: bool,
     top_k: usize,
     floor: f32,
-) -> Result<Vec<Note>, String> {
+) -> Result<Vec<Node>, String> {
     fuse_with_params(store, query, query_vec, hot_index, index_is_active, top_k, floor, &FusionParams::default())
 }
 
-/// `hybrid_search` with every knob given: the seeds are the `top_k` best notes by
+/// `hybrid_search` with every knob given: the seeds are the `top_k` best nodes by
 /// `FusionParams`, then one-hop expansion adds their context. For benchmarks and tuning.
 pub fn hybrid_search_with(
     store: &Store,
@@ -877,7 +877,7 @@ pub fn hybrid_search_with(
     top_k: usize,
     floor: f32,
     params: &FusionParams,
-) -> Result<Vec<Note>, String> {
+) -> Result<Vec<Node>, String> {
     fuse_with_params(store, query, query_vec, hot_index, false, top_k, floor, params)
 }
 
@@ -891,15 +891,15 @@ fn fuse_with_params(
     top_k: usize,
     floor: f32,
     params: &FusionParams,
-) -> Result<Vec<Note>, String> {
+) -> Result<Vec<Node>, String> {
     let lexical = store.search_lexical_scored(query, 10)?;
     let fused_seeds: Vec<u64> = if let Some(qv) = query_vec {
-        let all = if index_is_active { None } else { Some(store.load_all_notes()?) };
+        let all = if index_is_active { None } else { Some(store.load_all_nodes()?) };
         let mut vec_scored: Vec<(f32, u64)> = hot_index
             .iter()
             .filter(|(id, _)| {
                 all.as_ref().is_none_or(|all| {
-                    all.get(id).is_some_and(|n| n.status == memb_core::NoteStatus::Active)
+                    all.get(id).is_some_and(|n| n.status == memb_core::NodeStatus::Active)
                 })
             })
             .map(|(id, nv)| (qv.cosine(nv), *id))
@@ -907,7 +907,7 @@ fn fuse_with_params(
             .collect();
         vec_scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         vec_scored.truncate(10);
-        // A note retracted after the hot set was built must not take a seed slot.
+        // A node retracted after the hot set was built must not take a seed slot.
         let vectors: Vec<(u64, f32)> = if index_is_active {
             let ids: Vec<u64> = vec_scored.iter().map(|(_, id)| *id).collect();
             let active: std::collections::BTreeSet<u64> = store.filter_active(&ids)?.into_iter().collect();
@@ -936,7 +936,7 @@ mod tests {
         let p = FusionParams::default();
         let floor = 0.60;
         let vectors = [(1u64, 0.85f32), (2, 0.66)];
-        // Weak lexical overlap (below the gate) on note 3 is ignored; a strong one lifts note 3
+        // Weak lexical overlap (below the gate) on node 3 is ignored; a strong one lifts node 3
         // above the weaker vector match but not above the confident one.
         let weak = fuse_scores(&[(3, 0.3)], &vectors, floor, &p);
         assert!(!weak.contains_key(&3), "below the gate: ignored");
@@ -949,7 +949,7 @@ mod tests {
     }
 
     #[test]
-    fn graph_scoring_is_off_by_default_and_only_adds_notes_when_asked() {
+    fn graph_scoring_is_off_by_default_and_only_adds_nodes_when_asked() {
         use std::collections::BTreeMap;
         let base: BTreeMap<u64, f64> = [(1, 0.5), (2, 0.4)].into_iter().collect();
         let near: BTreeMap<u64, Vec<u64>> = [(1, vec![2, 9])].into_iter().collect();
@@ -958,9 +958,9 @@ mod tests {
         assert_eq!(apply_graph(&base, &near, &off).iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![1, 2]);
         let candidates_only = FusionParams { graph_weight: 0.5, ..off };
         let ranked = apply_graph(&base, &near, &candidates_only);
-        assert_eq!(ranked.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![2, 1], "9 is not a candidate; note 2 passed note 1");
-        assert!((ranked[0].1 - 0.65).abs() < 1e-9, "note 2 got half of note 1's score: {ranked:?}");
-        let adds = FusionParams { graph_adds_notes: true, ..candidates_only };
+        assert_eq!(ranked.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![2, 1], "9 is not a candidate; node 2 passed node 1");
+        assert!((ranked[0].1 - 0.65).abs() < 1e-9, "node 2 got half of node 1's score: {ranked:?}");
+        let adds = FusionParams { graph_adds_nodes: true, ..candidates_only };
         assert!(apply_graph(&base, &near, &adds).iter().any(|(id, _)| *id == 9));
     }
 
@@ -1039,8 +1039,8 @@ mod tests {
         }
     }
 
-    /// A store with a topic and `n` knowledge notes (`n + 1` active notes).
-    fn store_with_notes(label: &str, n: usize) -> Store {
+    /// A store with a topic and `n` knowledge nodes (`n + 1` active nodes).
+    fn store_with_nodes(label: &str, n: usize) -> Store {
         let root = std::env::temp_dir().join(format!(
             "memb-rag-{label}-{}-{}",
             std::process::id(),
@@ -1052,17 +1052,17 @@ mod tests {
         let topic = store.remember(draft("topic".into(), "root".into(), Form::Topic, vec![])).unwrap();
         for i in 0..n {
             store
-                .remember(draft(format!("note {i}"), format!("description of note {i} about subject {}", i % 7), Form::Fact, vec![topic.id]))
+                .remember(draft(format!("node {i}"), format!("description of node {i} about subject {}", i % 7), Form::Fact, vec![topic.id]))
                 .unwrap();
         }
         store
     }
 
-    /// A note embedder that takes `delay` per note and counts the notes it was asked for.
-    fn slow_embedder(delay: std::time::Duration, count: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> NoteEmbedder {
-        std::sync::Arc::new(move |notes: &[&Note]| {
+    /// A node embedder that takes `delay` per node and counts the nodes it was asked for.
+    fn slow_embedder(delay: std::time::Duration, count: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> NodeEmbedder {
+        std::sync::Arc::new(move |nodes: &[&Node]| {
             let mut out = Vec::new();
-            for n in notes {
+            for n in nodes {
                 std::thread::sleep(delay);
                 count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 out.push(fake_vector(&memb_embed::document_text(&n.title, &n.desc)));
@@ -1076,10 +1076,10 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::{Duration, Instant};
         let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let store = store_with_notes("nowait", 40);
+        let store = store_with_nodes("nowait", 40);
         let tag = "nowait-model|768";
         let count = std::sync::Arc::new(AtomicUsize::new(0));
-        // 41 notes at 150 ms each: a blocking build would take about 6 s, so a search that
+        // 41 nodes at 150 ms each: a blocking build would take about 6 s, so a search that
         // returns within 2 s (generous: the machine may be busy) cannot have waited for it.
         let embed = slow_embedder(Duration::from_millis(150), count.clone());
         set_background_build(true);
@@ -1089,7 +1089,7 @@ mod tests {
         let first_took = started.elapsed();
         // Wall-clock limits are unreliable on a busy machine, so the proof that the search did
         // not wait is the state at the moment it returned: the build is still running and most
-        // notes are not embedded yet (a search that waited would see all 41 done).
+        // nodes are not embedded yet (a search that waited would see all 41 done).
         assert!(count.load(Ordering::SeqCst) < 41, "the build had already finished when the search returned (took {first_took:?})");
         assert!(build_in_progress(store.root(), tag), "the build runs in the background (took {first_took:?})");
         assert!(first_took < Duration::from_secs(5), "the first search took far too long: {first_took:?}");
@@ -1116,7 +1116,7 @@ mod tests {
             }
         };
         assert_eq!(complete.0.len(), 41);
-        assert_eq!(count.load(Ordering::SeqCst), 41, "every note was embedded exactly once, by one build");
+        assert_eq!(count.load(Ordering::SeqCst), 41, "every node was embedded exactly once, by one build");
         // The set is saved before the build thread's in-progress flag is cleared, so a search can
         // see the complete set an instant before the flag drops: wait for the thread to end.
         wait_for_builds();
@@ -1130,13 +1130,13 @@ mod tests {
         use std::time::Duration;
         let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         set_background_build(false);
-        let store = store_with_notes("nobuild", 20);
+        let store = store_with_nodes("nobuild", 20);
         let tag = "nobuild-model|768";
         let count = std::sync::Arc::new(AtomicUsize::new(0));
         let embed = slow_embedder(Duration::from_millis(5), count.clone());
-        // Part of the notes are cached already (an earlier, interrupted build).
-        let notes = store.load_all_notes().unwrap();
-        let some: Vec<&Note> = notes.values().take(8).collect();
+        // Part of the nodes are cached already (an earlier, interrupted build).
+        let nodes = store.load_all_nodes().unwrap();
+        let some: Vec<&Node> = nodes.values().take(8).collect();
         let keys: Vec<[u8; 32]> = some.iter().map(|n| memb_embed::document_key(tag, &n.title, &n.desc)).collect();
         let vectors: Vec<QuantizedVec> = some.iter().map(|n| fake_vector(&memb_embed::document_text(&n.title, &n.desc))).collect();
         let entries: Vec<_> = keys.into_iter().zip(vectors).collect();
@@ -1146,7 +1146,7 @@ mod tests {
             HotAnswer::Partial { vectors, embedded, total, building } => {
                 assert_eq!((vectors.len(), embedded, total, building), (8, 8, 21, false));
             }
-            HotAnswer::Complete(..) => panic!("13 notes have no vector"),
+            HotAnswer::Complete(..) => panic!("13 nodes have no vector"),
         }
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(count.load(Ordering::SeqCst), 0, "a hook or CLI search embeds nothing and starts nothing");
@@ -1154,19 +1154,19 @@ mod tests {
     }
 
     #[test]
-    fn an_interrupted_build_resumes_without_embedding_the_finished_notes_again() {
+    fn an_interrupted_build_resumes_without_embedding_the_finished_nodes_again() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let store = store_with_notes("resume", 40);
+        let store = store_with_nodes("resume", 40);
         let tag = "resume-model|768";
-        // 41 notes go out in chunks of 16, 16 and 9. The second chunk fails: the build stops there.
+        // 41 nodes go out in chunks of 16, 16 and 9. The second chunk fails: the build stops there.
         let calls = AtomicUsize::new(0);
         let done = AtomicUsize::new(0);
-        let interrupted = hot_set_batch(&store, tag, |notes| {
+        let interrupted = hot_set_batch(&store, tag, |nodes| {
             if calls.fetch_add(1, Ordering::SeqCst) == 1 {
                 return None;
             }
-            done.fetch_add(notes.len(), Ordering::SeqCst);
-            Some(notes.iter().map(|n| fake_vector(&memb_embed::document_text(&n.title, &n.desc))).collect())
+            done.fetch_add(nodes.len(), Ordering::SeqCst);
+            Some(nodes.iter().map(|n| fake_vector(&memb_embed::document_text(&n.title, &n.desc))).collect())
         })
         .unwrap();
         assert!(interrupted.is_none(), "an embedding failure leaves no hot set");
@@ -1175,15 +1175,15 @@ mod tests {
 
         // The next build only embeds what is still missing.
         let again = AtomicUsize::new(0);
-        let (hot, source) = hot_set_batch(&store, tag, |notes| {
-            again.fetch_add(notes.len(), Ordering::SeqCst);
-            Some(notes.iter().map(|n| fake_vector(&memb_embed::document_text(&n.title, &n.desc))).collect())
+        let (hot, source) = hot_set_batch(&store, tag, |nodes| {
+            again.fetch_add(nodes.len(), Ordering::SeqCst);
+            Some(nodes.iter().map(|n| fake_vector(&memb_embed::document_text(&n.title, &n.desc))).collect())
         })
         .unwrap()
         .unwrap();
         assert_eq!(hot.len(), 41);
         assert_eq!(source, HotSource::Rebuilt { embedded: 41 - HOT_CHUNK });
-        assert_eq!(again.load(Ordering::SeqCst), 41 - HOT_CHUNK, "the finished notes were not embedded again");
+        assert_eq!(again.load(Ordering::SeqCst), 41 - HOT_CHUNK, "the finished nodes were not embedded again");
     }
 
     fn fake_vector(text: &str) -> QuantizedVec {
@@ -1198,8 +1198,8 @@ mod tests {
     }
 
     #[test]
-    fn the_hot_set_is_small_persistent_version_keyed_and_never_re_embeds_unchanged_notes() {
-        use memb_core::{Draft, Form, NotePatch};
+    fn the_hot_set_is_small_persistent_version_keyed_and_never_re_embeds_unchanged_nodes() {
+        use memb_core::{Draft, Form, NodePatch};
         use std::collections::BTreeMap;
         use std::time::Instant;
         let root = std::env::temp_dir().join(format!(
@@ -1215,24 +1215,24 @@ mod tests {
         for i in 0..300 {
             ids.push(
                 store
-                    .remember(draft(format!("note {i}"), format!("description of note {i} about subject {}", i % 37), Form::Fact, vec![topic.id]))
+                    .remember(draft(format!("node {i}"), format!("description of node {i} about subject {}", i % 37), Form::Fact, vec![topic.id]))
                     .unwrap()
                     .id,
             );
         }
         let tag = "test-model|768";
         let embedded = std::cell::Cell::new(0usize);
-        let embed = |n: &Note| {
+        let embed = |n: &Node| {
             embedded.set(embedded.get() + 1);
             Some(fake_vector(&memb_embed::document_text(&n.title, &n.desc)))
         };
 
-        // First use builds the set: every active note is embedded once.
+        // First use builds the set: every active node is embedded once.
         let (hot, source) = hot_set(&store, tag, embed).unwrap().unwrap();
         assert_eq!(source, HotSource::Rebuilt { embedded: 301 });
         assert_eq!((hot.len(), embedded.get()), (301, 301));
         let bytes = memb_embed::hot_set_bytes(hot.len(), 768);
-        eprintln!("T023 hot set: {} notes x 768 dims = {} bytes ({:.2} MB)", hot.len(), bytes, bytes as f64 / 1e6);
+        eprintln!("T023 hot set: {} nodes x 768 dims = {} bytes ({:.2} MB)", hot.len(), bytes, bytes as f64 / 1e6);
         assert!(bytes < 5_000_000, "{bytes}");
         // The persisted row is exactly that size plus its 16-byte header.
         let stored = store
@@ -1261,7 +1261,7 @@ mod tests {
         let lookup = started.elapsed() / 10_000;
         eprintln!("T023 cache hit: lookup {lookup:?}; with the version check (opens the database) {with_version_check:?}");
         assert!(lookup < std::time::Duration::from_millis(1), "{lookup:?}");
-        assert_eq!(memb_store::full_scan_count(), scans, "a hit reads no notes");
+        assert_eq!(memb_store::full_scan_count(), scans, "a hit reads no nodes");
         assert_eq!(embedded.get(), 301);
 
         // After a restart (nothing in memory): read from the persisted row, still no scan or embedding.
@@ -1273,19 +1273,19 @@ mod tests {
         assert_eq!(memb_store::full_scan_count(), scans);
         assert_eq!(embedded.get(), 301);
 
-        // One note changes: the version moves, and exactly that note is embedded again.
-        store.update(ids[10], NotePatch { desc: Some("rewritten".into()), ..Default::default() }).unwrap();
+        // One node changes: the version moves, and exactly that node is embedded again.
+        store.update(ids[10], NodePatch { desc: Some("rewritten".into()), ..Default::default() }).unwrap();
         let (_, source) = hot_set(&store, tag, embed).unwrap().unwrap();
         assert_eq!(source, HotSource::Rebuilt { embedded: 1 });
         assert_eq!(embedded.get(), 302);
-        // A new note with the same text as an existing one is a content-hash hit, whatever its id.
+        // A new node with the same text as an existing one is a content-hash hit, whatever its id.
         let twin = store
-            .remember(draft("note 20".into(), "description of note 20 about subject 20".into(), Form::Fact, vec![topic.id]))
+            .remember(draft("node 20".into(), "description of node 20 about subject 20".into(), Form::Fact, vec![topic.id]))
             .unwrap();
         let (hot, source) = hot_set(&store, tag, embed).unwrap().unwrap();
         assert_eq!(source, HotSource::Rebuilt { embedded: 0 });
         assert!(hot.iter().any(|(id, _)| *id == twin.id) && hot.len() == 302);
-        // A retracted note leaves the set; nothing is embedded.
+        // A retracted node leaves the set; nothing is embedded.
         store.retract(ids[5], None, false).unwrap();
         let (hot, source) = hot_set(&store, tag, embed).unwrap().unwrap();
         assert_eq!(source, HotSource::Rebuilt { embedded: 0 });
@@ -1293,12 +1293,12 @@ mod tests {
         // Another model or truncation is a different set with its own vectors.
         let (_, source) = hot_set(&store, "other-model|768", embed).unwrap().unwrap();
         assert_eq!(source, HotSource::Rebuilt { embedded: 301 });
-        // A note that cannot be embedded makes the whole set unavailable (the caller goes lexical).
+        // A node that cannot be embedded makes the whole set unavailable (the caller goes lexical).
         store.remember(draft("fresh".into(), "unembeddable".into(), Form::Fact, vec![topic.id])).unwrap();
         assert!(hot_set(&store, tag, |_| None).unwrap().is_none());
-        // Ranking from the persisted set finds the note by its own vector.
+        // Ranking from the persisted set finds the node by its own vector.
         let (hot, _) = hot_set(&store, tag, embed).unwrap().unwrap();
-        let q = fake_vector(&memb_embed::document_text("note 7", "description of note 7 about subject 7"));
+        let q = fake_vector(&memb_embed::document_text("node 7", "description of node 7 about subject 7"));
         let best = hot.iter().max_by(|a, b| q.cosine(&a.1).total_cmp(&q.cosine(&b.1))).unwrap().0;
         assert_eq!(best, ids[8]);
         drop(store);
@@ -1391,8 +1391,8 @@ mod tests {
     }
 
     #[test]
-    fn snowflake_search_embeds_notes_in_batches_once_and_falls_back_to_lexical_when_it_fails() {
-        use memb_core::{Draft, Form, NotePatch};
+    fn snowflake_search_embeds_nodes_in_batches_once_and_falls_back_to_lexical_when_it_fails() {
+        use memb_core::{Draft, Form, NodePatch};
         use std::collections::BTreeMap;
         let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let keys = ["MEMB_EMBED_DISABLE", "MEMB_GEMMA_MODEL_DIR", "MEMB_EMBED_PORT", "MEMB_EMBED_MODEL_ID", "MEMB_EMBED_MRL_DIM", "MEMB_SNOWFLAKE_ACCOUNT", "MEMB_SNOWFLAKE_USER", "MEMB_SNOWFLAKE_ROLE", "MEMB_SNOWFLAKE_WAREHOUSE", "MEMB_SNOWFLAKE_MODEL", "MEMB_SNOWFLAKE_KEY", "MEMB_SNOWFLAKE_BASE_URL"];
@@ -1409,7 +1409,7 @@ mod tests {
         let topics = ["scarlet apples", "database locks", "release gate", "windows tasks"];
         let mut ids = Vec::new();
         for i in 0..20 {
-            let title = if i < 4 { topics[i].to_string() } else { format!("filler note {i}") };
+            let title = if i < 4 { topics[i].to_string() } else { format!("filler node {i}") };
             let desc = if i < 4 { format!("all about {}", topics[i]) } else { format!("unrelated filler text number {i}") };
             ids.push(store.remember(Draft { title, desc, form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id);
         }
@@ -1421,14 +1421,14 @@ mod tests {
         std::env::set_var("MEMB_SNOWFLAKE_BASE_URL", format!("http://127.0.0.1:{port}"));
 
         // The first search answers at once from lexical search (one statement, for the query);
-        // the 20 notes (16 + 4) are embedded by the background build in two more statements.
+        // the 20 nodes (16 + 4) are embedded by the background build in two more statements.
         set_background_build(true);
         let _ = search(&store, "scarlet apples").unwrap();
         wait_for_builds();
         let found = search(&store, "scarlet apples").unwrap();
         assert_eq!(found.first().map(|n| n.id), Some(ids[0]), "the vector match comes first: {found:?}");
         let sent = bodies.lock().unwrap().clone();
-        assert_eq!(sent.len(), 3, "query + 2 note batches");
+        assert_eq!(sent.len(), 3, "query + 2 node batches");
         let query_text = sent[0]["bindings"]["1"]["value"].as_str().unwrap();
         assert_eq!(query_text, "Represent this sentence for searching relevant passages: scarlet apples", "arctic-embed-m takes the retrieval prefix");
         assert!(sent[0]["statement"].as_str().unwrap().contains("AI_EMBED('snowflake-arctic-embed-m-v1.5'"));
@@ -1436,15 +1436,15 @@ mod tests {
         assert_eq!(doc_texts.len(), 20);
         assert!(doc_texts.contains(&"scarlet apples: all about scarlet apples"), "documents go out as `title: desc`");
         // A different query reuses the stored vectors: one statement.
-        let (found, fell_back) = search_noted(&store, "release gate").unwrap();
+        let (found, fell_back) = search_with_notice(&store, "release gate").unwrap();
         assert_eq!(found.first().map(|n| n.id), Some(ids[2]));
         assert!(!fell_back, "a search that used the vectors is not flagged");
         assert_eq!(bodies.lock().unwrap().len(), 4);
         // The same query again is served from the query cache: no statement at all.
         search(&store, "release gate").unwrap();
         assert_eq!(bodies.lock().unwrap().len(), 4);
-        // One edited note: its vector alone is embedded again (query + a batch of one).
-        store.update(ids[3], NotePatch { desc: Some("tasks that run on windows".into()), ..Default::default() }).unwrap();
+        // One edited node: its vector alone is embedded again (query + a batch of one).
+        store.update(ids[3], NodePatch { desc: Some("tasks that run on windows".into()), ..Default::default() }).unwrap();
         search(&store, "windows tasks").unwrap();
         wait_for_builds();
         let sent = bodies.lock().unwrap().clone();
@@ -1453,19 +1453,19 @@ mod tests {
         // The tag names the model and prompt policy, so it never mixes with other vectors.
         let (tag, _) = embed_text("anything", true).unwrap().unwrap();
         assert_eq!(tag, "snowflake|snowflake-arctic-embed-m-v1.5|prompt:retrieval-prefix-v1");
-        assert!(embed_note("t", "d").unwrap().is_some());
+        assert!(embed_node("t", "d").unwrap().is_some());
         // When Snowflake fails the answer is still the lexical one.
         fail.store(true, std::sync::atomic::Ordering::SeqCst);
-        let (found, fell_back) = search_noted(&store, "database locks").unwrap();
+        let (found, fell_back) = search_with_notice(&store, "database locks").unwrap();
         assert_eq!(found.first().map(|n| n.id), Some(ids[1]), "lexical fallback");
         assert!(fell_back, "a search answered lexically because the backend failed is flagged");
-        let (_, fell_back) = search_noted(&store, "database locks").unwrap();
+        let (_, fell_back) = search_with_notice(&store, "database locks").unwrap();
         assert!(fell_back, "and so is the next one (no stale flag, no cached vector for this query)");
         // Disabling embeddings sends nothing to Snowflake.
         fail.store(false, std::sync::atomic::Ordering::SeqCst);
         let before = bodies.lock().unwrap().len();
         std::env::set_var("MEMB_EMBED_DISABLE", "1");
-        let (_, fell_back) = search_noted(&store, "windows tasks").unwrap();
+        let (_, fell_back) = search_with_notice(&store, "windows tasks").unwrap();
         assert!(!fell_back, "embeddings switched off on purpose is what was asked for, not a fallback");
         std::env::remove_var("MEMB_EMBED_DISABLE");
         assert_eq!(bodies.lock().unwrap().len(), before, "disabled means disabled");
@@ -1512,12 +1512,12 @@ mod tests {
         }
     }
 
-    /// T036 evidence: the real model on 100 notes. A search must answer at once while the
+    /// T036 evidence: the real model on 100 nodes. A search must answer at once while the
     /// vector index builds in the background, and answer from vectors once it is done.
     /// `cargo test --release -p memb-rag real_model_hot_set -- --ignored --nocapture`
     #[test]
     #[ignore = "requires MEMB_TEST_GEMMA_DIR and MEMB_TEST_SCRATCH"]
-    fn real_model_hot_set_builds_in_the_background_on_100_notes() {
+    fn real_model_hot_set_builds_in_the_background_on_100_nodes() {
         use std::time::Instant;
         let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let directory = std::path::PathBuf::from(std::env::var_os("MEMB_TEST_GEMMA_DIR").unwrap());
@@ -1528,7 +1528,7 @@ mod tests {
         let draft = |title: String, desc: String| Draft { title, desc, form: Form::Topic, parents: vec![], properties: BTreeMap::new() };
         let target = store.remember(draft("scarlet apples".into(), "fresh red fruit from the orchard".into())).unwrap();
         for i in 0..99 {
-            store.remember(draft(format!("database lock note {i}"), format!("how write lock number {i} is taken and released by the store"))).unwrap();
+            store.remember(draft(format!("database lock node {i}"), format!("how write lock number {i} is taken and released by the store"))).unwrap();
         }
         // The model load is not what is measured here (a hook or the MCP server pays it elsewhere).
         let started = Instant::now();
@@ -1539,11 +1539,11 @@ mod tests {
         let started = Instant::now();
         let first = search_with_gemma(&store, "bright red apple", directory.clone()).unwrap();
         let first_took = started.elapsed();
-        eprintln!("T036 first search (index missing, 100 notes): {first_took:?}, {} results, build running: {}", first.len(), builds_in_progress().lock().unwrap().len() == 1);
+        eprintln!("T036 first search (index missing, 100 nodes): {first_took:?}, {} results, build running: {}", first.len(), builds_in_progress().lock().unwrap().len() == 1);
         assert!(first_took < std::time::Duration::from_secs(1), "the first search must not wait for the build: {first_took:?}");
         let started = Instant::now();
         wait_for_builds_within(600);
-        eprintln!("T036 background build of 100 notes: {:?}", started.elapsed());
+        eprintln!("T036 background build of 100 nodes: {:?}", started.elapsed());
         set_background_build(false);
         let started = Instant::now();
         let after = search_with_gemma(&store, "bright red apple", directory).unwrap();
@@ -1560,7 +1560,7 @@ mod tests {
             .join(format!("gemma-retrieval-{}", std::process::id()));
         assert!(!root.exists());
         let store = Store::open(&root).unwrap();
-        let note = store
+        let node = store
             .remember(Draft {
                 title: "scarlet apples".into(),
                 desc: "fresh fruit".into(),
@@ -1573,7 +1573,7 @@ mod tests {
             .unwrap()
             .is_empty());
         let directory = std::path::PathBuf::from(std::env::var_os("MEMB_TEST_GEMMA_DIR").unwrap());
-        // A search answers at once; the vector of the note is made by the background build.
+        // A search answers at once; the vector of the node is made by the background build.
         let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         set_background_build(true);
         let _ = search_with_gemma(&store, "bright red apple", directory.clone()).unwrap();
@@ -1582,10 +1582,10 @@ mod tests {
         assert!(search_with_gemma(&store, "bright red apple", directory)
             .unwrap()
             .iter()
-            .any(|n| n.id == note.id));
+            .any(|n| n.id == node.id));
         assert_eq!(
             search_with_gemma(&store, "apples", root.join("missing-model")).unwrap()[0].id,
-            note.id
+            node.id
         );
         // The cached document vector must have the configured Matryoshka width
         // (MEMB_EMBED_MRL_DIM, default full 768) and live under a size-specific identity.
@@ -1596,7 +1596,7 @@ mod tests {
         .embed_tagged("x", true)
         .unwrap();
         let tag = memb_embed::mrl_tag(&tag, mrl);
-        let key = memb_embed::document_key(&tag, &note.title, &note.desc);
+        let key = memb_embed::document_key(&tag, &node.title, &node.desc);
         let cached = store
             .with_db(|db| memb_embed::get_document_vectors(db, &[key]))
             .unwrap();
@@ -1663,7 +1663,7 @@ mod tests {
         let root = scratch.join(format!("memb-real-model-{}", std::process::id()));
         assert!(!root.exists());
         let store = Store::open(&root).unwrap();
-        let note = store
+        let node = store
             .remember(Draft {
                 title: "scarlet apples".into(),
                 desc: "fresh fruit".into(),
@@ -1683,14 +1683,14 @@ mod tests {
         )
         .unwrap();
         assert!(
-            found.iter().any(|n| n.id == note.id),
+            found.iter().any(|n| n.id == node.id),
             "real-model vector-only result missing"
         );
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn server_indexes_all_notes_and_invalidates_durable_cache() {
+    fn server_indexes_all_nodes_and_invalidates_durable_cache() {
         use std::io::{Read, Write};
         use std::sync::{
             atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -1704,7 +1704,7 @@ mod tests {
         let (stopped, calls) = (stop.clone(), count.clone());
         // One thread per connection, and a dropped or slow client only ends its own
         // connection: under heavy load a client may give up after its 2 s timeout, and a
-        // server that panicked on that (it once did) silently stopped embedding the notes.
+        // server that panicked on that (it once did) silently stopped embedding the nodes.
         let server = std::thread::spawn(move || {
             let mut handlers = Vec::new();
             while !stopped.load(Ordering::Relaxed) {
@@ -1785,7 +1785,7 @@ mod tests {
                 .unwrap()
                 .id;
         }
-        // A search answers at once and the notes are embedded by the background build.
+        // A search answers at once and the nodes are embedded by the background build.
         let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         set_background_build(true);
         let _ = search_with_server(&store, "semanticquery", port, Some("model-v1")).unwrap();
@@ -1803,7 +1803,7 @@ mod tests {
         store
             .update(
                 target,
-                memb_core::NotePatch {
+                memb_core::NodePatch {
                     desc: Some("synthetic changed".into()),
                     ..Default::default()
                 },
@@ -1829,22 +1829,22 @@ mod tests {
         server.join().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
-    /// Notes whose vector scores at or below the floor are dropped; the floor and top_k come
+    /// Nodes whose vector scores at or below the floor are dropped; the floor and top_k come
     /// from the environment (set by `[retrieval]` in config.toml) and fall back to the defaults.
     #[test]
-    fn notes_below_the_score_floor_are_dropped_and_top_k_limits_the_seeds() {
+    fn nodes_below_the_score_floor_are_dropped_and_top_k_limits_the_seeds() {
         let dir = std::env::temp_dir().join(format!("memb-rag-floor-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let store = Store::open(&dir).unwrap();
         // Cosine against the query (1, 0) is the first component of a unit vector.
         let make = |title: &str, cosine: f32| {
-            let note = store
+            let node = store
                 .remember(Draft { title: title.into(), desc: "synthetic".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
                 .unwrap();
-            (note.id, QuantizedVec::from_f32(&[cosine, (1.0 - cosine * cosine).sqrt()]))
+            (node.id, QuantizedVec::from_f32(&[cosine, (1.0 - cosine * cosine).sqrt()]))
         };
         let index = vec![make("near", 0.9), make("middle", 0.5), make("weak", 0.3), make("far", 0.1)];
         let q = QuantizedVec::from_f32(&[1.0, 0.0]);
-        let ids = |found: Vec<Note>| found.into_iter().map(|n| n.id).collect::<Vec<_>>();
+        let ids = |found: Vec<Node>| found.into_iter().map(|n| n.id).collect::<Vec<_>>();
         let run = |k: usize, f: f32| ids(fuse_with(&store, "zzqq", Some(&q), &index, false, k, f).unwrap());
         assert_eq!(parse_params(None, None, Backend::Gemma), (DEFAULT_TOP_K, GEMMA_SCORE_FLOOR));
         let (k, f) = parse_params(Some("7"), Some("0.42"), Backend::Gemma);
@@ -1855,7 +1855,7 @@ mod tests {
         let default = run(DEFAULT_TOP_K, GEMMA_SCORE_FLOOR);
         let expected: Vec<u64> = index.iter().filter(|(_, v)| q.cosine(v) > GEMMA_SCORE_FLOOR).map(|(id, _)| *id).collect();
         assert_eq!(default, expected, "the default floor decides");
-        assert!(!default.contains(&index[3].0), "a note at 0.1 is below every floor");
+        assert!(!default.contains(&index[3].0), "a node at 0.1 is below every floor");
         assert_eq!(run(5, 0.6), vec![index[0].0], "0.5 and 0.3 fall below a 0.6 floor");
         assert_eq!(run(5, 0.4), vec![index[0].0, index[1].0], "0.3 falls below a 0.4 floor");
         assert!(run(5, 0.95).is_empty(), "nothing clears 0.95");
@@ -1870,14 +1870,14 @@ mod tests {
     fn the_default_score_floor_follows_the_backend_and_an_explicit_setting_overrides_it() {
         assert_eq!(default_score_floor(Backend::Gemma), 0.60);
         assert_eq!(default_score_floor(Backend::Snowflake), SNOWFLAKE_SCORE_FLOOR);
-        // The measured Snowflake scores (right notes 0.239 to 0.577) mean the local floor would
+        // The measured Snowflake scores (right nodes 0.239 to 0.577) mean the local floor would
         // drop all of its vector hits: the two defaults must stay different.
         assert!(default_score_floor(Backend::Snowflake) < 0.239 + 0.05 && default_score_floor(Backend::Snowflake) < default_score_floor(Backend::Gemma));
         assert_eq!(default_score_floor(Backend::Loopback), LOOPBACK_SCORE_FLOOR);
         // Only vectors of an unknown origin fall back to the permissive floor.
         assert_eq!(default_score_floor(Backend::Other), UNMEASURED_SCORE_FLOOR);
         assert!(UNMEASURED_SCORE_FLOOR <= GEMMA_SCORE_FLOOR, "an unmeasured backend is never stricter than the measured local one");
-        assert!(default_score_floor(Backend::Loopback) <= 0.206 + 0.05, "right notes of the measured loopback server score from 0.206");
+        assert!(default_score_floor(Backend::Loopback) <= 0.206 + 0.05, "right nodes of the measured loopback server score from 0.206");
         for backend in [Backend::Gemma, Backend::Snowflake, Backend::Loopback, Backend::Other] {
             assert_eq!(parse_params(None, None, backend).1, default_score_floor(backend));
             assert_eq!(parse_params(None, Some("0.33"), backend).1, 0.33, "an explicit floor wins for {backend:?}");
@@ -1886,8 +1886,8 @@ mod tests {
         // A vector whose cosine is 0.5 survives an unmeasured backend and not the local one.
         let dir = std::env::temp_dir().join(format!("memb-rag-floor-backend-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let store = Store::open(&dir).unwrap();
-        let note = store.remember(Draft { title: "middling".into(), desc: "synthetic".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap();
-        let index = vec![(note.id, QuantizedVec::from_f32(&[0.5, (1.0f32 - 0.25).sqrt()]))];
+        let node = store.remember(Draft { title: "middling".into(), desc: "synthetic".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap();
+        let index = vec![(node.id, QuantizedVec::from_f32(&[0.5, (1.0f32 - 0.25).sqrt()]))];
         let q = QuantizedVec::from_f32(&[1.0, 0.0]);
         let kept = |floor: f32| fuse_with(&store, "zzqq", Some(&q), &index, false, 5, floor).unwrap().len();
         assert_eq!(kept(default_score_floor(Backend::Gemma)), 0, "0.5 is below the local floor");
@@ -1898,7 +1898,7 @@ mod tests {
     }
 
     #[test]
-    fn hybrid_finds_vector_only_notes_and_falls_back() {
+    fn hybrid_finds_vector_only_nodes_and_falls_back() {
         let dir = std::env::temp_dir().join(format!(
             "memb-rag-test-{}-{}",
             std::process::id(),
@@ -1908,7 +1908,7 @@ mod tests {
                 .as_nanos()
         ));
         let store = Store::open(&dir).unwrap();
-        let note = store
+        let node = store
             .remember(Draft {
                 title: "Synthetic fruit".into(),
                 desc: "A red apple".into(),
@@ -1921,18 +1921,18 @@ mod tests {
             .unwrap()
             .is_empty());
         let v = QuantizedVec::from_f32(&[1.0, 0.0]);
-        let found = hybrid_search(&store, "unrelated", Some(&v), &[(note.id, v.clone())]).unwrap();
-        assert_eq!(found[0].id, note.id);
+        let found = hybrid_search(&store, "unrelated", Some(&v), &[(node.id, v.clone())]).unwrap();
+        assert_eq!(found[0].id, node.id);
         assert_eq!(
             hybrid_search(&store, "apple", None, &[]).unwrap()[0].id,
-            note.id
+            node.id
         );
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
         assert_eq!(
             search_with_server(&store, "apple", port, Some("unavailable-test")).unwrap()[0].id,
-            note.id
+            node.id
         );
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();

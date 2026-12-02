@@ -1,15 +1,15 @@
-const NOTES: [(&str, &str); 30] = [
+const NODES: [(&str, &str); 30] = [
     ("Release gate", "Run the unit tests, package build and changelog check before tagging any release."),
-    ("Database choice", "We store notes in an embedded single-file database instead of running a separate server process."),
+    ("Database choice", "We store nodes in an embedded single-file database instead of running a separate server process."),
     ("Hook privacy", "Prompts containing credentials are rejected and never written to the conversation log."),
     ("Quota backoff", "When the model provider says the usage limit is reached, wait and retry later using the reset time it reports."),
     ("Memory cap", "The background process is limited to two gigabytes of memory by a Windows job object."),
     ("Idle unload", "The embedding model is released from memory after several minutes without use."),
     ("Query truncation", "Very long search texts keep their beginning and end and drop the middle before embedding."),
-    ("Mirror export", "Notes can be copied once into a folder of Markdown files for use in a note-taking app."),
-    ("Rollback", "A mistaken change to a note can be undone by restoring its earlier revision."),
+    ("Mirror export", "Nodes can be copied once into a folder of Markdown files for use in a note-taking app."),
+    ("Rollback", "A mistaken change to a node can be undone by restoring its earlier revision."),
     ("Thin scroll pruning", "Short conversations that have been quiet for two weeks are deleted to save space."),
-    ("Merge proposals", "Near-duplicate notes are suggested for combining but never merged without approval."),
+    ("Merge proposals", "Near-duplicate nodes are suggested for combining but never merged without approval."),
     ("Daily routine", "A scheduled job runs every afternoon to sweep conversations and prepare curation work."),
     ("Model download", "The language model files are fetched once from a public hub and checked against fixed checksums."),
     ("Windows only", "The product targets Windows desktops and does not support macOS or Linux."),
@@ -17,7 +17,7 @@ const NOTES: [(&str, &str); 30] = [
     ("Hardware tiers", "Weaker computers get a smaller, faster model while stronger ones get a more precise one."),
     ("Vector width", "Embedding vectors can be shortened to 256 dimensions to save space with little loss."),
     ("Cache invalidation", "Cached vectors are rebuilt only when the knowledge base version number changes."),
-    ("Claim cap", "Expanding a hit never adds more than four detail statements from one parent note."),
+    ("Claim cap", "Expanding a hit never adds more than four detail statements from one parent node."),
     ("Directive detection", "Phrases like from now on or always mark a conversation chunk as a standing instruction."),
     ("Session ids", "Conversation identifiers may contain only letters, digits, dashes, underscores and dots."),
     ("Antigravity transcript", "For the Google agent CLI the hook reads the tail of its transcript file instead of the payload."),
@@ -31,7 +31,7 @@ const NOTES: [(&str, &str); 30] = [
     ("Snowflake backend", "When the local model cannot run, embeddings can come from a cloud warehouse function."),
 ];
 
-/// One paraphrased question per note, in the same order (gold = the same index).
+/// One paraphrased question per node, in the same order (gold = the same index).
 const QUERIES: [&str; 30] = [
     "what checks must pass before I publish a build?",
     "why don't we run a database server?",

@@ -1,9 +1,9 @@
 //! Evidence packets built from the stored links, with no model and no vectors computed
 //! here. A staged chunk enters a packet only if it meets at least one Phase 3 rule:
 //! (1) linked to another staged chunk (cosine >= 0.72), (2) linked to an existing
-//! knowledge or claim note (>= 0.70), or (3) an explicit user directive.
+//! knowledge or claim node (>= 0.70), or (3) an explicit user directive.
 use crate::links::LinkSet;
-use memb_core::{Form, Note, NoteStatus};
+use memb_core::{Form, Node, NodeStatus};
 use memb_scroll::{Role, ScrollChunk};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Most chunks in one packet; a larger linked group is split.
 pub const MAX_CHUNKS_PER_PACKET: usize = 5;
-/// Most related notes listed in one packet.
+/// Most related nodes listed in one packet.
 pub const MAX_RELATED_NODES: usize = 10;
 const DIRECTIVES: [&str; 4] = ["always use", "never use", "remember that", "from now on"];
 const MAX_EXCERPT_BYTES: usize = 3000;
@@ -45,12 +45,12 @@ pub struct LinkedPacket {
     pub distinct_sessions: usize,
     /// File paths, crate names, flags and similar tokens that two or more chunks share.
     pub shared_entities: Vec<String>,
-    /// Active knowledge and claim notes the chunks are linked to, best match first.
+    /// Active knowledge and claim nodes the chunks are linked to, best match first.
     pub related_nodes: Vec<NodeBrief>,
     /// Heuristic: a `key=value` or `key: value` pair in the chunk summaries disagrees
-    /// with the same key in a related note.
+    /// with the same key in a related node.
     pub conflict_hint: bool,
-    /// Identifies this exact content (chunks, summaries, related notes and their edit
+    /// Identifies this exact content (chunks, summaries, related nodes and their edit
     /// times); an unchanged packet is not sent to the model twice.
     pub hash: String,
 }
@@ -132,7 +132,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
 pub fn build_linked_packets(
     chunks: &[ScrollChunk],
     links: &LinkSet,
-    notes: &BTreeMap<u64, Note>,
+    nodes: &BTreeMap<u64, Node>,
 ) -> Vec<LinkedPacket> {
     let by_id: BTreeMap<&str, &ScrollChunk> = chunks.iter().map(|c| (c.chunk_id.as_str(), c)).collect();
     // Connected components over chunk-to-chunk links.
@@ -164,12 +164,12 @@ pub fn build_linked_packets(
             let has_peer = part.len() >= 2;
             let mut related: BTreeMap<u64, f32> = BTreeMap::new();
             for c in part {
-                for (note, score) in links.node_links.get(&c.chunk_id).into_iter().flatten() {
-                    let usable = notes.get(note).is_some_and(|n| {
-                        n.status == NoteStatus::Active && matches!(n.form, Form::Fact | Form::Claim)
+                for (node, score) in links.node_links.get(&c.chunk_id).into_iter().flatten() {
+                    let usable = nodes.get(node).is_some_and(|n| {
+                        n.status == NodeStatus::Active && matches!(n.form, Form::Fact | Form::Claim)
                     });
                     if usable {
-                        let best = related.entry(*note).or_insert(0.0);
+                        let best = related.entry(*node).or_insert(0.0);
                         *best = best.max(*score);
                     }
                 }
@@ -184,7 +184,7 @@ pub fn build_linked_packets(
             let related_nodes: Vec<NodeBrief> = related
                 .iter()
                 .filter_map(|(id, score)| {
-                    notes.get(id).map(|n| NodeBrief {
+                    nodes.get(id).map(|n| NodeBrief {
                         id: *id,
                         form: format!("{:?}", n.form).to_lowercase(),
                         title: n.title.clone(),
@@ -239,7 +239,7 @@ pub fn build_linked_packets(
                 hasher.update([1]);
             }
             for n in &related_nodes {
-                let stamp = notes.get(&n.id).map_or(0, |note| note.updated_at_ms);
+                let stamp = nodes.get(&n.id).map_or(0, |node| node.updated_at_ms);
                 hasher.update(format!("note:{}:{}", n.id, stamp).as_bytes());
             }
             let hash: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
@@ -276,9 +276,9 @@ mod tests {
         }
     }
 
-    fn note(id: u64, form: Form, status: NoteStatus, desc: &str, updated: u64) -> Note {
-        Note {
-            id, title: format!("note {id}"), desc: desc.into(), form, status, parents: vec![],
+    fn node(id: u64, form: Form, status: NodeStatus, desc: &str, updated: u64) -> Node {
+        Node {
+            id, title: format!("node {id}"), desc: desc.into(), form, status, parents: vec![],
             properties: Default::default(), supersedes: None, created_at_ms: 1, updated_at_ms: updated, pocket: "memory".into(), form_version: 1,
         }
     }
@@ -300,21 +300,21 @@ mod tests {
         let chunks = vec![
             chunk("chk_s1_0000", Some("- uses crates/memb/src/main.rs\n- retain_tail=10"), "one", None),
             chunk("chk_s2_0000", Some("- edits crates/memb/src/main.rs\n- retain_tail=12"), "two", None),
-            chunk("chk_s3_0000", Some("- touches an existing note"), "three", None),
+            chunk("chk_s3_0000", Some("- touches an existing node"), "three", None),
             chunk("chk_s4_0000", Some("- plain chatter"), "four", None),
             chunk("chk_s5_0000", None, "From now on use the release profile", None),
             chunk("chk_s6_0000", Some("- flagged"), "six", Some(true)),
         ];
-        let notes: BTreeMap<u64, Note> = [
-            (7, note(7, Form::Fact, NoteStatus::Active, "retain_tail=10 keeps the overlap", 50)),
-            (8, note(8, Form::Topic, NoteStatus::Active, "a topic", 5)),
-            (9, note(9, Form::Claim, NoteStatus::Retracted, "gone", 5)),
+        let nodes: BTreeMap<u64, Node> = [
+            (7, node(7, Form::Fact, NodeStatus::Active, "retain_tail=10 keeps the overlap", 50)),
+            (8, node(8, Form::Topic, NodeStatus::Active, "a topic", 5)),
+            (9, node(9, Form::Claim, NodeStatus::Retracted, "gone", 5)),
         ].into_iter().collect();
         let l = links(
             &[("chk_s1_0000", "chk_s2_0000")],
             &[("chk_s1_0000", 7, 0.9), ("chk_s3_0000", 7, 0.8), ("chk_s3_0000", 8, 0.99), ("chk_s3_0000", 9, 0.99)],
         );
-        let packets = build_linked_packets(&chunks, &l, &notes);
+        let packets = build_linked_packets(&chunks, &l, &nodes);
         let reasons: Vec<(&str, usize)> = packets.iter().map(|p| (p.reason.as_str(), p.chunks.len())).collect();
         assert_eq!(
             reasons,
@@ -327,8 +327,8 @@ mod tests {
         assert_eq!(cluster.distinct_sessions, 2);
         assert_eq!(cluster.shared_entities, vec!["crates/memb/src/main.rs".to_string()]);
         assert_eq!(cluster.related_nodes.iter().map(|n| n.id).collect::<Vec<_>>(), vec![7]);
-        assert!(cluster.conflict_hint, "retain_tail is 10 in the note, 10 and 12 in the chunks: disagreement");
-        // Only active knowledge/claim notes are listed: topic 8 and retracted claim 9 are not.
+        assert!(cluster.conflict_hint, "retain_tail is 10 in the node, 10 and 12 in the chunks: disagreement");
+        // Only active knowledge/claim nodes are listed: topic 8 and retracted claim 9 are not.
         assert_eq!(packets[1].related_nodes.iter().map(|n| n.id).collect::<Vec<_>>(), vec![7]);
         assert!(!packets[1].conflict_hint);
         // Chunk without a summary: its directive is found in the user's own words and an excerpt is offered.
@@ -336,23 +336,23 @@ mod tests {
     }
 
     #[test]
-    fn large_groups_split_and_the_hash_tracks_content_and_related_note_edits() {
+    fn large_groups_split_and_the_hash_tracks_content_and_related_node_edits() {
         let chunks: Vec<ScrollChunk> = (0..7).map(|i| chunk(&format!("chk_s{i}_0000"), Some("- same"), "x", None)).collect();
         let ids: Vec<(String, String)> = (1..7).map(|i| ("chk_s0_0000".to_string(), format!("chk_s{i}_0000"))).collect();
         let pairs: Vec<(&str, &str)> = ids.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-        let notes: BTreeMap<u64, Note> = [(1, note(1, Form::Fact, NoteStatus::Active, "d", 10))].into_iter().collect();
+        let nodes: BTreeMap<u64, Node> = [(1, node(1, Form::Fact, NodeStatus::Active, "d", 10))].into_iter().collect();
         let l = links(&pairs, &[("chk_s0_0000", 1, 0.9)]);
-        let packets = build_linked_packets(&chunks, &l, &notes);
+        let packets = build_linked_packets(&chunks, &l, &nodes);
         assert_eq!(packets.iter().map(|p| p.chunks.len()).collect::<Vec<_>>(), vec![5, 2]);
         assert_eq!(packets[0].related_nodes.len(), 1);
         assert!(packets[1].related_nodes.is_empty(), "the second part has no node link of its own");
-        // The same inputs hash the same; a changed summary or an edited related note changes it.
-        let again = build_linked_packets(&chunks, &l, &notes);
+        // The same inputs hash the same; a changed summary or an edited related node changes it.
+        let again = build_linked_packets(&chunks, &l, &nodes);
         assert_eq!(packets[0].hash, again[0].hash);
         let mut changed = chunks.clone();
         changed[0].summary = Some("- different".into());
-        assert_ne!(build_linked_packets(&changed, &l, &notes)[0].hash, packets[0].hash);
-        let edited: BTreeMap<u64, Note> = [(1, note(1, Form::Fact, NoteStatus::Active, "d", 11))].into_iter().collect();
+        assert_ne!(build_linked_packets(&changed, &l, &nodes)[0].hash, packets[0].hash);
+        let edited: BTreeMap<u64, Node> = [(1, node(1, Form::Fact, NodeStatus::Active, "d", 11))].into_iter().collect();
         assert_ne!(build_linked_packets(&chunks, &l, &edited)[0].hash, packets[0].hash);
         assert_eq!(packets[0].hash.len(), 64);
     }

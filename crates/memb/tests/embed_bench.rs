@@ -26,7 +26,7 @@ fn mib() -> String {
 
 fn words(n: usize) -> String {
     let pool = [
-        "the", "release", "process", "stores", "notes", "in", "a", "local", "database", "and", "checks", "every", "change", "before",
+        "the", "release", "process", "stores", "nodes", "in", "a", "local", "database", "and", "checks", "every", "change", "before",
         "writing", "it", "so", "that", "later", "searches", "find", "the", "right", "memory", "quickly", "without", "any", "network",
     ];
     (0..n).map(|i| pool[(i * 7 + i / 5) % pool.len()]).collect::<Vec<_>>().join(" ")
@@ -108,7 +108,7 @@ fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
     line!("\n- memory after the latency runs: {} MiB", mib());
 
     // ---- retrieval quality on the labelled corpus
-    let docs: Vec<Vec<f32>> = NOTES
+    let docs: Vec<Vec<f32>> = NODES
         .iter()
         .map(|(t, d)| model.embed_tagged(&memb_embed::document_text(t, d), false).unwrap().1)
         .collect();
@@ -134,7 +134,7 @@ fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let store = Store::open(&root).unwrap();
-    let ids: Vec<u64> = NOTES
+    let ids: Vec<u64> = NODES
         .iter()
         .map(|(t, d)| {
             store
@@ -171,7 +171,7 @@ fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
         lex_ms.push(t.elapsed().as_secs_f64() * 1000.0);
     }
 
-    line!("\n## Retrieval quality (30 notes, 30 paraphrased questions, one right note each)\n");
+    line!("\n## Retrieval quality (30 nodes, 30 paraphrased questions, one right node each)\n");
     line!("| method | recall@1 | recall@3 | recall@5 | MRR@10 |");
     line!("|---|---|---|---|---|");
     let mut row = |name: &str, ranked: &Vec<Vec<usize>>| {
@@ -186,7 +186,7 @@ fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
     row("vectors, 128-wide, i8", &rank_by(128, true));
     row("hybrid search as shipped (256-wide i8 + lexical, RRF)", &hybrid);
 
-    line!("\n## End-to-end search through memb (30-note store)\n");
+    line!("\n## End-to-end search through memb (30-node store)\n");
     line!("- first search, building the hot set (30 documents embedded): {:.0} ms", build.as_secs_f64() * 1000.0);
     line!("- warm search (query embedded, hot set in memory): p50 {:.0} ms, p95 {:.0} ms", pct(&mut warm.clone(), 0.5), pct(&mut warm, 0.95));
     line!("- lexical search alone: p50 {:.1} ms", pct(&mut lex_ms, 0.5));
@@ -202,7 +202,7 @@ fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
     for i in 0..extra {
         store
             .remember(Draft {
-                title: format!("synthetic note {i}"),
+                title: format!("synthetic node {i}"),
                 desc: format!("{} number {i} about subject {}", words(24), i % 41),
                 form: Form::Topic,
                 parents: vec![],
@@ -222,10 +222,10 @@ fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
         memb_rag::search(&store, q).unwrap();
         warm500.push(t.elapsed().as_secs_f64() * 1000.0);
     }
-    line!("\n## Scale: 500 notes\n");
-    line!("- hot set rebuild after adding 470 notes (all new, so 470 embeddings, about 30 words each): {:.1} s, {:.0} ms per document", rebuild.as_secs_f64(), rebuild.as_secs_f64() * 1000.0 / 470.0);
-    line!("- hot set size: {} KiB ({} bytes per note at 256 dims)", memb_embed::hot_set_bytes(500, 256) / 1024, memb_embed::hot_set_bytes(1, 256));
-    line!("- warm search at 500 notes: p50 {:.0} ms, p95 {:.0} ms", pct(&mut warm500.clone(), 0.5), pct(&mut warm500, 0.95));
+    line!("\n## Scale: 500 nodes\n");
+    line!("- hot set rebuild after adding 470 nodes (all new, so 470 embeddings, about 30 words each): {:.1} s, {:.0} ms per document", rebuild.as_secs_f64(), rebuild.as_secs_f64() * 1000.0 / 470.0);
+    line!("- hot set size: {} KiB ({} bytes per node at 256 dims)", memb_embed::hot_set_bytes(500, 256) / 1024, memb_embed::hot_set_bytes(1, 256));
+    line!("- warm search at 500 nodes: p50 {:.0} ms, p95 {:.0} ms", pct(&mut warm500.clone(), 0.5), pct(&mut warm500, 0.95));
     line!("- process private memory now: {} MiB", mib());
     let t = Instant::now();
     let dropped = memb_rag::trim_caches();
@@ -289,7 +289,7 @@ fn embedding_memory_cpu_arena_on_and_off() {
 /// Live check of Snowflake AI_EMBED with the user's own account, using only the synthetic
 /// corpus above. Needs MEMB_SNOWFLAKE_ACCOUNT, MEMB_SNOWFLAKE_USER, MEMB_SNOWFLAKE_WAREHOUSE and
 /// MEMB_SNOWFLAKE_KEY (path to an unencrypted PKCS#8 .p8); optional MEMB_SNOWFLAKE_ROLE and
-/// MEMB_SNOWFLAKE_MODELS (comma list). Sends the 30 synthetic notes and questions above, nothing else.
+/// MEMB_SNOWFLAKE_MODELS (comma list). Sends the 30 synthetic nodes and questions above, nothing else.
 #[test]
 #[ignore = "needs Snowflake credentials in MEMB_SNOWFLAKE_*"]
 fn snowflake_ai_embed_live_speed_and_retrieval_quality() {
@@ -333,7 +333,7 @@ fn snowflake_ai_embed_live_speed_and_retrieval_quality() {
         let t = Instant::now();
         client.embed_batch(&(0..16).map(|i| format!("batch probe {i}")).collect::<Vec<_>>()).unwrap();
         let batch_ms = t.elapsed().as_secs_f64() * 1000.0;
-        let docs: Vec<Vec<f32>> = client.embed_batch(&NOTES.iter().map(|(t, d)| format!("{t}: {d}")).collect::<Vec<_>>()).unwrap();
+        let docs: Vec<Vec<f32>> = client.embed_batch(&NODES.iter().map(|(t, d)| format!("{t}: {d}")).collect::<Vec<_>>()).unwrap();
         for prefix in ["", "Represent this sentence for searching relevant passages: "] {
             let queries: Vec<Vec<f32>> = client.embed_batch(&QUERIES.iter().map(|q| format!("{prefix}{q}")).collect::<Vec<_>>()).unwrap();
             let rank = |cut: Option<usize>| -> Vec<Vec<usize>> {
@@ -371,7 +371,7 @@ fn snowflake_through_memb_search_live() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let store = Store::open(&root).unwrap();
-    let ids: Vec<u64> = NOTES
+    let ids: Vec<u64> = NODES
         .iter()
         .map(|(t, d)| store.remember(Draft { title: (*t).into(), desc: (*d).into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id)
         .collect();
@@ -379,7 +379,7 @@ fn snowflake_through_memb_search_live() {
     std::env::remove_var("MEMB_GEMMA_MODEL_DIR");
     std::env::remove_var("MEMB_EMBED_PORT");
     std::env::remove_var("MEMB_EMBED_DISABLE");
-    // Since T036 a search never waits for the index: the first one answers at once and the notes
+    // Since T036 a search never waits for the index: the first one answers at once and the nodes
     // are embedded by a background build, which is timed separately.
     memb_rag::set_background_build(true);
     let t = Instant::now();
@@ -387,7 +387,7 @@ fn snowflake_through_memb_search_live() {
     println!("first search (index missing, answers at once): {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
     let t = Instant::now();
     assert!(memb_rag::wait_for_background_builds(std::time::Duration::from_secs(900)));
-    println!("background build (30 notes in 2 statements): {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+    println!("background build (30 nodes in 2 statements): {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
     memb_rag::set_background_build(false);
     let mut warm = Vec::new();
     let mut ranked = Vec::new();
@@ -420,11 +420,11 @@ const OFF_TOPIC: [&str; 12] = [
     "what is the plot of Romeo and Juliet?",
 ];
 
-/// The sweep itself, for any backend: the scores of right notes, wrong notes and off-topic
+/// The sweep itself, for any backend: the scores of right nodes, wrong nodes and off-topic
 /// questions, and what each candidate floor keeps, then the same through the real store and
 /// hybrid search (`memb_rag::search` with the backend taken from the environment, the floor set
 /// the way config.toml sets it, and finally with no floor set so the backend default decides).
-/// `docs`, `on` and `off` are the stored-form vectors of the 30 notes, the 30 on-topic questions
+/// `docs`, `on` and `off` are the stored-form vectors of the 30 nodes, the 30 on-topic questions
 /// and the 12 off-topic questions made by the backend under test.
 fn floor_sweep(title: &str, backend: memb_rag::Backend, docs: &[QuantizedVec], on: &[QuantizedVec], off: &[QuantizedVec]) -> String {
     let mut report = String::new();
@@ -441,15 +441,15 @@ fn floor_sweep(title: &str, backend: memb_rag::Backend, docs: &[QuantizedVec], o
     }
     let off_top: Vec<f64> = off.iter().map(|q| docs.iter().map(|d| f64::from(q.cosine(d))).fold(f64::MIN, f64::max)).collect();
     let on_wrong_top: Vec<f64> = on.iter().enumerate().map(|(qi, q)| docs.iter().enumerate().filter(|(di, _)| *di != qi).map(|(_, d)| f64::from(q.cosine(d))).fold(f64::MIN, f64::max)).collect();
-    line!("# Vector score floor sweep: {title} ({} notes, {} on-topic questions, {} off-topic questions, {}-wide i8 cosine as memb stores it)\n", NOTES.len(), QUERIES.len(), OFF_TOPIC.len(), docs[0].data.len());
+    line!("# Vector score floor sweep: {title} ({} nodes, {} on-topic questions, {} off-topic questions, {}-wide i8 cosine as memb stores it)\n", NODES.len(), QUERIES.len(), OFF_TOPIC.len(), docs[0].data.len());
     line!("Backend default floor in this build: {:.2}\n", memb_rag::default_score_floor(backend));
     line!("| scores | n | min | p10 | p50 | p90 | max |");
     line!("|---|---|---|---|---|---|---|");
     for (label, mut v) in [
-        ("right note for its question", gold.clone()),
-        ("best wrong note per on-topic question", on_wrong_top),
-        ("all wrong notes (on-topic questions)", wrong),
-        ("best note per off-topic question", off_top.clone()),
+        ("right node for its question", gold.clone()),
+        ("best wrong node per on-topic question", on_wrong_top),
+        ("all wrong nodes (on-topic questions)", wrong),
+        ("best node per off-topic question", off_top.clone()),
     ] {
         let n = v.len();
         let min = v.iter().cloned().fold(f64::MAX, f64::min);
@@ -463,7 +463,7 @@ fn floor_sweep(title: &str, backend: memb_rag::Backend, docs: &[QuantizedVec], o
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let store = Store::open(&root).unwrap();
-    let ids: Vec<u64> = NOTES
+    let ids: Vec<u64> = NODES
         .iter()
         .map(|(t, d)| store.remember(Draft { title: (*t).into(), desc: (*d).into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id)
         .collect();
@@ -481,8 +481,8 @@ fn floor_sweep(title: &str, backend: memb_rag::Backend, docs: &[QuantizedVec], o
         s.into_iter().take(5).map(|x| x.1).collect()
     };
     let lexical_off: f64 = OFF_TOPIC.iter().map(|q| store.search_lexical_ids(q, 10).unwrap_or_default().len() as f64).sum::<f64>() / OFF_TOPIC.len() as f64;
-    line!("\nLexical search alone returns {lexical_off:.1} of at most 10 notes for an off-topic question on average (it has no score floor).\n");
-    line!("| floor | right note clears it | vector only: right note in top 5 | vector only: notes per on-topic question | vector only: off-topic questions with any note | vector only: notes per off-topic question | hybrid: notes per on-topic question | hybrid: recall@5 | hybrid: notes per off-topic question | hybrid: JSON bytes per on-topic hook |");
+    line!("\nLexical search alone returns {lexical_off:.1} of at most 10 nodes for an off-topic question on average (it has no score floor).\n");
+    line!("| floor | right node clears it | vector only: right node in top 5 | vector only: nodes per on-topic question | vector only: off-topic questions with any node | vector only: nodes per off-topic question | hybrid: nodes per on-topic question | hybrid: recall@5 | hybrid: nodes per off-topic question | hybrid: JSON bytes per on-topic hook |");
     line!("|---|---|---|---|---|---|---|---|---|---|");
     let default_floor = f64::from(memb_rag::default_score_floor(backend));
     let candidates: Vec<(String, Option<f64>)> = [0.0, 0.25, 0.42, 0.50, 0.55, 0.60, 0.625, 0.65, 0.675, 0.70, 0.75]
@@ -543,7 +543,7 @@ fn injection_floor_sweep() {
     let model = GemmaEmbedder::new(dir.clone());
     let width = 256;
     let embed = |text: &str, query: bool| QuantizedVec::from_f32(&apply_mrl(model.embed_tagged(text, query).unwrap().1, Some(width)).unwrap());
-    let docs: Vec<QuantizedVec> = NOTES.iter().map(|(t, d)| embed(&memb_embed::document_text(t, d), false)).collect();
+    let docs: Vec<QuantizedVec> = NODES.iter().map(|(t, d)| embed(&memb_embed::document_text(t, d), false)).collect();
     let on: Vec<QuantizedVec> = QUERIES.iter().map(|q| embed(q, true)).collect();
     let off: Vec<QuantizedVec> = OFF_TOPIC.iter().map(|q| embed(q, true)).collect();
     std::env::set_var("MEMB_GEMMA_MODEL_DIR", &dir);
@@ -554,7 +554,7 @@ fn injection_floor_sweep() {
 }
 
 /// The same sweep for whatever backend the environment configures, with the vectors made the
-/// way memb makes them (`memb_rag::embed_note` / `embed_text`, so prefixes, widths and tags
+/// way memb makes them (`memb_rag::embed_node` / `embed_text`, so prefixes, widths and tags
 /// are the production ones). Pick the backend with its own variables:
 ///   Snowflake: MEMB_SNOWFLAKE_ACCOUNT / _USER / _WAREHOUSE / _KEY (sends the synthetic corpus to Snowflake)
 ///   loopback llama-server: MEMB_EMBED_PORT and MEMB_EMBED_MODEL_ID
@@ -576,9 +576,9 @@ fn injection_floor_sweep_backend() {
     if backend == memb_rag::Backend::Snowflake {
         std::env::remove_var("MEMB_EMBED_PORT");
     }
-    let doc = |t: &str, d: &str| memb_rag::embed_note(t, d).expect("embedding the note failed").expect("the backend is not configured").1;
+    let doc = |t: &str, d: &str| memb_rag::embed_node(t, d).expect("embedding the node failed").expect("the backend is not configured").1;
     let query = |q: &str| memb_rag::embed_text(q, true).expect("embedding the question failed").expect("the backend is not configured").1;
-    let docs: Vec<QuantizedVec> = NOTES.iter().map(|(t, d)| doc(t, d)).collect();
+    let docs: Vec<QuantizedVec> = NODES.iter().map(|(t, d)| doc(t, d)).collect();
     let on: Vec<QuantizedVec> = QUERIES.iter().map(|q| query(q)).collect();
     let off: Vec<QuantizedVec> = OFF_TOPIC.iter().map(|q| query(q)).collect();
     write_report(&floor_sweep(title, backend, &docs, &on, &off));

@@ -1,6 +1,6 @@
 # Read-only inspector
 
-The v0.4 inspector displays the **unified** local memory graph in a browser. Project isolation and the project selector from v0.3 are no longer present: anyone with access to the inspector can see notes migrated from every legacy project in that data directory. Use search and page controls to navigate notes; graph links are displayed only when both endpoints are on the current page. Select a node to inspect its description, properties and parent IDs. Drag to pan, scroll or use the zoom buttons, and use the list as an alternative to the graph. Refresh reloads the data; the viewer cannot modify notes.
+The v0.4 inspector displays the **unified** local memory graph in a browser. Project isolation and the project selector from v0.3 are no longer present: anyone with access to the inspector can see nodes migrated from every legacy project in that data directory. Use search and page controls to navigate nodes; graph links are displayed only when both endpoints are on the current page. Select a node to inspect its description, properties and parent IDs. Drag to pan, scroll or use the zoom buttons, and use the list as an alternative to the graph. Refresh reloads the data; the viewer cannot modify nodes.
 
 ## Local web app
 

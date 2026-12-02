@@ -1,6 +1,6 @@
 //! Read-only diagnostics: `memb doctor` and `memb inspect session`.
 //!
-//! Nothing here prints note text or conversation text (only `memb chunk read`, which is
+//! Nothing here prints node text or conversation text (only `memb chunk read`, which is
 //! gated like the `scroll_chunk_read` tool, does), and nothing is sent to any model: the
 //! health check only looks at files, ports and the process table.
 use crate::config::Config;
@@ -33,7 +33,7 @@ pub fn inspect_session(store: &Store, cfg: &Config, wanted: &str) -> Result<Vec<
                 "total_chunks": s.total_chunks,
                 "dedup_epoch": s.dedup_epoch,
                 "dedup_reset_every_n_chunks": reset,
-                "injected_note_ids": s.injected_note_ids,
+                "injected_node_ids": s.injected_node_ids,
                 "last_active_ms": s.last_active_ms,
                 "memb_process_private_mib": memb_win::process_private_mib(),
             }));
@@ -122,7 +122,7 @@ fn error_log_check(root: &Path) -> Check {
             "error log",
             Status::Info,
             format!(
-                "{} holds {count} line(s); the last kinds were: {}. Each line is: time, tool, kind, technical text (never note text or queries)",
+                "{} holds {count} line(s); the last kinds were: {}. Each line is: time, tool, kind, technical text (never node text or queries)",
                 root.join(crate::errlog::LOG_NAME).display(),
                 if kinds.is_empty() { "none".to_string() } else { kinds.join(", ") }
             ),
@@ -208,29 +208,29 @@ fn memb_embed_hint() -> String {
     }
 }
 
-/// Whether the vector index is built for the current notes, and how much of an unfinished
+/// Whether the vector index is built for the current nodes, and how much of an unfinished
 /// build is already saved (a search never waits for it; the MCP server builds it in the
 /// background and resumes from what is saved).
 fn vector_index_check(store: &Store) -> Check {
-    let (Ok(version), Ok(status), Ok(notes)) = (
+    let (Ok(version), Ok(status), Ok(nodes)) = (
         store.kb_version(),
         store.with_db(memb_embed::index_status),
-        store.load_all_notes(),
+        store.load_all_nodes(),
     ) else {
         return Check::new("vector index", Status::Info, "could not be read");
     };
-    let active = notes.values().filter(|n| n.status == memb_core::NoteStatus::Active).count();
+    let active = nodes.values().filter(|n| n.status == memb_core::NodeStatus::Active).count();
     if status.hot_sets.is_empty() && status.cached_vectors == 0 {
-        return Check::new("vector index", Status::Info, format!("not built yet ({active} active notes); searches use lexical search until the MCP server has built it in the background"));
+        return Check::new("vector index", Status::Info, format!("not built yet ({active} active nodes); searches use lexical search until the MCP server has built it in the background"));
     }
     let current = status.hot_sets.iter().filter(|(_, built, _)| *built == version).count();
     if current > 0 {
-        Check::new("vector index", Status::Ok, format!("up to date for {active} active notes ({} saved document vectors)", status.cached_vectors))
+        Check::new("vector index", Status::Ok, format!("up to date for {active} active nodes ({} saved document vectors)", status.cached_vectors))
     } else {
         Check::new(
             "vector index",
             Status::Info,
-            format!("out of date or unfinished: {} document vectors saved for {active} active notes; the MCP server completes it in the background, searches meanwhile use the saved vectors plus lexical search", status.cached_vectors),
+            format!("out of date or unfinished: {} document vectors saved for {active} active nodes; the MCP server completes it in the background, searches meanwhile use the saved vectors plus lexical search", status.cached_vectors),
         )
     }
 }
@@ -277,7 +277,7 @@ fn embedding_check(root: &Path, snowflake: Option<&crate::config::Snowflake>) ->
             Ok(_) => Check::new(
                 "embeddings",
                 Status::Ok,
-                format!("Snowflake AI_EMBED ({model}, account {}) is the embedding backend: note titles, descriptions and search queries are sent to Snowflake; the key file is readable (no request was made)", sf.account),
+                format!("Snowflake AI_EMBED ({model}, account {}) is the embedding backend: node titles, descriptions and search queries are sent to Snowflake; the key file is readable (no request was made)", sf.account),
             ),
             Err(reason) => Check::new("embeddings", Status::Warn, format!("Snowflake is configured but unusable ({reason}); search falls back to lexical")),
         };
@@ -367,10 +367,10 @@ pub fn doctor(root: &Path, config: &Result<Config, String>, store: Option<&Store
     match store {
         Some(store) => {
             let size = std::fs::metadata(root.join("memory.redb")).map(|m| m.len()).unwrap_or(0);
-            let notes = store.load_all_notes().map(|n| n.len());
-            checks.push(match notes {
-                Ok(n) => Check::new("database", Status::Ok, format!("memory.redb opens (lock acquired), {n} notes, {} KiB", size / 1024)),
-                Err(_) => Check::new("database", Status::Fail, "memory.redb opened but its notes could not be read"),
+            let nodes = store.load_all_nodes().map(|n| n.len());
+            checks.push(match nodes {
+                Ok(n) => Check::new("database", Status::Ok, format!("memory.redb opens (lock acquired), {n} nodes, {} KiB", size / 1024)),
+                Err(_) => Check::new("database", Status::Fail, "memory.redb opened but its nodes could not be read"),
             });
         }
         None => checks.push(Check::new("database", Status::Fail, "memory.redb could not be opened (is another memb holding it, or is the data dir read-only?)")),

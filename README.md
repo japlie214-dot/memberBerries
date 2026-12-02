@@ -1,12 +1,12 @@
 # memberBerries (`memb`)
 
-A Windows-first, local memory graph shared across assistants. Save a reviewed note in one client and recall it from another running under the same Windows account and data directory. On first run memb sets itself up (`%USERPROFILE%\.memberBerries\data`, a commented config, the daemon task) and turns on what it is for: chat capture through the host hooks and daily curation when `agy` or `codex` is found; the first run prints one notice saying what is on and how to turn each part off. Curation sends conversation text to that model and every proposal still waits for your approval. `memb config` changes settings, `memb setup` repairs or re-runs a step, `memb uninstall` removes everything. No network listener or API key is required.
+A Windows-first, local memory graph shared across assistants. Save a reviewed node in one client and recall it from another running under the same Windows account and data directory. On first run memb sets itself up (`%USERPROFILE%\.memberBerries\data`, a commented config, the daemon task) and turns on what it is for: chat capture through the host hooks and daily curation when `agy` or `codex` is found; the first run prints one notice saying what is on and how to turn each part off. Curation sends conversation text to that model and every proposal still waits for your approval. `memb config` changes settings, `memb setup` repairs or re-runs a step, `memb uninstall` removes everything. No network listener or API key is required.
 
 ## Get started
 
 Use `memb.plugin` for Claude Cowork; no `.mcpb` is needed. Separate AGY and Codex archives remain available for those clients. Run `memb.exe web` for the local read-only [Memory Inspector](wiki/Inspector.md); the MCP App panel was dropped. See [installation and smoke tests](wiki/Install.md) for manual stdio setup and the verification status of each host. Native import is not implied by a working MCP runtime.
 
-Start with a user-approved topic note, then add facts linked to a topic and claims linked to facts. Search, inspect, update, supersede or retract notes in the one unified graph. See the [tool guide](wiki/Memory.md) for examples and privacy limits.
+Start with a user-approved topic node, then add facts linked to a topic and claims linked to facts. Search, inspect, update, supersede or retract nodes in the one unified graph. See the [tool guide](wiki/Memory.md) for examples and privacy limits.
 
 ## Build on Windows
 

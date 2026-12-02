@@ -3,7 +3,7 @@ pub use kind::{classify, ErrorKind};
 
 use memb_core::{
     validate_desc, validate_parents_shape, validate_properties, validate_query, validate_title,
-    Draft, Form, Note, NotePatch, NoteStatus, DEFAULT_FORM_VERSION, DEFAULT_POCKET,
+    Draft, Form, Node, NodePatch, NodeStatus, DEFAULT_FORM_VERSION, DEFAULT_POCKET,
 };
 use redb::{Database, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
@@ -13,16 +13,16 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub const MAX_NOTES: usize = 50_000;
+pub const MAX_NODES: usize = 50_000;
 const LEGACY_PROJECTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("projects_v1");
 const LEGACY_SNAPSHOT: TableDefinition<&str, &[u8]> = TableDefinition::new("legacy_snapshot_v2");
-pub const NOTES_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("notes_v2");
+pub const NODES_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("notes_v2");
 pub const META_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("meta_v2");
-/// Knowledge note id -> ids of its active claim children (JSON array, ascending). A derived
+/// Knowledge node id -> ids of its active claim children (JSON array, ascending). A derived
 /// index: it is valid for exactly the `kb_version` recorded under `adjacency_version`.
 const ADJACENCY_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("adjacency_v1");
-/// The most claims one knowledge note adds to a one-hop expansion, so a single busy
-/// knowledge note cannot fill the whole result.
+/// The most claims one knowledge node adds to a one-hop expansion, so a single busy
+/// knowledge node cannot fill the whole result.
 pub const CLAIMS_PER_KNOWLEDGE: usize = 4;
 #[cfg(test)]
 thread_local! {
@@ -33,7 +33,7 @@ thread_local! {
     static FULL_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// How many times a store has read every note on the calling thread (a counter for tests
+/// How many times a store has read every node on the calling thread (a counter for tests
 /// and diagnostics: retrieval that is meant to avoid full scans can be checked against it).
 pub fn full_scan_count() -> usize {
     FULL_SCANS.with(|c| c.get())
@@ -45,17 +45,19 @@ pub struct Revision {
     pub rev_id: u64,
     pub ts_ms: u64,
     pub op: String,
-    pub note_id: u64,
-    pub before: Option<Note>,
-    pub after: Option<Note>,
+    /// Stored under its old key `note_id`, so programs from before 0.24.0 read the same record.
+    #[serde(rename = "note_id", alias = "node_id")]
+    pub node_id: u64,
+    pub before: Option<Node>,
+    pub after: Option<Node>,
 }
 
-/// How a note is written to the store. The note is written with `form`, and also with the old
+/// How a node is written to the store. The node is written with `form`, and also with the old
 /// name `kind` (same value) so that a program from before 0.23.0, which requires `kind`, can
 /// still read a store a newer program wrote. A reader takes `form` and falls back to `kind`.
-/// Only the note's own top-level fields get the copy; its properties are never touched.
-fn stored_note_value(note: &Note) -> Result<serde_json::Value, String> {
-    let mut value = serde_json::to_value(note).map_err(|e| e.to_string())?;
+/// Only the node's own top-level fields get the copy; its properties are never touched.
+fn stored_node_value(node: &Node) -> Result<serde_json::Value, String> {
+    let mut value = serde_json::to_value(node).map_err(|e| e.to_string())?;
     if let Some(map) = value.as_object_mut() {
         if let Some(form) = map.get("form").cloned() {
             map.insert("kind".into(), form);
@@ -64,20 +66,20 @@ fn stored_note_value(note: &Note) -> Result<serde_json::Value, String> {
     Ok(value)
 }
 
-fn stored_note(note: &Note) -> Result<Vec<u8>, String> {
-    serde_json::to_vec(&stored_note_value(note)?).map_err(|e| e.to_string())
+fn stored_node(node: &Node) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(&stored_node_value(node)?).map_err(|e| e.to_string())
 }
 
 fn stored_rev(rev: &Revision) -> Result<Vec<u8>, String> {
     let mut value = serde_json::to_value(rev).map_err(|e| e.to_string())?;
     if let Some(map) = value.as_object_mut() {
         for side in ["before", "after"] {
-            if let Some(note) = map.get(side).and_then(|n| n.as_object()).cloned() {
-                let mut note = note;
-                if let Some(form) = note.get("form").cloned() {
-                    note.insert("kind".into(), form);
+            if let Some(node) = map.get(side).and_then(|n| n.as_object()).cloned() {
+                let mut node = node;
+                if let Some(form) = node.get("form").cloned() {
+                    node.insert("kind".into(), form);
                 }
-                map.insert(side.into(), serde_json::Value::Object(note));
+                map.insert(side.into(), serde_json::Value::Object(node));
             }
         }
     }
@@ -99,11 +101,13 @@ struct LegacyProject {
     #[serde(alias = "next_id")]
     #[allow(dead_code)]
     next: u64,
-    notes: BTreeMap<u64, LegacyNote>,
+    /// The v0.3.0 file called these `notes`.
+    #[serde(rename = "notes")]
+    nodes: BTreeMap<u64, LegacyNode>,
 }
 
 #[derive(Debug, Deserialize)]
-struct LegacyNote {
+struct LegacyNode {
     id: u64,
     title: String,
     #[serde(alias = "desc")]
@@ -203,7 +207,7 @@ impl Drop for StoreDb<'_> {
 #[derive(Clone)]
 pub struct Store {
     root: PathBuf,
-    max_notes: usize,
+    max_nodes: usize,
 }
 
 impl Store {
@@ -211,7 +215,7 @@ impl Store {
         if !root.is_absolute() {
             return Err("MEMB_DATA_DIR must be an absolute path".into());
         }
-        let store = Self { root: root.to_path_buf(), max_notes: MAX_NOTES };
+        let store = Self { root: root.to_path_buf(), max_nodes: MAX_NODES };
         let _lock = acquire_os_lock(root)?;
         let db = store.open_db()?;
         Self::init_and_migrate_locked(&db)?;
@@ -219,10 +223,10 @@ impl Store {
         Ok(store)
     }
 
-    /// Lower the note limit (config.toml `storage.max_notes`). It can never exceed
-    /// the built-in `MAX_NOTES`, and notes beyond a lowered limit are kept, not removed.
-    pub fn with_max_notes(mut self, max_notes: usize) -> Self {
-        self.max_notes = max_notes.clamp(1, MAX_NOTES);
+    /// Lower the node limit (config.toml `storage.max_nodes`). It can never exceed
+    /// the built-in `MAX_NODES`, and nodes beyond a lowered limit are kept, not removed.
+    pub fn with_max_nodes(mut self, max_nodes: usize) -> Self {
+        self.max_nodes = max_nodes.clamp(1, MAX_NODES);
         self
     }
 
@@ -257,7 +261,7 @@ impl Store {
 
     /// Run a trusted extension against the database while holding the store lock.
     /// The callback may access only its own tables; it must not change the store's
-    /// legacy, snapshot, notes, metadata, or revision tables. It must not call a
+    /// legacy, snapshot, nodes, metadata, or revision tables. It must not call a
     /// Store method (the lock is not reentrant), retain a database handle, or
     /// start work that outlives the callback. Callback commits are not rolled back
     /// if it returns an error or violates this contract.
@@ -277,7 +281,7 @@ impl Store {
     }
 
     /// Compacts `memory.redb` (Phase 4 storage hygiene) while holding the store lock.
-    /// Returns the file size before and after. Notes, revisions and every other table
+    /// Returns the file size before and after. Nodes, revisions and every other table
     /// are unchanged; only unused pages are returned to the file system.
     pub fn compact(&self) -> Result<(u64, u64), String> {
         let _lock = acquire_os_lock(&self.root)?;
@@ -300,12 +304,12 @@ impl Store {
     /// Fail-closed atomic migration from `projects_v1` -> `notes_v2`.
     /// - Reads legacy `next` field (with `next_id` alias).
     /// - Aborts the entire transaction (never setting `migrated_v1_to_v2`) if ANY project fails to deserialize
-    ///   or if any migrated note count mismatches the legacy count.
+    ///   or if any migrated node count mismatches the legacy count.
     /// - Keeps `projects_v1` intact as a read-only backup.
     fn init_and_migrate_locked(db: &Database) -> Result<(), String> {
         let w = db.begin_write().map_err(|e| e.to_string())?;
         {
-            let mut notes = w.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+            let mut nodes = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
             let mut meta = w.open_table(META_TABLE).map_err(|e| e.to_string())?;
             let _revs = w.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
 
@@ -315,14 +319,14 @@ impl Store {
                 .is_some();
 
             if !already_migrated {
-                if notes.iter().map_err(|e| e.to_string())?.next().is_some()
+                if nodes.iter().map_err(|e| e.to_string())?.next().is_some()
                     || meta.iter().map_err(|e| e.to_string())?.next().is_some()
                     || _revs.iter().map_err(|e| e.to_string())?.next().is_some() {
                     return Err("aborting migration: existing v2 data without migration marker".into());
                 }
                 let mut next_id: u64 = 1;
-                let mut expected_notes: usize = 0;
-                let mut migrated_notes: usize = 0;
+                let mut expected_nodes: usize = 0;
+                let mut migrated_nodes: usize = 0;
 
                 {
                     let legacy = w.open_table(LEGACY_PROJECTS_TABLE).map_err(|e| e.to_string())?;
@@ -337,25 +341,25 @@ impl Store {
                                 "aborting v1->v2 migration: failed to deserialize legacy project '{slug}': {e}"
                             )
                         })?;
-                        expected_notes += lp.notes.len();
+                        expected_nodes += lp.nodes.len();
                         parsed_projects.push((slug, lp));
                     }
 
                     let ts = now_ms();
                     for (slug, lp) in parsed_projects {
                         let mut id_remap = BTreeMap::new();
-                        for (&old_id, note) in &lp.notes {
-                            if old_id != note.id { return Err(format!("aborting migration: project '{slug}' note key/id mismatch")); }
+                        for (&old_id, node) in &lp.nodes {
+                            if old_id != node.id { return Err(format!("aborting migration: project '{slug}' node key/id mismatch")); }
                             id_remap.insert(old_id, next_id);
                             next_id = next_id.checked_add(1).ok_or("migration ID overflow")?;
                         }
-                        for (old_id, ln) in lp.notes {
+                        for (old_id, ln) in lp.nodes {
                             let new_id = id_remap[&old_id];
                             let mut parents = Vec::with_capacity(ln.parents.len());
                             for pid in ln.parents {
                                 let mapped = id_remap.get(&pid).copied().ok_or_else(|| {
                                     format!(
-                                        "aborting v1->v2 migration: legacy project '{slug}' note {} references missing parent {}",
+                                        "aborting v1->v2 migration: legacy project '{slug}' node {} references missing parent {}",
                                         ln.id, pid
                                     )
                                 })?;
@@ -365,12 +369,12 @@ impl Store {
                             properties.insert("legacy_project".into(), json!(slug));
                             properties.insert("legacy_id".into(), json!(ln.id));
 
-                            let note = Note {
+                            let node = Node {
                                 id: new_id,
                                 title: ln.title,
                                 desc: ln.body,
                                 form: ln.form,
-                                status: NoteStatus::Active,
+                                status: NodeStatus::Active,
                                 parents,
                                 properties,
                                 supersedes: None,
@@ -379,16 +383,16 @@ impl Store {
                                 pocket: DEFAULT_POCKET.to_string(),
                                 form_version: DEFAULT_FORM_VERSION,
                             };
-                            let bytes = stored_note(&note).map_err(|e| e.to_string())?;
-                            notes.insert(new_id, bytes.as_slice()).map_err(|e| e.to_string())?;
-                            migrated_notes += 1;
+                            let bytes = stored_node(&node).map_err(|e| e.to_string())?;
+                            nodes.insert(new_id, bytes.as_slice()).map_err(|e| e.to_string())?;
+                            migrated_nodes += 1;
                         }
                     }
                 }
 
-                if migrated_notes != expected_notes {
+                if migrated_nodes != expected_nodes {
                     return Err(format!(
-                        "aborting v1->v2 migration: count mismatch (expected {expected_notes}, migrated {migrated_notes})"
+                        "aborting v1->v2 migration: count mismatch (expected {expected_nodes}, migrated {migrated_nodes})"
                     ));
                 }
 
@@ -408,28 +412,28 @@ impl Store {
         Ok(())
     }
 
-    pub fn load_all_notes(&self) -> Result<BTreeMap<u64, Note>, String> {
+    pub fn load_all_nodes(&self) -> Result<BTreeMap<u64, Node>, String> {
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
-        Self::load_all_notes_locked(&db)
+        Self::load_all_nodes_locked(&db)
     }
 
-    fn load_all_notes_locked(db: &Database) -> Result<BTreeMap<u64, Note>, String> {
+    fn load_all_nodes_locked(db: &Database) -> Result<BTreeMap<u64, Node>, String> {
         FULL_SCANS.with(|c| c.set(c.get() + 1));
         let r = db.begin_read().map_err(|e| e.to_string())?;
-        let table = r.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+        let table = r.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
         let mut out = BTreeMap::new();
         for item in table.iter().map_err(|e| e.to_string())? {
             let (k, v) = item.map_err(|e| e.to_string())?;
-            let note: Note = serde_json::from_slice(v.value()).map_err(|e| e.to_string())?;
-            if k.value() != note.id { return Err("note key/id mismatch".into()); }
-            out.insert(k.value(), note);
+            let node: Node = serde_json::from_slice(v.value()).map_err(|e| e.to_string())?;
+            if k.value() != node.id { return Err("node key/id mismatch".into()); }
+            out.insert(k.value(), node);
         }
         Ok(out)
     }
 
     fn verify_parents_exist(
-        all: &BTreeMap<u64, Note>,
+        all: &BTreeMap<u64, Node>,
         form: Form,
         parents: &[u64],
     ) -> Result<(), String> {
@@ -441,9 +445,9 @@ impl Store {
         for &pid in parents {
             let parent = all
                 .get(&pid)
-                .ok_or_else(|| format!("parent note {pid} does not exist"))?;
-            if parent.status != NoteStatus::Active {
-                return Err(format!("parent note {pid} is not active"));
+                .ok_or_else(|| format!("parent node {pid} does not exist"))?;
+            if parent.status != NodeStatus::Active {
+                return Err(format!("parent node {pid} is not active"));
             }
             if parent.form != required {
                 return Err(format!(
@@ -467,32 +471,32 @@ impl Store {
         Ok(cur)
     }
 
-    pub fn remember(&self, draft: Draft) -> Result<Note, String> {
+    pub fn remember(&self, draft: Draft) -> Result<Node, String> {
         let draft = draft.validate().map_err(|e| e.to_string())?;
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
-        let existing = Self::load_all_notes_locked(&db)?;
-        if existing.len() >= self.max_notes {
-            return Err(format!("store reached its note limit ({})", self.max_notes));
+        let existing = Self::load_all_nodes_locked(&db)?;
+        if existing.len() >= self.max_nodes {
+            return Err(format!("store reached its node limit ({})", self.max_nodes));
         }
         Self::verify_parents_exist(&existing, draft.form, &draft.parents)?;
 
         let ts = now_ms();
         let w = db.begin_write().map_err(|e| e.to_string())?;
-        let note = {
-            let mut notes = w.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+        let node = {
+            let mut nodes = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
             let mut meta = w.open_table(META_TABLE).map_err(|e| e.to_string())?;
             let mut revs = w.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
             let id = Self::next_counter(&mut meta, "next_id")?;
             let rev_id = Self::next_counter(&mut meta, "next_rev")?;
-            if notes.get(id).map_err(|e| e.to_string())?.is_some() || revs.get(rev_id).map_err(|e| e.to_string())?.is_some() { return Err("counter collision".into()); }
+            if nodes.get(id).map_err(|e| e.to_string())?.is_some() || revs.get(rev_id).map_err(|e| e.to_string())?.is_some() { return Err("counter collision".into()); }
 
-            let note = Note {
+            let node = Node {
                 id,
                 title: draft.title,
                 desc: draft.desc,
                 form: draft.form,
-                status: NoteStatus::Active,
+                status: NodeStatus::Active,
                 parents: draft.parents,
                 properties: draft.properties,
                 supersedes: None,
@@ -501,35 +505,35 @@ impl Store {
                 pocket: DEFAULT_POCKET.to_string(),
                 form_version: DEFAULT_FORM_VERSION,
             };
-            let bytes = stored_note(&note).map_err(|e| e.to_string())?;
-            notes.insert(id, bytes.as_slice()).map_err(|e| e.to_string())?;
+            let bytes = stored_node(&node).map_err(|e| e.to_string())?;
+            nodes.insert(id, bytes.as_slice()).map_err(|e| e.to_string())?;
 
             let rev = Revision {
                 rev_id,
                 ts_ms: ts,
                 op: "remember".into(),
-                note_id: id,
+                node_id: id,
                 before: None,
-                after: Some(note.clone()),
+                after: Some(node.clone()),
             };
             let rbytes = stored_rev(&rev).map_err(|e| e.to_string())?;
             revs.insert(rev_id, rbytes.as_slice()).map_err(|e| e.to_string())?;
-            note
+            node
         };
         w.commit().map_err(|e| e.to_string())?;
-        Ok(note)
+        Ok(node)
     }
 
-    pub fn update(&self, id: u64, patch: NotePatch) -> Result<Note, String> {
+    pub fn update(&self, id: u64, patch: NodePatch) -> Result<Node, String> {
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
-        let existing = Self::load_all_notes_locked(&db)?;
+        let existing = Self::load_all_nodes_locked(&db)?;
         let before = existing
             .get(&id)
             .cloned()
-            .ok_or_else(|| format!("note {id} not found"))?;
-        if before.status != NoteStatus::Active {
-            return Err(format!("cannot update non-active note {id}"));
+            .ok_or_else(|| format!("node {id} not found"))?;
+        if before.status != NodeStatus::Active {
+            return Err(format!("cannot update non-active node {id}"));
         }
 
         let mut after = before.clone();
@@ -558,18 +562,18 @@ impl Store {
 
         let w = db.begin_write().map_err(|e| e.to_string())?;
         {
-            let mut notes = w.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+            let mut nodes = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
             let mut meta = w.open_table(META_TABLE).map_err(|e| e.to_string())?;
             let mut revs = w.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
             let rev_id = Self::next_counter(&mut meta, "next_rev")?;
             if revs.get(rev_id).map_err(|e| e.to_string())?.is_some() { return Err("revision counter collision".into()); }
-            let bytes = stored_note(&after).map_err(|e| e.to_string())?;
-            notes.insert(id, bytes.as_slice()).map_err(|e| e.to_string())?;
+            let bytes = stored_node(&after).map_err(|e| e.to_string())?;
+            nodes.insert(id, bytes.as_slice()).map_err(|e| e.to_string())?;
             let rev = Revision {
                 rev_id,
                 ts_ms: after.updated_at_ms,
                 op: "update".into(),
-                note_id: id,
+                node_id: id,
                 before: Some(before),
                 after: Some(after.clone()),
             };
@@ -581,7 +585,7 @@ impl Store {
     }
 
     /// Read one revision without changing the store. Any preview composed with
-    /// a separate note read is advisory; rollback independently rechecks state.
+    /// a separate node read is advisory; rollback independently rechecks state.
     pub fn revision(&self, id: u64) -> Result<Option<Revision>, String> {
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
@@ -596,8 +600,8 @@ impl Store {
         Ok(revision)
     }
 
-    /// Newest-first revision history (read-only), optionally for one note. `limit` is capped at 200.
-    pub fn list_revisions(&self, note_id: Option<u64>, limit: usize) -> Result<Vec<Revision>, String> {
+    /// Newest-first revision history (read-only), optionally for one node. `limit` is capped at 200.
+    pub fn list_revisions(&self, node_id: Option<u64>, limit: usize) -> Result<Vec<Revision>, String> {
         let limit = limit.clamp(1, 200);
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
@@ -614,7 +618,7 @@ impl Store {
             if revision.rev_id != key.value() {
                 return Err("revision key/id mismatch".into());
             }
-            if note_id.is_none_or(|id| id == revision.note_id) {
+            if node_id.is_none_or(|id| id == revision.node_id) {
                 found.push(revision);
                 if found.len() == limit {
                     break;
@@ -626,10 +630,10 @@ impl Store {
 
     /// Reverse a single update if its after-image is still current. Operations
     /// involving creation, deletion, supersession or cascades are unsupported.
-    pub fn rollback_revision(&self, revision_id: u64) -> Result<Note, String> {
+    pub fn rollback_revision(&self, revision_id: u64) -> Result<Node, String> {
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
-        let mut all = Self::load_all_notes_locked(&db)?;
+        let mut all = Self::load_all_nodes_locked(&db)?;
         let revision: Revision = {
             let r = db.begin_read().map_err(|e| e.to_string())?;
             let revs = r.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
@@ -638,18 +642,18 @@ impl Store {
             serde_json::from_slice(value.value()).map_err(|e| e.to_string())?
         };
         if revision.rev_id != revision_id || revision.op != "update" {
-            return Err("unsupported or inconsistent revision; only single-note updates can be rolled back".into());
+            return Err("unsupported or inconsistent revision; only single-node updates can be rolled back".into());
         }
         let before = revision.before.ok_or("revision has no before-image")?;
         let after = revision.after.ok_or("revision has no after-image")?;
-        if before.id != revision.note_id || after.id != revision.note_id
-            || before.form != after.form || before.status != NoteStatus::Active
-            || after.status != NoteStatus::Active || before.created_at_ms != after.created_at_ms
+        if before.id != revision.node_id || after.id != revision.node_id
+            || before.form != after.form || before.status != NodeStatus::Active
+            || after.status != NodeStatus::Active || before.created_at_ms != after.created_at_ms
             || before.supersedes != after.supersedes {
             return Err("inconsistent update revision".into());
         }
-        if all.get(&revision.note_id) != Some(&after) {
-            return Err("rollback conflict: current note differs from revision after-image".into());
+        if all.get(&revision.node_id) != Some(&after) {
+            return Err("rollback conflict: current node differs from revision after-image".into());
         }
         let draft = Draft { title: before.title.clone(), desc: before.desc.clone(), form: before.form,
             parents: before.parents.clone(), properties: before.properties.clone() };
@@ -659,21 +663,21 @@ impl Store {
         let mut restored = before;
         restored.updated_at_ms = now_ms();
         all.insert(restored.id, restored.clone());
-        for note in all.values().filter(|n| n.status == NoteStatus::Active) {
-            validate_parents_shape(note.form, &note.parents).map_err(|e| e.to_string())?;
-            Self::verify_parents_exist(&all, note.form, &note.parents)?;
+        for node in all.values().filter(|n| n.status == NodeStatus::Active) {
+            validate_parents_shape(node.form, &node.parents).map_err(|e| e.to_string())?;
+            Self::verify_parents_exist(&all, node.form, &node.parents)?;
         }
         let w = db.begin_write().map_err(|e| e.to_string())?;
         {
-            let mut notes = w.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+            let mut nodes = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
             let mut meta = w.open_table(META_TABLE).map_err(|e| e.to_string())?;
             let mut revs = w.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
             let new_id = Self::next_counter(&mut meta, "next_rev")?;
             if revs.get(new_id).map_err(|e| e.to_string())?.is_some() { return Err("revision counter collision".into()); }
-            let bytes = stored_note(&restored).map_err(|e| e.to_string())?;
-            notes.insert(restored.id, bytes.as_slice()).map_err(|e| e.to_string())?;
+            let bytes = stored_node(&restored).map_err(|e| e.to_string())?;
+            nodes.insert(restored.id, bytes.as_slice()).map_err(|e| e.to_string())?;
             let record = Revision { rev_id: new_id, ts_ms: restored.updated_at_ms,
-                op: format!("rollback_update:{revision_id}"), note_id: restored.id,
+                op: format!("rollback_update:{revision_id}"), node_id: restored.id,
                 before: Some(after), after: Some(restored.clone()) };
             let bytes = stored_rev(&record).map_err(|e| e.to_string())?;
             revs.insert(new_id, bytes.as_slice()).map_err(|e| e.to_string())?;
@@ -690,12 +694,12 @@ impl Store {
     /// Reverse a group of revisions atomically, newest first, all or nothing.
     ///
     /// Supported: `update`, `remember`, `supersede_new`, `supersede_old` and `retract`.
-    /// A created note is not deleted: it becomes `Retracted`. A superseded or retracted
-    /// note becomes active again with its earlier content. Every step needs the note to
+    /// A created node is not deleted: it becomes `Retracted`. A superseded or retracted
+    /// node becomes active again with its earlier content. Every step needs the node to
     /// still equal that revision's after-image (no later edit), and the graph must stay
-    /// valid (for example a created topic cannot be undone while an active note still
+    /// valid (for example a created topic cannot be undone while an active node still
     /// hangs under it). Each step records its own `rollback_<op>:<id>` revision.
-    pub fn rollback_revisions(&self, ids: &[u64]) -> Result<Vec<Note>, String> {
+    pub fn rollback_revisions(&self, ids: &[u64]) -> Result<Vec<Node>, String> {
         if ids.is_empty() || ids.len() > 200 {
             return Err("give between 1 and 200 revisions".into());
         }
@@ -704,7 +708,7 @@ impl Store {
         ids.dedup();
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
-        let mut all = Self::load_all_notes_locked(&db)?;
+        let mut all = Self::load_all_nodes_locked(&db)?;
         let mut revisions = Vec::new();
         {
             let r = db.begin_read().map_err(|e| e.to_string())?;
@@ -720,25 +724,25 @@ impl Store {
             }
         }
         let ts = now_ms();
-        let mut steps: Vec<(u64, String, Note, Note)> = Vec::new(); // (note, op, from, to)
+        let mut steps: Vec<(u64, String, Node, Node)> = Vec::new(); // (node, op, from, to)
         for rev in &revisions {
             let after = rev.after.clone().ok_or("revision has no after-image")?;
-            if after.id != rev.note_id {
+            if after.id != rev.node_id {
                 return Err("inconsistent revision".into());
             }
-            if all.get(&rev.note_id) != Some(&after) {
-                return Err(format!("rollback conflict: note {} differs from revision {} after-image", rev.note_id, rev.rev_id));
+            if all.get(&rev.node_id) != Some(&after) {
+                return Err(format!("rollback conflict: node {} differs from revision {} after-image", rev.node_id, rev.rev_id));
             }
             let mut to = match rev.op.as_str() {
                 "remember" | "supersede_new" => {
                     if rev.before.is_some() { return Err("inconsistent creation revision".into()); }
                     let mut n = after.clone();
-                    n.status = NoteStatus::Retracted;
+                    n.status = NodeStatus::Retracted;
                     n
                 }
                 "update" | "supersede_old" | "retract" => {
                     let before = rev.before.clone().ok_or("revision has no before-image")?;
-                    if before.id != rev.note_id || before.form != after.form || before.created_at_ms != after.created_at_ms {
+                    if before.id != rev.node_id || before.form != after.form || before.created_at_ms != after.created_at_ms {
                         return Err("inconsistent revision".into());
                     }
                     before
@@ -749,22 +753,22 @@ impl Store {
             all.insert(to.id, to.clone());
             steps.push((rev.rev_id, rev.op.clone(), after, to));
         }
-        for note in all.values().filter(|n| n.status == NoteStatus::Active) {
-            validate_parents_shape(note.form, &note.parents).map_err(|e| e.to_string())?;
-            Self::verify_parents_exist(&all, note.form, &note.parents)?;
+        for node in all.values().filter(|n| n.status == NodeStatus::Active) {
+            validate_parents_shape(node.form, &node.parents).map_err(|e| e.to_string())?;
+            Self::verify_parents_exist(&all, node.form, &node.parents)?;
         }
         let w = db.begin_write().map_err(|e| e.to_string())?;
         {
-            let mut notes = w.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+            let mut nodes = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
             let mut meta = w.open_table(META_TABLE).map_err(|e| e.to_string())?;
             let mut revs = w.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
             for (rev_id, op, from, to) in &steps {
                 let new_id = Self::next_counter(&mut meta, "next_rev")?;
                 if revs.get(new_id).map_err(|e| e.to_string())?.is_some() { return Err("revision counter collision".into()); }
-                let bytes = stored_note(to).map_err(|e| e.to_string())?;
-                notes.insert(to.id, bytes.as_slice()).map_err(|e| e.to_string())?;
+                let bytes = stored_node(to).map_err(|e| e.to_string())?;
+                nodes.insert(to.id, bytes.as_slice()).map_err(|e| e.to_string())?;
                 let record = Revision { rev_id: new_id, ts_ms: ts, op: format!("rollback_{op}:{rev_id}"),
-                    note_id: to.id, before: Some(from.clone()), after: Some(to.clone()) };
+                    node_id: to.id, before: Some(from.clone()), after: Some(to.clone()) };
                 let bytes = stored_rev(&record).map_err(|e| e.to_string())?;
                 revs.insert(new_id, bytes.as_slice()).map_err(|e| e.to_string())?;
             }
@@ -773,43 +777,43 @@ impl Store {
         Ok(steps.into_iter().map(|(_, _, _, to)| to).collect())
     }
 
-    pub fn supersede(&self, old_id: u64, draft: Draft) -> Result<Note, String> {
+    pub fn supersede(&self, old_id: u64, draft: Draft) -> Result<Node, String> {
         let draft = draft.validate().map_err(|e| e.to_string())?;
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
-        let existing = Self::load_all_notes_locked(&db)?;
-        let mut old_note = existing
+        let existing = Self::load_all_nodes_locked(&db)?;
+        let mut old_node = existing
             .get(&old_id)
             .cloned()
-            .ok_or_else(|| format!("note {old_id} not found"))?;
-        if old_note.status != NoteStatus::Active { return Err("cannot supersede non-active note".into()); }
-        if existing.len() >= self.max_notes { return Err(format!("store reached its note limit ({})", self.max_notes)); }
-        if old_note.form != Form::Claim || draft.form != Form::Claim {
-            return Err("supersede is restricted to claim notes".into());
+            .ok_or_else(|| format!("node {old_id} not found"))?;
+        if old_node.status != NodeStatus::Active { return Err("cannot supersede non-active node".into()); }
+        if existing.len() >= self.max_nodes { return Err(format!("store reached its node limit ({})", self.max_nodes)); }
+        if old_node.form != Form::Claim || draft.form != Form::Claim {
+            return Err("supersede is restricted to claim nodes".into());
         }
         Self::verify_parents_exist(&existing, draft.form, &draft.parents)?;
 
         let ts = now_ms();
-        let before_old = old_note.clone();
-        old_note.status = NoteStatus::Superseded;
-        old_note.updated_at_ms = ts;
+        let before_old = old_node.clone();
+        old_node.status = NodeStatus::Superseded;
+        old_node.updated_at_ms = ts;
 
         let w = db.begin_write().map_err(|e| e.to_string())?;
-        let new_note = {
-            let mut notes = w.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+        let new_node = {
+            let mut nodes = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
             let mut meta = w.open_table(META_TABLE).map_err(|e| e.to_string())?;
             let mut revs = w.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
             let new_id = Self::next_counter(&mut meta, "next_id")?;
             let rev_old = Self::next_counter(&mut meta, "next_rev")?;
             let rev_new = Self::next_counter(&mut meta, "next_rev")?;
-            if notes.get(new_id).map_err(|e| e.to_string())?.is_some() || revs.get(rev_old).map_err(|e| e.to_string())?.is_some() || revs.get(rev_new).map_err(|e| e.to_string())?.is_some() { return Err("counter collision".into()); }
+            if nodes.get(new_id).map_err(|e| e.to_string())?.is_some() || revs.get(rev_old).map_err(|e| e.to_string())?.is_some() || revs.get(rev_new).map_err(|e| e.to_string())?.is_some() { return Err("counter collision".into()); }
 
-            let new_note = Note {
+            let new_node = Node {
                 id: new_id,
                 title: draft.title,
                 desc: draft.desc,
                 form: Form::Claim,
-                status: NoteStatus::Active,
+                status: NodeStatus::Active,
                 parents: draft.parents,
                 properties: draft.properties,
                 supersedes: Some(old_id),
@@ -819,33 +823,33 @@ impl Store {
                 form_version: DEFAULT_FORM_VERSION,
             };
 
-            let ob = stored_note(&old_note).map_err(|e| e.to_string())?;
-            let nb = stored_note(&new_note).map_err(|e| e.to_string())?;
-            notes.insert(old_id, ob.as_slice()).map_err(|e| e.to_string())?;
-            notes.insert(new_id, nb.as_slice()).map_err(|e| e.to_string())?;
+            let ob = stored_node(&old_node).map_err(|e| e.to_string())?;
+            let nb = stored_node(&new_node).map_err(|e| e.to_string())?;
+            nodes.insert(old_id, ob.as_slice()).map_err(|e| e.to_string())?;
+            nodes.insert(new_id, nb.as_slice()).map_err(|e| e.to_string())?;
 
             let r1 = stored_rev(&Revision {
                 rev_id: rev_old,
                 ts_ms: ts,
                 op: "supersede_old".into(),
-                note_id: old_id,
+                node_id: old_id,
                 before: Some(before_old),
-                after: Some(old_note),
+                after: Some(old_node),
             }).map_err(|e| e.to_string())?;
             let r2 = stored_rev(&Revision {
                 rev_id: rev_new,
                 ts_ms: ts,
                 op: "supersede_new".into(),
-                note_id: new_id,
+                node_id: new_id,
                 before: None,
-                after: Some(new_note.clone()),
+                after: Some(new_node.clone()),
             }).map_err(|e| e.to_string())?;
             revs.insert(rev_old, r1.as_slice()).map_err(|e| e.to_string())?;
             revs.insert(rev_new, r2.as_slice()).map_err(|e| e.to_string())?;
-            new_note
+            new_node
         };
         w.commit().map_err(|e| e.to_string())?;
-        Ok(new_note)
+        Ok(new_node)
     }
 
     pub fn retract(
@@ -856,45 +860,45 @@ impl Store {
     ) -> Result<Value, String> {
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
-        let all = Self::load_all_notes_locked(&db)?;
+        let all = Self::load_all_nodes_locked(&db)?;
         let target = all
             .get(&id)
             .cloned()
-            .ok_or_else(|| format!("note {id} not found"))?;
-        if target.status != NoteStatus::Active { return Err("cannot retract non-active note".into()); }
+            .ok_or_else(|| format!("node {id} not found"))?;
+        if target.status != NodeStatus::Active { return Err("cannot retract non-active node".into()); }
         let ts = now_ms();
-        let mut mutated: Vec<(Note, Note)> = Vec::new();
+        let mut mutated: Vec<(Node, Node)> = Vec::new();
 
         match target.form {
             Form::Claim => {
                 let mut updated = target.clone();
-                updated.status = NoteStatus::Retracted;
+                updated.status = NodeStatus::Retracted;
                 updated.updated_at_ms = ts;
                 mutated.push((target, updated));
             }
             Form::Fact => {
                 let mut updated = target.clone();
-                updated.status = NoteStatus::Retracted;
+                updated.status = NodeStatus::Retracted;
                 updated.updated_at_ms = ts;
                 mutated.push((target, updated));
 
                 for child in all.values().filter(|n| {
-                    n.status == NoteStatus::Active && n.form == Form::Claim && n.parents.contains(&id)
+                    n.status == NodeStatus::Active && n.form == Form::Claim && n.parents.contains(&id)
                 }) {
                     let mut next = child.clone();
                     next.parents.retain(|&p| p != id);
                     if next.parents.is_empty() {
-                        next.status = NoteStatus::Retracted;
+                        next.status = NodeStatus::Retracted;
                     }
                     next.updated_at_ms = ts;
                     mutated.push((child.clone(), next));
                 }
             }
             Form::Topic => {
-                let sole_children: Vec<Note> = all
+                let sole_children: Vec<Node> = all
                     .values()
                     .filter(|n| {
-                        n.status == NoteStatus::Active
+                        n.status == NodeStatus::Active
                             && n.form == Form::Fact
                             && n.parents == vec![id]
                     })
@@ -903,7 +907,7 @@ impl Store {
 
                 if !sole_children.is_empty() && migrate_to_topic_id.is_none() && !force_cascade {
                     return Err(format!(
-                        "topic {id} has {} sole-linked fact note(s); pass migrate_to_topic_id or force_cascade=true",
+                        "topic {id} has {} sole-linked fact node(s); pass migrate_to_topic_id or force_cascade=true",
                         sole_children.len()
                     ));
                 }
@@ -912,11 +916,11 @@ impl Store {
                     let dest_topic = all
                         .get(&dest)
                         .ok_or_else(|| format!("migrate_to_topic_id {dest} does not exist"))?;
-                    if dest == id || dest_topic.form != Form::Topic || dest_topic.status != NoteStatus::Active {
+                    if dest == id || dest_topic.form != Form::Topic || dest_topic.status != NodeStatus::Active {
                         return Err("migrate_to_topic_id must reference a different active topic".into());
                     }
                     for child in all.values().filter(|n| {
-                        n.status == NoteStatus::Active && n.form == Form::Fact && n.parents.contains(&id)
+                        n.status == NodeStatus::Active && n.form == Form::Fact && n.parents.contains(&id)
                     }) {
                         let mut next = child.clone();
                         next.parents.retain(|&p| p != id);
@@ -929,26 +933,26 @@ impl Store {
                 } else {
                     let mut retracted_k = BTreeSet::new();
                     for child in all.values().filter(|n| {
-                        n.status == NoteStatus::Active && n.form == Form::Fact && n.parents.contains(&id)
+                        n.status == NodeStatus::Active && n.form == Form::Fact && n.parents.contains(&id)
                     }) {
                         let mut next = child.clone();
                         next.parents.retain(|&p| p != id);
                         if next.parents.is_empty() {
-                            next.status = NoteStatus::Retracted;
+                            next.status = NodeStatus::Retracted;
                             retracted_k.insert(next.id);
                         }
                         next.updated_at_ms = ts;
                         mutated.push((child.clone(), next));
                     }
                     for claim in all.values().filter(|n| {
-                        n.status == NoteStatus::Active
+                        n.status == NodeStatus::Active
                             && n.form == Form::Claim
                             && n.parents.iter().any(|p| retracted_k.contains(p))
                     }) {
                         let mut next = claim.clone();
                         next.parents.retain(|p| !retracted_k.contains(p));
                         if next.parents.is_empty() {
-                            next.status = NoteStatus::Retracted;
+                            next.status = NodeStatus::Retracted;
                         }
                         next.updated_at_ms = ts;
                         mutated.push((claim.clone(), next));
@@ -956,7 +960,7 @@ impl Store {
                 }
 
                 let mut updated = target.clone();
-                updated.status = NoteStatus::Retracted;
+                updated.status = NodeStatus::Retracted;
                 updated.updated_at_ms = ts;
                 mutated.push((target, updated));
             }
@@ -964,19 +968,19 @@ impl Store {
 
         let w = db.begin_write().map_err(|e| e.to_string())?;
         {
-            let mut notes = w.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+            let mut nodes = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
             let mut meta = w.open_table(META_TABLE).map_err(|e| e.to_string())?;
             let mut revs = w.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
             for (before, after) in &mutated {
                 let rev_id = Self::next_counter(&mut meta, "next_rev")?;
                 if revs.get(rev_id).map_err(|e| e.to_string())?.is_some() { return Err("revision counter collision".into()); }
-                let bytes = stored_note(after).map_err(|e| e.to_string())?;
-                notes.insert(after.id, bytes.as_slice()).map_err(|e| e.to_string())?;
+                let bytes = stored_node(after).map_err(|e| e.to_string())?;
+                nodes.insert(after.id, bytes.as_slice()).map_err(|e| e.to_string())?;
                 let rbytes = stored_rev(&Revision {
                     rev_id,
                     ts_ms: ts,
                     op: "retract".into(),
-                    note_id: after.id,
+                    node_id: after.id,
                     before: Some(before.clone()),
                     after: Some(after.clone()),
                 }).map_err(|e| e.to_string())?;
@@ -987,12 +991,12 @@ impl Store {
 
         Ok(json!({
             "retracted_root": id,
-            "affected_notes": mutated.iter().map(|(_, a)| a.id).collect::<Vec<_>>()
+            "affected_nodes": mutated.iter().map(|(_, a)| a.id).collect::<Vec<_>>()
         }))
     }
 
-    pub fn inspect(&self, id: u64) -> Result<Option<Note>, String> {
-        let all = self.load_all_notes()?;
+    pub fn inspect(&self, id: u64) -> Result<Option<Node>, String> {
+        let all = self.load_all_nodes()?;
         Ok(all.get(&id).cloned())
     }
 
@@ -1001,39 +1005,39 @@ impl Store {
     }
 
     /// Lexical matches with their scores, best first. A term counts for more the fewer active
-    /// notes contain it (IDF), and filler words ("what", "the", "how") count for nothing unless
+    /// nodes contain it (IDF), and filler words ("what", "the", "how") count for nothing unless
     /// the question consists of nothing else. The score is between 0 and 1 and measures how
-    /// telling the shared words are: each question word found in the note has a strength between
-    /// 0 and 1 that grows with its rarity (a word only one note contains is about 0.9, a word in
-    /// a fifth of the notes about 0.4; found in the title it counts fully, only in the description
+    /// telling the shared words are: each question word found in the node has a strength between
+    /// 0 and 1 that grows with its rarity (a word only one node contains is about 0.9, a word in
+    /// a fifth of the nodes about 0.4; found in the title it counts fully, only in the description
     /// three quarters), and the strengths combine as independent evidence, 1 - product of (1 - strength).
     /// One rare shared word therefore scores high on its own, and a few common ones do not. The
-    /// result is scaled by the square root of the share of the question's words the note contains,
+    /// result is scaled by the square root of the share of the question's words the node contains,
     /// so an incidental overlap with a long paraphrased question stays low.
     pub fn search_lexical_scored(&self, query: &str, limit: usize) -> Result<Vec<(u64, f64)>, String> {
-        let all = self.load_all_notes()?;
+        let all = self.load_all_nodes()?;
         Self::lexical_scored(&all, query, limit)
     }
 
-    fn lexical_scored(all: &BTreeMap<u64, Note>, query: &str, limit: usize) -> Result<Vec<(u64, f64)>, String> {
+    fn lexical_scored(all: &BTreeMap<u64, Node>, query: &str, limit: usize) -> Result<Vec<(u64, f64)>, String> {
         let q = validate_query(query).map_err(|e| e.to_string())?;
         let all_terms = tokenize(&q);
         let content: BTreeSet<String> = all_terms.iter().filter(|t| !is_stop_word(t)).cloned().collect();
         let terms = if content.is_empty() { all_terms } else { content };
-        let active: Vec<(&Note, BTreeSet<String>, BTreeSet<String>)> = all
+        let active: Vec<(&Node, BTreeSet<String>, BTreeSet<String>)> = all
             .values()
-            .filter(|n| n.status == NoteStatus::Active)
+            .filter(|n| n.status == NodeStatus::Active)
             .map(|n| (n, tokenize(&n.title), tokenize(&n.desc)))
             .collect();
-        let n_notes = active.len() as f64;
+        let n_nodes = active.len() as f64;
         let idf: BTreeMap<&String, f64> = terms
             .iter()
             .map(|t| {
                 let df = active.iter().filter(|(_, title, desc)| title.contains(t) || desc.contains(t)).count() as f64;
-                (t, (1.0 + n_notes / (1.0 + df)).ln())
+                (t, (1.0 + n_nodes / (1.0 + df)).ln())
             })
             .collect();
-        let rarest = (1.0 + n_notes).ln();
+        let rarest = (1.0 + n_nodes).ln();
         let mut scored: Vec<(u64, f64)> = active
             .iter()
             .filter_map(|(n, title, desc)| {
@@ -1043,8 +1047,8 @@ impl Store {
                     .collect();
                 let matched = strengths.iter().filter(|s| **s > 0.0).count() as f64;
                 let miss: f64 = strengths.iter().map(|s| 1.0 - s.min(1.0)).product();
-                // A long question that shares one word with a note is mostly about something
-                // else; a short one that is all in the note is quoting it.
+                // A long question that shares one word with a node is mostly about something
+                // else; a short one that is all in the node is quoting it.
                 let score = (1.0 - miss) * (matched / terms.len() as f64).sqrt();
                 (score > 0.0).then_some((n.id, score))
             })
@@ -1054,22 +1058,22 @@ impl Store {
         Ok(scored)
     }
 
-    /// For each given note id that is active: the active notes one edge away that are used to
-    /// score a search (a claim's parent knowledge note; a knowledge note's claims, at most
+    /// For each given node id that is active: the active nodes one edge away that are used to
+    /// score a search (a claim's parent knowledge node; a knowledge node's claims, at most
     /// `CLAIMS_PER_KNOWLEDGE`). Point reads through the adjacency index, no full scan.
     pub fn graph_neighbors(&self, ids: &[u64]) -> Result<BTreeMap<u64, Vec<u64>>, String> {
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
         Self::ensure_adjacency(&db)?;
         let r = db.begin_read().map_err(|e| e.to_string())?;
-        let notes = r.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+        let nodes = r.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
         let adj = r.open_table(ADJACENCY_TABLE).map_err(|e| e.to_string())?;
-        let get = |id: u64| -> Result<Option<Note>, String> {
-            Ok(match notes.get(id).map_err(|e| e.to_string())? {
-                Some(v) => Some(serde_json::from_slice::<Note>(v.value()).map_err(|e| e.to_string())?),
+        let get = |id: u64| -> Result<Option<Node>, String> {
+            Ok(match nodes.get(id).map_err(|e| e.to_string())? {
+                Some(v) => Some(serde_json::from_slice::<Node>(v.value()).map_err(|e| e.to_string())?),
                 None => None,
             }
-            .filter(|n| n.status == NoteStatus::Active))
+            .filter(|n| n.status == NodeStatus::Active))
         };
         let mut out = BTreeMap::new();
         for &id in ids {
@@ -1101,8 +1105,8 @@ impl Store {
         Ok(out)
     }
 
-    /// The knowledge base version (`project_kb_version`): it changes with every note change
-    /// (create, update, supersede, retract, rollback), so anything derived from the notes can
+    /// The knowledge base version (`project_kb_version`): it changes with every node change
+    /// (create, update, supersede, retract, rollback), so anything derived from the nodes can
     /// record the version it was built at and be rebuilt only when this number moves.
     ///
     /// The fast path trusts the small `kb.version` file only while it is self-validating: it
@@ -1179,7 +1183,7 @@ impl Store {
     }
 
     /// Rebuilds the adjacency index when the knowledge base changed since it was built
-    /// (one full read of the notes, on the first expansion after a change only).
+    /// (one full read of the nodes, on the first expansion after a change only).
     fn ensure_adjacency(db: &Database) -> Result<(), String> {
         let version = Self::kb_version_locked(db)?;
         {
@@ -1194,11 +1198,11 @@ impl Store {
                 return Ok(());
             }
         }
-        let all = Self::load_all_notes_locked(db)?;
+        let all = Self::load_all_nodes_locked(db)?;
         let mut claims: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-        for c in all.values().filter(|c| c.status == NoteStatus::Active && c.form == Form::Claim) {
+        for c in all.values().filter(|c| c.status == NodeStatus::Active && c.form == Form::Claim) {
             for &pid in &c.parents {
-                if all.get(&pid).is_some_and(|p| p.status == NoteStatus::Active && p.form == Form::Fact) {
+                if all.get(&pid).is_some_and(|p| p.status == NodeStatus::Active && p.form == Form::Fact) {
                     claims.entry(pid).or_default().push(c.id);
                 }
             }
@@ -1217,17 +1221,17 @@ impl Store {
         w.commit().map_err(|e| e.to_string())
     }
 
-    /// The ids that are active notes right now, in the given order (point reads).
+    /// The ids that are active nodes right now, in the given order (point reads).
     pub fn filter_active(&self, ids: &[u64]) -> Result<Vec<u64>, String> {
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
         let r = db.begin_read().map_err(|e| e.to_string())?;
-        let notes = r.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+        let nodes = r.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
         let mut out = Vec::new();
         for &id in ids {
-            if let Some(v) = notes.get(id).map_err(|e| e.to_string())? {
-                let n: Note = serde_json::from_slice(v.value()).map_err(|e| e.to_string())?;
-                if n.status == NoteStatus::Active {
+            if let Some(v) = nodes.get(id).map_err(|e| e.to_string())? {
+                let n: Node = serde_json::from_slice(v.value()).map_err(|e| e.to_string())?;
+                if n.status == NodeStatus::Active {
                     out.push(id);
                 }
             }
@@ -1235,24 +1239,24 @@ impl Store {
         Ok(out)
     }
 
-    /// One-hop expansion of retrieval seeds without reading every note: the seeds first, then
-    /// for each seed a claim adds its active parent knowledge and a knowledge note adds up to
+    /// One-hop expansion of retrieval seeds without reading every node: the seeds first, then
+    /// for each seed a claim adds its active parent knowledge and a knowledge node adds up to
     /// `CLAIMS_PER_KNOWLEDGE` of its active claims, through the adjacency index and point reads.
-    pub fn expand_one_hop(&self, seed_ids: &[u64], max_total: usize) -> Result<Vec<Note>, String> {
+    pub fn expand_one_hop(&self, seed_ids: &[u64], max_total: usize) -> Result<Vec<Node>, String> {
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
         Self::ensure_adjacency(&db)?;
         let r = db.begin_read().map_err(|e| e.to_string())?;
-        let notes = r.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+        let nodes = r.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
         let adj = r.open_table(ADJACENCY_TABLE).map_err(|e| e.to_string())?;
-        let mut memo: BTreeMap<u64, Option<Note>> = BTreeMap::new();
-        let mut active = |id: u64| -> Result<Option<Note>, String> {
+        let mut memo: BTreeMap<u64, Option<Node>> = BTreeMap::new();
+        let mut active = |id: u64| -> Result<Option<Node>, String> {
             if !memo.contains_key(&id) {
-                let note = match notes.get(id).map_err(|e| e.to_string())? {
-                    Some(v) => Some(serde_json::from_slice::<Note>(v.value()).map_err(|e| e.to_string())?),
+                let node = match nodes.get(id).map_err(|e| e.to_string())? {
+                    Some(v) => Some(serde_json::from_slice::<Node>(v.value()).map_err(|e| e.to_string())?),
                     None => None,
                 };
-                memo.insert(id, note.filter(|n| n.status == NoteStatus::Active));
+                memo.insert(id, node.filter(|n| n.status == NodeStatus::Active));
             }
             Ok(memo[&id].clone())
         };
@@ -1307,11 +1311,11 @@ impl Store {
         Ok(out)
     }
 
-    fn expand_from(all: &BTreeMap<u64, Note>, seed_ids: &[u64], max_total: usize) -> Vec<Note> {
+    fn expand_from(all: &BTreeMap<u64, Node>, seed_ids: &[u64], max_total: usize) -> Vec<Node> {
         let mut selected = Vec::new();
         for &id in seed_ids {
             if selected.len() >= max_total { break; }
-            if all.get(&id).is_some_and(|n| n.status == NoteStatus::Active) && !selected.contains(&id) {
+            if all.get(&id).is_some_and(|n| n.status == NodeStatus::Active) && !selected.contains(&id) {
                 selected.push(id);
             }
         }
@@ -1319,17 +1323,17 @@ impl Store {
             if selected.len() >= max_total {
                 break;
             }
-            if let Some(n) = all.get(&id).filter(|n| n.status == NoteStatus::Active) {
+            if let Some(n) = all.get(&id).filter(|n| n.status == NodeStatus::Active) {
                 match n.form {
                     Form::Claim => {
                         for &pid in &n.parents {
                             if selected.len() >= max_total { break; }
-                            if all.get(&pid).is_some_and(|p| p.status == NoteStatus::Active) && !selected.contains(&pid) { selected.push(pid); }
+                            if all.get(&pid).is_some_and(|p| p.status == NodeStatus::Active) && !selected.contains(&pid) { selected.push(pid); }
                         }
                     }
                     Form::Fact => {
                         for c in all.values().filter(|c| {
-                            c.status == NoteStatus::Active
+                            c.status == NodeStatus::Active
                                 && c.form == Form::Claim
                                 && c.parents.contains(&id)
                         }).take(CLAIMS_PER_KNOWLEDGE) {
@@ -1344,20 +1348,20 @@ impl Store {
         selected.into_iter().filter_map(|id| all.get(&id).cloned()).collect()
     }
 
-    pub fn search(&self, query: &str) -> Result<Vec<Note>, String> {
-        let all = self.load_all_notes()?;
+    pub fn search(&self, query: &str) -> Result<Vec<Node>, String> {
+        let all = self.load_all_nodes()?;
         let direct: Vec<u64> = Self::lexical_scored(&all, query, 5)?.into_iter().map(|(id, _)| id).collect();
         Ok(Self::expand_from(&all, &direct, 8))
     }
 
     pub fn snapshot(&self, query: Option<&str>, after: Option<u64>) -> Result<Value, String> {
-        let all = self.load_all_notes()?;
+        let all = self.load_all_nodes()?;
         if query.is_some_and(|q| q.len() > memb_core::MAX_QUERY_BYTES) { return Err("query exceeds 512 bytes".into()); }
         let q = query.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
-        let active: Vec<&Note> = all.values().filter(|n| n.status == NoteStatus::Active).collect();
-        let counts = count_notes(&active);
+        let active: Vec<&Node> = all.values().filter(|n| n.status == NodeStatus::Active).collect();
+        let counts = count_nodes(&active);
 
-        let filtered: Vec<&Note> = active
+        let filtered: Vec<&Node> = active
             .into_iter()
             .filter(|n| after.map(|a| n.id > a).unwrap_or(true))
             .filter(|n| {
@@ -1368,19 +1372,19 @@ impl Store {
             .collect();
 
         let has_more = filtered.len() > 12;
-        let page: Vec<&Note> = filtered.into_iter().take(12).collect();
+        let page: Vec<&Node> = filtered.into_iter().take(12).collect();
         let next = if has_more { page.last().map(|n| n.id.to_string()) } else { None };
-        Ok(json!({ "counts": counts, "notes": page, "next": next }))
+        Ok(json!({ "counts": counts, "nodes": page, "next": next }))
     }
 
     pub fn graph(&self, include_inactive: bool) -> Result<Value, String> {
-        let all = self.load_all_notes()?;
-        let list: Vec<&Note> = all
+        let all = self.load_all_nodes()?;
+        let list: Vec<&Node> = all
             .values()
-            .filter(|n| include_inactive || n.status == NoteStatus::Active)
+            .filter(|n| include_inactive || n.status == NodeStatus::Active)
             .collect();
-        let counts = count_notes(&list);
-        let notes: Vec<Value> = list
+        let counts = count_nodes(&list);
+        let nodes: Vec<Value> = list
             .into_iter()
             .map(|n| {
                 json!({
@@ -1397,11 +1401,11 @@ impl Store {
                 })
             })
             .collect();
-        Ok(json!({ "notes": notes, "counts": counts }))
+        Ok(json!({ "nodes": nodes, "counts": counts }))
     }
 }
 
-fn count_notes(list: &[&Note]) -> Counts {
+fn count_nodes(list: &[&Node]) -> Counts {
     let mut c = Counts { total: list.len(), topics: 0, facts: 0, claims: 0 };
     for n in list {
         match n.form {
@@ -1413,7 +1417,7 @@ fn count_notes(list: &[&Note]) -> Counts {
     c
 }
 
-/// Filler words that say nothing about which note a question is after.
+/// Filler words that say nothing about which node a question is after.
 fn is_stop_word(w: &str) -> bool {
     const STOP: [&str; 62] = [
         "a", "an", "the", "is", "are", "was", "were", "be", "been", "do", "does", "did", "i", "we", "you", "it", "my",
@@ -1460,11 +1464,11 @@ mod tests {
         for i in 0..9 {
             common.push(topic(&store, &format!("Release step {i}"), "The release build runs the tests and then the deploy."));
         }
-        // A question made of one rare word and filler finds its note, and scores high.
+        // A question made of one rare word and filler finds its node, and scores high.
         let hits = store.search_lexical_scored("what is the way that we handle quorum", 5).unwrap();
         assert_eq!(hits[0].0, rare);
         assert!(hits[0].1 > 0.5 && hits[0].1 <= 1.0, "one rare shared word scores high: {}", hits[0].1);
-        // A long question that only shares a common word with many notes scores low everywhere.
+        // A long question that only shares a common word with many nodes scores low everywhere.
         let hits = store.search_lexical_scored("how do I get my changes onto the servers once somebody approved the release", 20).unwrap();
         assert!(!hits.is_empty() && hits.iter().all(|(_, s)| *s < 0.5), "incidental overlap stays low: {hits:?}");
         // A question made only of filler words still searches (nothing else to go on) and a miss returns nothing.
@@ -1474,7 +1478,7 @@ mod tests {
     }
 
     #[test]
-    fn graph_neighbors_link_a_claim_to_its_knowledge_note_and_back() {
+    fn graph_neighbors_link_a_claim_to_its_knowledge_node_and_back() {
         let dir = temp_dir("neighbors");
         let store = Store::open(&dir).unwrap();
         let topic_id = topic(&store, "Topic", "root");
@@ -1529,15 +1533,15 @@ mod tests {
     }
 
     #[test]
-    fn a_note_change_from_another_process_is_seen_by_the_next_version_check() {
+    fn a_node_change_from_another_process_is_seen_by_the_next_version_check() {
         let dir = temp_dir("xproc");
         let store = Store::open(&dir).unwrap();
         let v0 = store.kb_version().unwrap();
         assert_fast_once_settled(&store, v0);
         run_child(&dir, false);
         let v1 = store.kb_version().unwrap();
-        assert!(v1 > v0, "the other process's note moved the version ({v0} -> {v1})");
-        assert_eq!(store.load_all_notes().unwrap().len(), 1);
+        assert!(v1 > v0, "the other process's node moved the version ({v0} -> {v1})");
+        assert_eq!(store.load_all_nodes().unwrap().len(), 1);
         assert_fast_once_settled(&store, v1);
         run_child(&dir, false);
         assert!(store.kb_version().unwrap() > v1);
@@ -1569,13 +1573,13 @@ mod tests {
         let v0 = store.kb_version().unwrap();
         assert_fast_once_settled(&store, v0);
         SKIP_PUBLISH.with(|c| c.set(true)); // the commit happens, the publish does not
-        let note = store
+        let node = store
             .remember(Draft { title: "committed, never published".into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
             .unwrap();
         SKIP_PUBLISH.with(|c| c.set(false));
         assert!(fs::read_to_string(dir.join("kb.version")).unwrap().starts_with(&format!("v3 {v0} ")), "still the old record");
         let v1 = store.kb_version().unwrap();
-        assert!(v1 > v0, "the committed change is visible ({v0} -> {v1}, note {})", note.id);
+        assert!(v1 > v0, "the committed change is visible ({v0} -> {v1}, node {})", node.id);
         assert_fast_once_settled(&store, v1);
         assert!(fs::read_to_string(dir.join("kb.version")).unwrap().starts_with(&format!("v3 {v1} ")), "the file was repaired");
         fs::remove_dir_all(dir).unwrap();
@@ -1616,7 +1620,7 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         for i in 0..500 {
             store
-                .remember(Draft { title: format!("note {i}"), desc: "some text about the thing ".repeat(8), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
+                .remember(Draft { title: format!("node {i}"), desc: "some text about the thing ".repeat(8), form: Form::Topic, parents: vec![], properties: BTreeMap::new() })
                 .unwrap();
         }
         let n = 50u32;
@@ -1646,14 +1650,14 @@ mod tests {
     }
 
     #[test]
-    fn revisions_list_newest_first_filter_by_note_and_respect_the_limit() {
+    fn revisions_list_newest_first_filter_by_node_and_respect_the_limit() {
         let dir = temp_dir("revlist");
         let store = Store::open(&dir).unwrap();
         assert!(store.list_revisions(None, 10).unwrap().is_empty());
         let topic = |title: &str| Draft { title: title.into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() };
         let a = store.remember(topic("A")).unwrap();
         let b = store.remember(topic("B")).unwrap();
-        store.update(a.id, NotePatch { desc: Some("edited".into()), ..Default::default() }).unwrap();
+        store.update(a.id, NodePatch { desc: Some("edited".into()), ..Default::default() }).unwrap();
         let all = store.list_revisions(None, 10).unwrap();
         assert_eq!(all.iter().map(|r| r.rev_id).collect::<Vec<_>>(), vec![3, 2, 1]);
         assert_eq!(all[0].op, "update");
@@ -1665,34 +1669,34 @@ mod tests {
     }
 
     #[test]
-    fn configured_note_limit_applies_to_remember_and_supersede_but_never_exceeds_the_hard_cap() {
+    fn configured_node_limit_applies_to_remember_and_supersede_but_never_exceeds_the_hard_cap() {
         let dir = temp_dir("limit");
-        let store = Store::open(&dir).unwrap().with_max_notes(2);
+        let store = Store::open(&dir).unwrap().with_max_nodes(2);
         let topic = |title: &str| Draft { title: title.into(), desc: "text".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() };
         let a = store.remember(topic("A")).unwrap();
         store.remember(topic("B")).unwrap();
-        assert!(store.remember(topic("C")).unwrap_err().contains("note limit (2)"));
-        assert!(store.supersede(a.id, topic("A2")).unwrap_err().contains("note limit (2)"));
-        // Existing notes stay readable and editable at the limit.
-        assert!(store.update(a.id, NotePatch { desc: Some("edited".into()), ..Default::default() }).is_ok());
+        assert!(store.remember(topic("C")).unwrap_err().contains("node limit (2)"));
+        assert!(store.supersede(a.id, topic("A2")).unwrap_err().contains("node limit (2)"));
+        // Existing nodes stay readable and editable at the limit.
+        assert!(store.update(a.id, NodePatch { desc: Some("edited".into()), ..Default::default() }).is_ok());
         // A larger configured value is clamped to the built-in cap; zero is clamped to one.
-        assert_eq!(Store::open(&dir).unwrap().with_max_notes(usize::MAX).max_notes, MAX_NOTES);
-        assert_eq!(Store::open(&dir).unwrap().with_max_notes(0).max_notes, 1);
+        assert_eq!(Store::open(&dir).unwrap().with_max_nodes(usize::MAX).max_nodes, MAX_NODES);
+        assert_eq!(Store::open(&dir).unwrap().with_max_nodes(0).max_nodes, 1);
     }
 
     #[test]
     fn expansion_uses_the_adjacency_index_caps_claims_and_rebuilds_only_after_a_change() {
         let dir = temp_dir("adjacency");
         let store = Store::open(&dir).unwrap();
-        let note = |title: &str, form: Form, parents: Vec<u64>| Draft { title: title.into(), desc: "text".into(), form, parents, properties: BTreeMap::new() };
-        let topic = store.remember(note("T", Form::Topic, vec![])).unwrap();
-        let k = store.remember(note("K", Form::Fact, vec![topic.id])).unwrap();
-        let other = store.remember(note("K2", Form::Fact, vec![topic.id])).unwrap();
+        let node = |title: &str, form: Form, parents: Vec<u64>| Draft { title: title.into(), desc: "text".into(), form, parents, properties: BTreeMap::new() };
+        let topic = store.remember(node("T", Form::Topic, vec![])).unwrap();
+        let k = store.remember(node("K", Form::Fact, vec![topic.id])).unwrap();
+        let other = store.remember(node("K2", Form::Fact, vec![topic.id])).unwrap();
         let claims: Vec<u64> = (0..6)
-            .map(|i| store.remember(note(&format!("c{i}"), Form::Claim, vec![k.id])).unwrap().id)
+            .map(|i| store.remember(node(&format!("c{i}"), Form::Claim, vec![k.id])).unwrap().id)
             .collect();
         let version = store.kb_version().unwrap();
-        // The first expansion builds the index (one full read); later ones read no more than the few notes they need.
+        // The first expansion builds the index (one full read); later ones read no more than the few nodes they need.
         let before = full_scan_count();
         let hop = store.expand_one_hop(&[k.id], 8).unwrap();
         assert_eq!(full_scan_count() - before, 1, "index built once");
@@ -1707,12 +1711,12 @@ mod tests {
         assert!(store.expand_one_hop(&[9999], 8).unwrap().is_empty());
         assert_eq!(store.filter_active(&[claims[5], 9999, k.id]).unwrap(), vec![claims[5], k.id]);
         assert_eq!(store.expand_one_hop(&[other.id], 8).unwrap().len(), 1);
-        assert_eq!(full_scan_count(), before, "no expansion read every note");
+        assert_eq!(full_scan_count(), before, "no expansion read every node");
         assert_eq!(store.kb_version().unwrap(), version, "reads do not change the version");
         // A change moves the version; the next expansion rebuilds once and sees it.
         store.retract(claims[0], None, false).unwrap();
         assert!(store.kb_version().unwrap() > version);
-        let before = full_scan_count(); // the retraction itself read the notes
+        let before = full_scan_count(); // the retraction itself read the nodes
         let ids: Vec<u64> = store.expand_one_hop(&[k.id], 8).unwrap().iter().map(|n| n.id).collect();
         assert_eq!(ids, vec![k.id, claims[1], claims[2], claims[3], claims[4]]);
         assert_eq!(full_scan_count() - before, 1, "rebuilt once after the change");
@@ -1729,7 +1733,7 @@ mod tests {
         let a = store.remember(topic("A")).unwrap(); // revision 1
         let b = store.remember(topic("B")).unwrap(); // revision 2
         let k = store.remember(Draft { title: "K".into(), desc: "text".into(), form: Form::Fact, parents: vec![a.id], properties: BTreeMap::new() }).unwrap(); // 3
-        let updated = store.update(k.id, NotePatch { parents: Some(vec![b.id]), ..Default::default() }).unwrap(); // 4
+        let updated = store.update(k.id, NodePatch { parents: Some(vec![b.id]), ..Default::default() }).unwrap(); // 4
         let preview = store.revision(4).unwrap().unwrap();
         assert_eq!(preview.before.as_ref().unwrap().parents, vec![a.id]);
         assert_eq!(preview.after.as_ref(), Some(&updated));
@@ -1738,7 +1742,7 @@ mod tests {
         let restored = store.rollback_revision(4).unwrap(); // 5
         assert_eq!(restored.parents, vec![a.id]);
         assert!(store.rollback_revision(4).unwrap_err().contains("conflict"));
-        store.update(k.id, NotePatch { parents: Some(vec![b.id]), ..Default::default() }).unwrap(); // 6
+        store.update(k.id, NodePatch { parents: Some(vec![b.id]), ..Default::default() }).unwrap(); // 6
         store.retract(a.id, None, false).unwrap(); // 7
         assert!(store.rollback_revision(6).is_err());
         assert_eq!(store.inspect(k.id).unwrap().unwrap().parents, vec![b.id]);
@@ -1769,26 +1773,26 @@ mod tests {
         assert_eq!(group.len(), 2);
         let back = store.rollback_revisions(&group).unwrap();
         assert_eq!(back.len(), 2);
-        assert_eq!(store.inspect(c.id).unwrap().unwrap().status, NoteStatus::Active);
-        assert_eq!(store.inspect(c2.id).unwrap().unwrap().status, NoteStatus::Retracted);
+        assert_eq!(store.inspect(c.id).unwrap().unwrap().status, NodeStatus::Active);
+        assert_eq!(store.inspect(c2.id).unwrap().unwrap().status, NodeStatus::Retracted);
         assert!(store.rollback_revisions(&group).unwrap_err().contains("conflict"), "a group cannot be undone twice");
         // A retraction is undone.
         let mark = store.latest_revision_id().unwrap();
         store.retract(c.id, None, false).unwrap();
         let group: Vec<u64> = (mark + 1..=store.latest_revision_id().unwrap()).collect();
         store.rollback_revisions(&group).unwrap();
-        assert_eq!(store.inspect(c.id).unwrap().unwrap().status, NoteStatus::Active);
+        assert_eq!(store.inspect(c.id).unwrap().unwrap().status, NodeStatus::Active);
         // A creation is undone, but not while something active hangs under it.
         let mark = store.latest_revision_id().unwrap();
         let k2 = store.remember(d("K2", Form::Fact, vec![t.id])).unwrap();
         let kid = (mark + 1..=store.latest_revision_id().unwrap()).collect::<Vec<_>>();
         let child = store.remember(d("C3", Form::Claim, vec![k2.id])).unwrap();
         assert!(store.rollback_revisions(&kid).is_err());
-        assert_eq!(store.inspect(k2.id).unwrap().unwrap().status, NoteStatus::Active);
+        assert_eq!(store.inspect(k2.id).unwrap().unwrap().status, NodeStatus::Active);
         store.retract(child.id, None, false).unwrap();
         // The claim was edited later (retracted), so the creation of K2 can go but a stale group cannot.
         store.rollback_revisions(&kid).unwrap();
-        assert_eq!(store.inspect(k2.id).unwrap().unwrap().status, NoteStatus::Retracted);
+        assert_eq!(store.inspect(k2.id).unwrap().unwrap().status, NodeStatus::Retracted);
         // Rollback records are not themselves rollbackable, and unknown ids fail without changes.
         let last = store.latest_revision_id().unwrap();
         assert!(store.rollback_revisions(&[last]).unwrap_err().contains("cannot be rolled back"));
@@ -1822,7 +1826,7 @@ mod tests {
             w.commit().map_err(|e| e.to_string())
         }).unwrap_err();
         assert!(err.contains("legacy projects changed"));
-        assert!(store.load_all_notes().is_err());
+        assert!(store.load_all_nodes().is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1836,7 +1840,7 @@ mod tests {
         store.retract(claim.id, None, false).unwrap();
         assert!(store.expand_one_hop(&[claim.id], 8).unwrap().is_empty());
         assert!(store.expand_one_hop(&[topic.id, knowledge.id], 1).unwrap().len() == 1);
-        assert!(store.search("searchword").unwrap().iter().all(|n| n.status == NoteStatus::Active));
+        assert!(store.search("searchword").unwrap().iter().all(|n| n.status == NodeStatus::Active));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1852,7 +1856,7 @@ mod tests {
             store.with_db(|db| {
                 let w = db.begin_write().map_err(|e| e.to_string())?;
                 {
-                    let mut t = w.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+                    let mut t = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
                     let bytes = t.get(fact.id).map_err(|e| e.to_string())?.unwrap().value().to_vec();
                     let text = String::from_utf8(bytes).unwrap();
                     assert!(text.contains("\"form\":\"fact\"") && text.contains("\"kind\":\"fact\""), "{text}");
@@ -1874,16 +1878,16 @@ mod tests {
         let found = store.search("oldname").unwrap();
         assert_eq!(found.len(), 3);
         assert!(found.iter().any(|n| n.form == Form::Fact && n.title == "Care"));
-        let counts = count_notes(&found.iter().collect::<Vec<_>>());
+        let counts = count_nodes(&found.iter().collect::<Vec<_>>());
         assert_eq!((counts.topics, counts.facts, counts.claims), (1, 1, 1));
         // The graph still links the fact to its claim, and an update writes the new name.
         let fact_id = found.iter().find(|n| n.form == Form::Fact).unwrap().id;
         assert_eq!(store.expand_one_hop(&[fact_id], 8).unwrap().len(), 2);
-        store.update(fact_id, NotePatch { title: Some("Care v2".into()), desc: None, parents: None, properties: None }).unwrap();
+        store.update(fact_id, NodePatch { title: Some("Care v2".into()), desc: None, parents: None, properties: None }).unwrap();
         let raw = store
             .with_db(|db| {
                 let r = db.begin_read().map_err(|e| e.to_string())?;
-                let t = r.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+                let t = r.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
                 let v = t.get(fact_id).map_err(|e| e.to_string())?.unwrap().value().to_vec();
                 Ok(String::from_utf8(v).unwrap())
             })
@@ -1893,14 +1897,14 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Notes are written with `form` and, for the transition, a copy under the old name `kind`,
+    /// Nodes are written with `form` and, for the transition, a copy under the old name `kind`,
     /// so a program from before 0.23.0 (which requires `kind`) still reads a newer store. The
-    /// copy never lands inside a note's properties, even if they have keys named like fields.
+    /// copy never lands inside a node's properties, even if they have keys named like fields.
     #[test]
-    fn stored_notes_carry_form_pocket_and_a_kind_copy_for_older_programs() {
+    fn stored_nodes_carry_form_pocket_and_a_kind_copy_for_older_programs() {
         #[derive(Deserialize)]
         #[allow(dead_code)]
-        struct OldNote { id: u64, title: String, desc: String, kind: memb_core::Form, #[serde(default)] properties: BTreeMap<String, serde_json::Value> }
+        struct OldNode { id: u64, title: String, desc: String, kind: memb_core::Form, #[serde(default)] properties: BTreeMap<String, serde_json::Value> }
         let dir = temp_dir("dual_write");
         let store = Store::open(&dir).unwrap();
         let mut props = BTreeMap::new();
@@ -1908,11 +1912,11 @@ mod tests {
         props.insert("desc".to_string(), json!("a property named like a field"));
         let topic = store.remember(Draft { title: "T".into(), desc: "d".into(), form: Form::Topic, parents: vec![], properties: props.clone() }).unwrap();
         let fact = store.remember(Draft { title: "F".into(), desc: "d".into(), form: Form::Fact, parents: vec![topic.id], properties: BTreeMap::new() }).unwrap();
-        store.update(fact.id, NotePatch { title: Some("F2".into()), desc: None, parents: None, properties: None }).unwrap();
+        store.update(fact.id, NodePatch { title: Some("F2".into()), desc: None, parents: None, properties: None }).unwrap();
         let raw: Vec<(u64, Vec<u8>)> = store
             .with_db(|db| {
                 let r = db.begin_read().map_err(|e| e.to_string())?;
-                let t = r.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+                let t = r.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
                 let mut out = vec![];
                 for row in t.iter().map_err(|e| e.to_string())? {
                     let (k, v) = row.map_err(|e| e.to_string())?;
@@ -1924,10 +1928,10 @@ mod tests {
         assert_eq!(raw.len(), 2);
         for (id, bytes) in &raw {
             let v: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-            assert_eq!(v["form"], v["kind"], "note {id}: {v}");
+            assert_eq!(v["form"], v["kind"], "node {id}: {v}");
             assert_eq!(v["pocket"], "memory");
             assert_eq!(v["form_version"], 1);
-            let old: OldNote = serde_json::from_slice(bytes).expect("an older reader still parses the record");
+            let old: OldNode = serde_json::from_slice(bytes).expect("an older reader still parses the record");
             assert_eq!(old.id, *id);
         }
         // The user's own property keys are untouched: no `kind` appears inside properties.
@@ -1950,8 +1954,15 @@ mod tests {
         for bytes in &revs {
             let rev: Revision = serde_json::from_slice(bytes).unwrap();
             let v: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-            for (side, note) in [("before", &rev.before), ("after", &rev.after)] {
-                if let Some(n) = note {
+            // T064: the key a revision is stored under is still `note_id`, so older programs read it.
+            assert!(v.get("note_id").is_some() && v.get("node_id").is_none(), "{v}");
+            let mut renamed = v.clone();
+            let id = renamed.as_object_mut().unwrap().remove("note_id").unwrap();
+            renamed["node_id"] = id;
+            let read_back: Revision = serde_json::from_value(renamed).expect("the new spelling is read too");
+            assert_eq!(read_back.node_id, rev.node_id);
+            for (side, node) in [("before", &rev.before), ("after", &rev.after)] {
+                if let Some(n) = node {
                     assert_eq!(v[side]["form"], v[side]["kind"], "{v}");
                     assert_eq!(v[side]["form"], json!(n.form));
                 } else {
@@ -1972,7 +1983,7 @@ mod tests {
             let store = Store::open(&dir).unwrap();
             topic_id = store.remember(Draft { title: "Orchard".into(), desc: "trees".into(), form: Form::Topic, parents: vec![], properties: BTreeMap::new() }).unwrap().id;
             fact_id = store.remember(Draft { title: "Care".into(), desc: "water on Mondays".into(), form: Form::Fact, parents: vec![topic_id], properties: BTreeMap::new() }).unwrap().id;
-            // Rewrite every note and revision the way 0.22.0 wrote them: `kind` only.
+            // Rewrite every node and revision the way 0.22.0 wrote them: `kind` only.
             store.with_db(|db| {
                 let w = db.begin_write().map_err(|e| e.to_string())?;
                 fn strip(v: &mut serde_json::Value) {
@@ -1983,7 +1994,7 @@ mod tests {
                     }
                 }
                 {
-                    let mut t = w.open_table(NOTES_TABLE).map_err(|e| e.to_string())?;
+                    let mut t = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
                     for id in [topic_id, fact_id] {
                         let bytes = t.get(id).map_err(|e| e.to_string())?.unwrap().value().to_vec();
                         let mut v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -2007,9 +2018,9 @@ mod tests {
         }
         let store = Store::open(&dir).unwrap();
         let found = store.search("Mondays").unwrap();
-        let fact = found.iter().find(|n| n.id == fact_id).expect("note present");
+        let fact = found.iter().find(|n| n.id == fact_id).expect("node present");
         assert_eq!((fact.form, fact.pocket.as_str(), fact.form_version), (Form::Fact, "memory", 1));
-        let updated = store.update(fact_id, NotePatch { title: Some("Care v2".into()), desc: None, parents: None, properties: None }).unwrap();
+        let updated = store.update(fact_id, NodePatch { title: Some("Care v2".into()), desc: None, parents: None, properties: None }).unwrap();
         assert_eq!(updated.form, Form::Fact);
         fs::remove_dir_all(dir).unwrap();
     }
@@ -2030,7 +2041,7 @@ mod tests {
               table.insert("late", br#"{\"next\":0,\"notes\":{}}"#.as_slice()).unwrap(); }
             w.commit().unwrap();
         }
-        assert!(a.load_all_notes().unwrap_err().contains("legacy projects changed"));
+        assert!(a.load_all_nodes().unwrap_err().contains("legacy projects changed"));
         assert!(Store::open(&dir).err().unwrap().contains("legacy projects changed"));
         fs::remove_dir_all(dir).unwrap();
     }
@@ -2041,14 +2052,14 @@ mod tests {
         {
             let db = Database::create(dir.join("memory.redb")).unwrap();
             let w = db.begin_write().unwrap();
-            { let mut table = w.open_table(NOTES_TABLE).unwrap();
+            { let mut table = w.open_table(NODES_TABLE).unwrap();
               table.insert(1, b"existing".as_slice()).unwrap(); }
             w.commit().unwrap();
         }
         assert!(Store::open(&dir).err().unwrap().contains("existing v2 data"));
         let db = Database::open(dir.join("memory.redb")).unwrap();
         let r = db.begin_read().unwrap();
-        let table = r.open_table(NOTES_TABLE).unwrap();
+        let table = r.open_table(NODES_TABLE).unwrap();
         assert_eq!(table.get(1).unwrap().unwrap().value(), b"existing");
         drop(table); drop(r); drop(db);
         fs::remove_dir_all(dir).unwrap();
@@ -2076,7 +2087,7 @@ mod tests {
         }
 
         let store = Store::open(&dir).expect("migration must succeed");
-        let all = store.load_all_notes().unwrap();
+        let all = store.load_all_nodes().unwrap();
         assert_eq!(all.len(), 2);
         let k = all.values().find(|n| n.form == Form::Fact).unwrap();
         assert_eq!(k.desc, "Embedded KV store");
@@ -2110,31 +2121,31 @@ mod compact_tests {
     use memb_core::{Draft, Form};
 
     #[test]
-    fn compaction_keeps_every_note_and_revision_and_never_grows_the_file() {
+    fn compaction_keeps_every_node_and_revision_and_never_grows_the_file() {
         let dir = std::env::temp_dir().join(format!("memb-compact-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let store = Store::open(&dir).unwrap();
         let mut ids = Vec::new();
         for i in 0..200 {
-            let note = store
+            let node = store
                 .remember(Draft {
-                    title: format!("note {i}"),
+                    title: format!("node {i}"),
                     desc: "x".repeat(2000),
                     form: Form::Topic,
                     parents: vec![],
                     properties: Default::default(),
                 })
                 .unwrap();
-            ids.push(note.id);
+            ids.push(node.id);
         }
         for id in &ids[..150] {
             store.retract(*id, None, false).unwrap();
         }
-        let notes_before = store.load_all_notes().unwrap();
+        let nodes_before = store.load_all_nodes().unwrap();
         let revisions_before = store.list_revisions(None, 200).unwrap().len();
         let (before, after) = store.compact().unwrap();
         assert!(after <= before, "{after} > {before}");
-        assert_eq!(store.load_all_notes().unwrap(), notes_before, "notes are untouched");
+        assert_eq!(store.load_all_nodes().unwrap(), nodes_before, "nodes are untouched");
         assert_eq!(store.list_revisions(None, 200).unwrap().len(), revisions_before);
         // A second pass has nothing left to give back and still works.
         let (again_before, again_after) = store.compact().unwrap();

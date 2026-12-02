@@ -1,5 +1,5 @@
 //! What a caller of the MCP server is told when a tool call fails (T060): every reply must say
-//! what kind of failure it was, and none may echo a path, note text, the queried text or a
+//! what kind of failure it was, and none may echo a path, node text, the queried text or a
 //! credential. Everything runs against a temporary data folder.
 use serde_json::{json, Value};
 use std::{
@@ -109,10 +109,10 @@ fn probe_prints_every_reply() {
         ("search with empty object", json!({"name":"search","arguments":{}})),
         ("search with a number as query", json!({"name":"search","arguments":{"query":5}})),
         ("search with an extra field", json!({"name":"search","arguments":{"query":"x","extra":1}})),
-        ("inspect missing note", json!({"name":"inspect","arguments":{"id":9999}})),
+        ("inspect missing node", json!({"name":"inspect","arguments":{"id":9999}})),
         ("inspect without id", json!({"name":"inspect","arguments":{}})),
-        ("update missing note", json!({"name":"update","arguments":{"id":9999,"title":"t","confirmed":true}})),
-        ("retract missing note", json!({"name":"retract","arguments":{"id":9999,"confirmed":true}})),
+        ("update missing node", json!({"name":"update","arguments":{"id":9999,"title":"t","confirmed":true}})),
+        ("retract missing node", json!({"name":"retract","arguments":{"id":9999,"confirmed":true}})),
         ("retract without confirmation", json!({"name":"retract","arguments":{"id":1}})),
         ("remember with a missing field", json!({"name":"remember","arguments":{"title":"t","confirmed":true}})),
         ("remember with a wrong kind", json!({"name":"remember","arguments":{"title":"t","desc":"d","form":"bogus","confirmed":true}})),
@@ -198,7 +198,7 @@ fn a_tool_called_without_arguments_or_with_the_wrong_shape_names_its_rule() {
 }
 
 #[test]
-fn a_missing_or_inactive_note_says_so() {
+fn a_missing_or_inactive_node_says_so() {
     let root = temp_root("notfound");
     let mut c = Client::start(&root);
     for (tool, args) in [
@@ -209,10 +209,10 @@ fn a_missing_or_inactive_note_says_so() {
         assert!(is_error, "{tool}");
         assert!(text.contains("was not found") && text.contains("search or inspect"), "{tool}: {text}");
     }
-    // a retracted note cannot be updated
+    // a retracted node cannot be updated
     let (e, text) = c.tool("remember", json!({"title":"Gone","desc":"will be retracted","form":"topic","confirmed":true}));
     assert!(!e, "{text}");
-    let id = serde_json::from_str::<Value>(&text).unwrap()["note"]["id"].as_u64().unwrap();
+    let id = serde_json::from_str::<Value>(&text).unwrap()["node"]["id"].as_u64().unwrap();
     let (e, _) = c.tool("retract", json!({"id":id,"confirmed":true}));
     assert!(!e);
     let (is_error, text) = c.tool("update", json!({"id":id,"title":"Back","confirmed":true}));
@@ -284,13 +284,13 @@ fn a_blocked_lock_path_is_reported_as_a_data_folder_problem() {
 
 /// Every failing call, with distinctive text in every place a caller can put text: no reply and
 /// no log line may contain the temporary folder, a path from the machine, the queried text, the
-/// note text or a credential-shaped string.
+/// node text or a credential-shaped string.
 #[test]
-fn no_error_reply_or_log_line_echoes_a_path_note_text_a_query_or_a_credential() {
+fn no_error_reply_or_log_line_echoes_a_path_node_text_a_query_or_a_credential() {
     let root = temp_root("privacy");
     let root_text = root.to_string_lossy().to_string();
     let secret = "AKIAIOSFODNN7EXAMPLE";
-    let note_text = "ZEBRA-PRIVATE-NOTE-TEXT-4711";
+    let node_text = "ZEBRA-PRIVATE-NODE-TEXT-4711";
     let query_text = "QUOKKA-PRIVATE-QUERY-9182";
     let mut c = Client::start(&root);
     let (e, _) = c.tool("remember", json!({"title":"First","desc":"alpha","form":"topic","confirmed":true}));
@@ -302,32 +302,32 @@ fn no_error_reply_or_log_line_echoes_a_path_note_text_a_query_or_a_credential() 
     };
     // caller mistakes carrying private text
     run(&mut c, "search extra", json!({"name":"search","arguments":{"query":query_text,"extra":secret}}));
-    run(&mut c, "search number", json!({"name":"search","arguments":{"query":5,"note":note_text}}));
-    run(&mut c, "remember bad kind", json!({"name":"remember","arguments":{"title":note_text,"desc":note_text,"form":secret,"confirmed":true}}));
-    run(&mut c, "remember extra field", json!({"name":"remember","arguments":{"title":note_text,"desc":note_text,"form":"topic","confirmed":true,"x":query_text}}));
-    run(&mut c, "remember secret body", json!({"name":"remember","arguments":{"title":"t","desc":format!("key {secret} {note_text}"),"form":"topic","confirmed":true}}));
-    run(&mut c, "remember bad properties", json!({"name":"remember","arguments":{"title":"t","desc":note_text,"form":"topic","properties":[query_text],"confirmed":true}}));
-    run(&mut c, "update missing", json!({"name":"update","arguments":{"id":9999,"title":note_text,"desc":note_text,"confirmed":true}}));
-    run(&mut c, "retract text id", json!({"name":"retract","arguments":{"id":note_text,"confirmed":true}}));
+    run(&mut c, "search number", json!({"name":"search","arguments":{"query":5,"node":node_text}}));
+    run(&mut c, "remember bad kind", json!({"name":"remember","arguments":{"title":node_text,"desc":node_text,"form":secret,"confirmed":true}}));
+    run(&mut c, "remember extra field", json!({"name":"remember","arguments":{"title":node_text,"desc":node_text,"form":"topic","confirmed":true,"x":query_text}}));
+    run(&mut c, "remember secret body", json!({"name":"remember","arguments":{"title":"t","desc":format!("key {secret} {node_text}"),"form":"topic","confirmed":true}}));
+    run(&mut c, "remember bad properties", json!({"name":"remember","arguments":{"title":"t","desc":node_text,"form":"topic","properties":[query_text],"confirmed":true}}));
+    run(&mut c, "update missing", json!({"name":"update","arguments":{"id":9999,"title":node_text,"desc":node_text,"confirmed":true}}));
+    run(&mut c, "retract text id", json!({"name":"retract","arguments":{"id":node_text,"confirmed":true}}));
     run(&mut c, "inspect text id", json!({"name":"inspect","arguments":{"id":query_text}}));
     // faults: held lock, damaged file (the log records their technical text, which has the path)
     let lock = fs::OpenOptions::new().read(true).write(true).create(true).open(root.join("store.lock")).unwrap();
     lock.try_lock().unwrap();
     run(&mut c, "busy search", json!({"name":"search","arguments":{"query":query_text}}));
-    run(&mut c, "busy remember", json!({"name":"remember","arguments":{"title":note_text,"desc":note_text,"form":"topic","confirmed":true}}));
+    run(&mut c, "busy remember", json!({"name":"remember","arguments":{"title":node_text,"desc":node_text,"form":"topic","confirmed":true}}));
     drop(lock);
     fs::write(root.join("memory.redb"), vec![0x5au8; 70_000]).unwrap();
     run(&mut c, "damaged search", json!({"name":"search","arguments":{"query":query_text}}));
-    run(&mut c, "damaged remember", json!({"name":"remember","arguments":{"title":note_text,"desc":note_text,"form":"topic","confirmed":true}}));
+    run(&mut c, "damaged remember", json!({"name":"remember","arguments":{"title":node_text,"desc":node_text,"form":"topic","confirmed":true}}));
     drop(c);
     let log = log_text(&root);
     assert!(!log.is_empty(), "the faults were logged");
     for (label, text) in &replies {
-        for private in [secret, note_text, query_text, root_text.as_str(), "memb-errors-privacy", "AppData", "C:\\", "C:/"] {
+        for private in [secret, node_text, query_text, root_text.as_str(), "memb-errors-privacy", "AppData", "C:\\", "C:/"] {
             assert!(!text.contains(private), "{label} echoes {private:?}: {text}");
         }
     }
-    for private in [secret, note_text, query_text] {
+    for private in [secret, node_text, query_text] {
         assert!(!log.contains(private), "the log holds {private:?}: {log}");
     }
     let _ = fs::remove_dir_all(&root);
@@ -347,7 +347,7 @@ fn a_search_still_answers_when_the_embedding_model_is_unavailable() {
     let (is_error, text) = c.tool("search", json!({"query":"quokka"}));
     assert!(!is_error, "search failed: {text}");
     let found: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(found["notes"].as_array().unwrap().len(), 1, "{text}");
+    assert_eq!(found["nodes"].as_array().unwrap().len(), 1, "{text}");
     // the answer is flagged as keyword-only, with a fixed sentence that carries no path or detail
     let notice = found["notice"].as_str().expect("a keyword-only answer carries a notice");
     assert!(notice.contains("keyword matching only"), "{notice}");
@@ -428,7 +428,7 @@ fn a_search_has_no_keyword_only_notice_when_the_embedding_backend_answers_and_ha
     let (is_error, text) = c.tool("search", json!({"query":"quokka marsupial"}));
     assert!(!is_error, "{text}");
     let found: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(found["notes"].as_array().unwrap().len(), 1, "{text}");
+    assert_eq!(found["nodes"].as_array().unwrap().len(), 1, "{text}");
     assert!(found.get("notice").is_none(), "a search that used the backend must not carry the notice: {text}");
     // the backend goes away: the same search is answered by keywords and says so (a new query,
     // so that no cached query vector hides the failure)
@@ -437,7 +437,7 @@ fn a_search_has_no_keyword_only_notice_when_the_embedding_backend_answers_and_ha
     let (is_error, text) = c.tool("search", json!({"query":"small quokka"}));
     assert!(!is_error, "{text}");
     let found: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(found["notes"].as_array().unwrap().len(), 1, "{text}");
+    assert_eq!(found["nodes"].as_array().unwrap().len(), 1, "{text}");
     assert!(found["notice"].as_str().is_some_and(|n| n.contains("keyword matching only")), "{text}");
     drop(c);
     let _ = fs::remove_dir_all(&root);
@@ -480,13 +480,13 @@ fn a_store_held_at_launch_gives_the_busy_sentence_logs_it_and_recovers_when_rele
     let log = log_text(&root);
     assert!(log.contains(" startup busy timed out waiting for OS lock"), "{log}");
     assert!(log.contains(" search busy ") && log.contains(" remember busy "), "{log}");
-    assert!(!log.contains("alpha"), "no note text or query in the log: {log}");
+    assert!(!log.contains("alpha"), "no node text or query in the log: {log}");
     // released: the next call opens the store and works, and so does everything after it
     drop(lock);
     let (is_error, text) = c.tool("remember", json!({"title":"First","desc":"alpha","form":"topic","confirmed":true}));
     assert!(!is_error, "{text}");
     let (is_error, text) = c.tool("search", json!({"query":"alpha"}));
-    assert!(!is_error && serde_json::from_str::<Value>(&text).unwrap()["notes"].as_array().unwrap().len() == 1, "{text}");
+    assert!(!is_error && serde_json::from_str::<Value>(&text).unwrap()["nodes"].as_array().unwrap().len() == 1, "{text}");
     drop(c);
     let _ = fs::remove_dir_all(&root);
 }
@@ -507,7 +507,7 @@ fn a_damaged_store_file_at_launch_gives_the_damaged_sentence_and_logs_it() {
     }
     let log = log_text(&root);
     assert!(log.contains(" startup damaged open redb"), "{log}");
-    assert!(!log.contains("ZEBRA"), "no query or note text in the log: {log}");
+    assert!(!log.contains("ZEBRA"), "no query or node text in the log: {log}");
     drop(c);
     let _ = fs::remove_dir_all(&root);
 }
