@@ -110,6 +110,27 @@ Read-only commands for when something seems off. None of them prints note text o
 - **`chunk read`** prints a bounded page of a captured chunk as JSON. It refuses when capture is off (`scroll.capture = false` or `MEMB_SCROLL_CAPTURE=0`) and with `MEMB_NO_MEMORY=1` or in an ignored directory, exactly like the `scroll_chunk_read` tool. The text is untrusted and may be private.
 - **`routine run-now`** runs the daily routine (sweep, staging, mirror, expiry, and curation if `curator.daemon_enabled`) immediately, ignoring the time of day and the cooldown. It still takes the lease, so it prints `"ran": false` and exits 1 if the daemon, or another run, holds it.
 
+## When a tool call fails
+
+A tool reply that says an error never quotes anything: no path, no note text, no query. It names the kind of failure in a fixed sentence. For a failure of the machine or the store, the technical text (which may contain a path) goes to `memb.log` in the data folder instead, and `memb doctor` has an `error log` line that says where it is and what the last failures were.
+
+| What the reply says | Kind | What to do |
+|---|---|---|
+| `memb's store is busy ...` | busy | Another memb process (a host, the daemon, a second session) held the store for more than 3 seconds. Wait and retry the same call; it is not a fault of the call. |
+| `memb cannot use its data folder ...` | data folder | The folder or its lock file is missing, not writable or blocked. `memb doctor` shows which. |
+| `memb's store file looks damaged or inconsistent ...` | damaged | Do not retry in a loop. `memb doctor`, then `memb.log` for the technical text. |
+| `memb failed on an unexpected internal error ...` | internal | Not a kind memb knows. The text in `memb.log` says what happened. |
+| `that note, or a parent or revision it refers to, was not found ...` | not found | Search or inspect to find the right id. |
+| `that note is not active ...` | not active | The note was retracted or superseded; search for the current one. |
+| `memb refused that request (an input or a rule it enforces) ...` | refused | A rule the store enforces (for example a rollback that cannot apply). Check the arguments against the tool's schema. |
+| `the store reached its note limit` | limit | `storage.max_notes` or the 50,000 note ceiling. |
+| `search needs exactly one argument, "query" ...` (and one such sentence per tool) | argument shape | The call had no arguments, a wrong type, a missing field or an extra field. The sentence lists what the tool needs, including a call with no arguments at all. |
+| a fixed hint about a title, a body, `kind` or `parents` | validation | The note was refused before anything was stored; the hint says which limit or rule. |
+
+`memb.log` has one line per failure of the machine or the store (never a caller's mistake): the time in seconds since 1970, the tool, the kind (`busy`, `data-folder`, `damaged` or `internal`) and the technical text, cut to 400 characters. Note text and queries are never written, and text that looks like a credential is withheld. The file is rotated at 256 KiB (one copy, `memb.log.1`). It is only written when it is an ordinary file: a link or a folder in its place is left alone. A search never fails because the embedding model is unavailable: it answers from keyword search, and when an embedding backend is set up but did not answer, the result carries a `notice` field ("The embedding search is unavailable right now, so these results come from keyword matching only ..."). With embeddings switched off, or no backend chosen, there is no notice.
+
+If the store cannot be opened when `memb mcp` starts (another memb process holds it for more than 3 seconds, the lock path is blocked, the file is damaged), the server stays up and every tool call answers with the matching sentence from the table (and one `memb.log` line each); the first call that finds the store usable opens it and works, so a lock held at launch heals by itself. An invalid `config.toml` or a bad data folder setting still stops the server, with the reason on stderr.
+
 ## Revision history and rollback
 
 Every `remember`, `update`, `supersede` (two revisions: the old and the new note) and `retract` records numbered revisions with before and after images.

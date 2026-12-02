@@ -964,7 +964,8 @@ fn four_parallel_first_runs_give_one_bootstrap_and_one_notice() {
     for round in 0..3 {
         let p = Profile::new(&format!("parallel{round}"), false);
         let outputs: Vec<(Option<i32>, String)> = std::thread::scope(|s| {
-            let handles: Vec<_> = (0..4).map(|_| s.spawn(|| { let o = p.run(&["doctor"], ""); (o.status.code(), text(&o).1) })).collect();
+            let handles: Vec<_> = (0..4).map(|_| s.spawn(|| { let o = p.run(&["doctor"], ""); let t = text(&o); (o.status.code(), format!("{}
+{}", t.0, t.1)) })).collect();
             handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
         for (code, stderr) in &outputs {

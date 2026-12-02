@@ -2,6 +2,27 @@ use memb_core::Note;
 use memb_embed::QuantizedVec;
 use memb_store::Store;
 
+thread_local! {
+    /// Set when the current search was answered by keyword matching only although an embedding
+    /// backend was chosen (it was unreachable, timed out or refused). Not set when no backend was
+    /// chosen or embeddings are switched off: that lexical search is what was asked for.
+    static FELL_BACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Answers lexically because the chosen embedding backend gave no vector, and remembers that.
+fn lexical_fallback(store: &Store, query: &str) -> Result<Vec<Note>, String> {
+    FELL_BACK.with(|f| f.set(true));
+    hybrid_search(store, query, None, &[])
+}
+
+/// `search`, plus whether the answer is keyword matching only because the embedding backend that
+/// was chosen was unavailable. A caller that shows the answer to a model or a person can say so.
+pub fn search_noted(store: &Store, query: &str) -> Result<(Vec<Note>, bool), String> {
+    FELL_BACK.with(|f| f.set(false));
+    let notes = search(store, query)?;
+    Ok((notes, FELL_BACK.with(|f| f.replace(false))))
+}
+
 /// Embeddings are opt-in. Set MEMB_EMBED_PORT for a loopback server and
 /// MEMB_EMBED_MODEL_ID to a stable model/version identifier to enable caches.
 pub fn search(store: &Store, query: &str) -> Result<Vec<Note>, String> {
@@ -290,7 +311,7 @@ fn search_with_snowflake(
     client: &std::sync::Arc<memb_embed::snowflake::Client>,
 ) -> Result<Vec<Note>, String> {
     let Ok(mrl) = memb_embed::mrl_dim_from_env() else {
-        return hybrid_search(store, query, None, &[]);
+        return lexical_fallback(store, query);
     };
     let tag = memb_embed::mrl_tag(&memb_embed::snowflake::identity(client.model()), mrl);
     let cache = query_cache();
@@ -302,7 +323,7 @@ fn search_with_snowflake(
             let sent = format!("{}{query}", memb_embed::snowflake::query_prefix(client.model()));
             match embed_snowflake(client, &[sent], mrl).ok().and_then(|mut v| v.pop()) {
                 Some(v) => v,
-                None => return hybrid_search(store, query, None, &[]),
+                None => return lexical_fallback(store, query),
             }
         }
     };
@@ -600,13 +621,13 @@ fn search_with_gemma(
 ) -> Result<Vec<Note>, String> {
     // An unsupported MEMB_EMBED_MRL_DIM or a failed embedding degrades to lexical search.
     let Ok(mrl) = memb_embed::mrl_dim_from_env() else {
-        return hybrid_search(store, query, None, &[]);
+        return lexical_fallback(store, query);
     };
     let (tag, q) = match gemma_embed(&directory, query, true).and_then(|(tag, v)| {
         Ok((memb_embed::mrl_tag(&tag, mrl), memb_embed::apply_mrl(v, mrl)?))
     }) {
         Ok((tag, v)) => (tag, QuantizedVec::from_f32(&v)),
-        Err(_) => return hybrid_search(store, query, None, &[]),
+        Err(_) => return lexical_fallback(store, query),
     };
     let embed: NoteEmbedder = {
         let (tag, width) = (tag.clone(), q.data.len());
@@ -648,7 +669,7 @@ fn search_with_server(
     model: Option<&str>,
 ) -> Result<Vec<Note>, String> {
     let Ok(mrl) = memb_embed::mrl_dim_from_env() else {
-        return hybrid_search(store, query, None, &[]);
+        return lexical_fallback(store, query);
     };
     // Without a stable model identity a vector cannot be tagged or cached, and embedding
     // every note on every query is not an option: lexical search only.
@@ -661,7 +682,7 @@ fn search_with_server(
     let cached = cache.lock().ok().and_then(|mut c| c.get(&key).cloned());
     let query_vec = match cached.or_else(|| memb_embed::local_embedding(port, &memb_embed::server_query_text(query)).ok()) {
         Some(v) => v,
-        None => return hybrid_search(store, query, None, &[]),
+        None => return lexical_fallback(store, query),
     };
     if let Ok(mut c) = cache.lock() {
         c.insert(key, query_vec.clone());
@@ -1415,8 +1436,9 @@ mod tests {
         assert_eq!(doc_texts.len(), 20);
         assert!(doc_texts.contains(&"scarlet apples: all about scarlet apples"), "documents go out as `title: desc`");
         // A different query reuses the stored vectors: one statement.
-        let found = search(&store, "release gate").unwrap();
+        let (found, fell_back) = search_noted(&store, "release gate").unwrap();
         assert_eq!(found.first().map(|n| n.id), Some(ids[2]));
+        assert!(!fell_back, "a search that used the vectors is not flagged");
         assert_eq!(bodies.lock().unwrap().len(), 4);
         // The same query again is served from the query cache: no statement at all.
         search(&store, "release gate").unwrap();
@@ -1434,13 +1456,17 @@ mod tests {
         assert!(embed_note("t", "d").unwrap().is_some());
         // When Snowflake fails the answer is still the lexical one.
         fail.store(true, std::sync::atomic::Ordering::SeqCst);
-        let found = search(&store, "database locks").unwrap();
+        let (found, fell_back) = search_noted(&store, "database locks").unwrap();
         assert_eq!(found.first().map(|n| n.id), Some(ids[1]), "lexical fallback");
+        assert!(fell_back, "a search answered lexically because the backend failed is flagged");
+        let (_, fell_back) = search_noted(&store, "database locks").unwrap();
+        assert!(fell_back, "and so is the next one (no stale flag, no cached vector for this query)");
         // Disabling embeddings sends nothing to Snowflake.
         fail.store(false, std::sync::atomic::Ordering::SeqCst);
         let before = bodies.lock().unwrap().len();
         std::env::set_var("MEMB_EMBED_DISABLE", "1");
-        search(&store, "windows tasks").unwrap();
+        let (_, fell_back) = search_noted(&store, "windows tasks").unwrap();
+        assert!(!fell_back, "embeddings switched off on purpose is what was asked for, not a fallback");
         std::env::remove_var("MEMB_EMBED_DISABLE");
         assert_eq!(bodies.lock().unwrap().len(), before, "disabled means disabled");
         // A partial setup is an error from the embedding functions, not a silent fallback.

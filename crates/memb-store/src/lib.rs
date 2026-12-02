@@ -1,3 +1,6 @@
+mod kind;
+pub use kind::{classify, ErrorKind};
+
 use memb_core::{
     validate_desc, validate_parents_shape, validate_properties, validate_query, validate_title,
     Draft, Kind, Note, NotePatch, NoteStatus,

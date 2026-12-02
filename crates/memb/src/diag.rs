@@ -113,6 +113,23 @@ fn command_check(name: &'static str, command: &str, what: &str) -> Check {
     }
 }
 
+/// Where the technical detail of a failed tool call went, and what the last few failures were.
+/// Informational: a tool reply carries only a fixed sentence (see `errlog`).
+fn error_log_check(root: &Path) -> Check {
+    match crate::errlog::summary(root) {
+        None => Check::new("error log", Status::Info, format!("no internal failures recorded ({} is created on the first one)", crate::errlog::LOG_NAME)),
+        Some((count, kinds)) => Check::new(
+            "error log",
+            Status::Info,
+            format!(
+                "{} holds {count} line(s); the last kinds were: {}. Each line is: time, tool, kind, technical text (never note text or queries)",
+                root.join(crate::errlog::LOG_NAME).display(),
+                if kinds.is_empty() { "none".to_string() } else { kinds.join(", ") }
+            ),
+        ),
+    }
+}
+
 fn scheduled_task_check() -> Check {
     const DEFAULT_NAME: &str = "MemberBerriesDaemon";
     // The override exists so tests can use a throwaway task instead of the real one.
@@ -399,6 +416,7 @@ pub fn doctor(root: &Path, config: &Result<Config, String>, store: Option<&Store
     checks.push(resource_check());
     checks.push(hook_files_check(config.as_ref().map_or(true, |c| c.scroll.capture)));
     checks.push(scheduled_task_check());
+    checks.push(error_log_check(root));
     checks
 }
 
@@ -438,5 +456,23 @@ mod tests {
     fn check_lines_carry_their_status() {
         assert!(Check::new("x", Status::Ok, "fine").line().starts_with("ok   x: fine"));
         assert!(Check::new("x", Status::Fail, "bad").line().starts_with("FAIL x: bad"));
+    }
+
+    #[test]
+    fn the_error_log_line_says_where_the_log_is_and_what_the_last_failures_were() {
+        let dir = std::env::temp_dir().join(format!("memb-diag-errlog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let none = error_log_check(&dir);
+        assert_eq!(none.status, Status::Info);
+        assert!(none.line().contains("no internal failures recorded"), "{}", none.line());
+        crate::errlog::record(&dir, "search", "busy", "timed out");
+        crate::errlog::record(&dir, "remember", "damaged", "open redb: I/O error: invalid data");
+        let some = error_log_check(&dir);
+        assert_eq!(some.status, Status::Info);
+        let line = some.line();
+        assert!(line.contains("memb.log") && line.contains("2 line(s)") && line.contains("busy, damaged"), "{line}");
+        assert!(!line.contains("timed out") && !line.contains("invalid data"), "the technical text stays in the log: {line}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
