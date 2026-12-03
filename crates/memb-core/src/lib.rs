@@ -16,15 +16,94 @@ pub const LEGACY_EDGE_LABEL: &str = "parent";
 pub const MAX_PROPERTIES_BYTES: usize = 4096;
 pub const MAX_QUERY_BYTES: usize = 512;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// The form of a node: one of the three built-in forms, or a custom form defined in the form
+/// registry (T062 P3). A custom form's nodes live only in custom pockets; the Memory Pocket holds
+/// built-in forms only.
+///
+/// `Form` stays `Copy`: a custom name is interned once (at most `MAX_INTERNED_FORMS` distinct
+/// names per process) and shared as a `&'static str`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
     Topic,
     /// Written as `fact`. The old name `knowledge` is still accepted when reading stored nodes
     /// and tool input (a store written before 0.19.0 keeps working); only `fact` is written.
-    #[serde(rename = "fact", alias = "knowledge")]
     Fact,
     Claim,
+    Custom(CustomForm),
+}
+
+/// The name of a custom form, checked against the form-name rules and interned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CustomForm(&'static str);
+
+/// Most distinct custom form names one process keeps (the registry itself holds at most 64).
+pub const MAX_INTERNED_FORMS: usize = 256;
+
+/// The names reserved for the built-in forms (`knowledge` is the old name of `fact`).
+pub const RESERVED_FORM_NAMES: [&str; 4] = ["topic", "fact", "claim", "knowledge"];
+
+/// A form name: `[a-z][a-z0-9_-]{0,31}`.
+pub fn is_form_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 32
+        && b[0].is_ascii_lowercase()
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_' || *c == b'-')
+}
+
+impl CustomForm {
+    /// A valid, non-reserved form name. The text of the error never quotes the name.
+    pub fn new(name: &str) -> Result<CustomForm, ValidationError> {
+        if !is_form_name(name) || RESERVED_FORM_NAMES.contains(&name) {
+            return Err(ValidationError("form name is not valid".into()));
+        }
+        static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+        let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = names.iter().find(|n| **n == name) {
+            return Ok(CustomForm(found));
+        }
+        if names.len() >= MAX_INTERNED_FORMS {
+            return Err(ValidationError("too many distinct form names".into()));
+        }
+        let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
+        names.push(leaked);
+        Ok(CustomForm(leaked))
+    }
+
+    pub fn name(self) -> &'static str {
+        self.0
+    }
+}
+
+impl Form {
+    /// The form with this name: a built-in (`knowledge` is `fact`) or a custom name. A name that
+    /// is not a valid form name is refused.
+    pub fn from_name(name: &str) -> Result<Form, ValidationError> {
+        match name {
+            "topic" => Ok(Form::Topic),
+            "fact" | "knowledge" => Ok(Form::Fact),
+            "claim" => Ok(Form::Claim),
+            other => CustomForm::new(other).map(Form::Custom),
+        }
+    }
+
+    /// True for `topic`, `fact` and `claim`.
+    pub fn is_builtin(self) -> bool {
+        !matches!(self, Form::Custom(_))
+    }
+}
+
+impl Serialize for Form {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for Form {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(d)?;
+        Form::from_name(&name).map_err(|_| serde::de::Error::custom("unknown form"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -103,6 +182,7 @@ impl Form {
             Form::Topic => "topic",
             Form::Fact => "fact",
             Form::Claim => "claim",
+            Form::Custom(c) => c.name(),
         }
     }
 
@@ -110,7 +190,7 @@ impl Form {
     /// and `cites` (a claim points at the fact it rests on). A topic declares no edges.
     pub fn default_edge_label(self) -> Option<&'static str> {
         match self {
-            Form::Topic => None,
+            Form::Topic | Form::Custom(_) => None,
             Form::Fact => Some("about"),
             Form::Claim => Some("cites"),
         }
@@ -513,6 +593,10 @@ pub fn normalize_edges(form: Form, specs: &[EdgeSpec]) -> Result<Vec<Edge>, Vali
     if specs.len() > MAX_EDGES {
         return Err(ValidationError("too many edges".into()));
     }
+    if let Form::Custom(_) = form {
+        // A custom form's edges are checked against its definition (memb-forms), never here.
+        return Err(ValidationError("a custom form is checked against its definition".into()));
+    }
     let Some(default_label) = form.default_edge_label() else {
         if specs.is_empty() {
             return Ok(Vec::new());
@@ -655,7 +739,9 @@ mod tests {
         assert_eq!(serde_json::to_string(&Form::Fact).unwrap(), "\"fact\"");
         assert_eq!(serde_json::from_str::<Form>("\"fact\"").unwrap(), Form::Fact);
         assert_eq!(serde_json::from_str::<Form>("\"knowledge\"").unwrap(), Form::Fact);
-        assert!(serde_json::from_str::<Form>("\"fakt\"").is_err());
+        // A name that is not a form name is refused; a valid unknown name is a custom form (T062 P3).
+        assert!(serde_json::from_str::<Form>("\"Fakt\"").is_err());
+        assert!(matches!(serde_json::from_str::<Form>("\"fakt\"").unwrap(), Form::Custom(_)));
         // A stored node written before 0.19.0 (field `kind`, value `knowledge`) reads back and is
         // rewritten as `form: fact`, in the memory pocket at form version 1.
         let old = r#"{"id":2,"title":"t","desc":"d","kind":"knowledge","status":"active","parents":[1],"properties":{},"supersedes":null,"created_at_ms":1,"updated_at_ms":1}"#;

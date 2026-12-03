@@ -7,7 +7,7 @@
 //! Mirror output is create-only; it neither updates nor removes existing files,
 //! imports edits, nor guarantees an atomic multi-file snapshot.
 
-use memb_core::{EdgeDir, Form, Node, NodeStatus};
+use memb_core::{EdgeDir, Node, NodeStatus};
 use memb_store::{Revision, Store};
 use redb::{ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
@@ -205,7 +205,7 @@ pub fn write_obsidian_mirror(nodes: &BTreeMap<u64, Node>, dir: &Path) -> Result<
     }
     let mut count = 0;
     for node in nodes.values().filter(|n| n.status == NodeStatus::Active) {
-        let form = match node.form { Form::Topic => "topic", Form::Fact => "fact", Form::Claim => "claim" };
+        let form = node.form.name();
         let path = dir.join(format!("{form}-{}.md", node.id));
         let properties = serde_json::to_string(&node.properties).map_err(|e| e.to_string())?;
         // JSON values are valid YAML scalars/collections and escape newlines.
@@ -221,7 +221,7 @@ pub fn write_obsidian_mirror(nodes: &BTreeMap<u64, Node>, dir: &Path) -> Result<
             text.push_str("\n## Edges\n");
             for edge in &node.edges {
                 if let Some(p) = nodes.get(&edge.to).filter(|p| p.status == NodeStatus::Active) {
-                    let k = match p.form { Form::Topic => "topic", Form::Fact => "fact", Form::Claim => "claim" };
+                    let k = p.form.name();
                     let arrow = match edge.dir { EdgeDir::Out => "->", EdgeDir::In => "<-", EdgeDir::Both => "<->" };
                     text.push_str(&format!("- {} {arrow} [[{k}-{}]]\n", mirror_label(&edge.label), p.id));
                 }
@@ -234,7 +234,7 @@ pub fn write_obsidian_mirror(nodes: &BTreeMap<u64, Node>, dir: &Path) -> Result<
         if !children.is_empty() {
             text.push_str("\n## Children\n");
             for c in children {
-                let k = match c.form { Form::Topic => "topic", Form::Fact => "fact", Form::Claim => "claim" };
+                let k = c.form.name();
                 text.push_str(&format!("- [[{k}-{}]]\n", c.id));
             }
         }
@@ -248,6 +248,7 @@ pub fn write_obsidian_mirror(nodes: &BTreeMap<u64, Node>, dir: &Path) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use memb_core::Form;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn node(id: u64) -> Node {
@@ -450,6 +451,7 @@ mod tests {
 #[cfg(test)]
 mod edge_mirror_tests {
     use super::*;
+    use memb_core::Form;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn node(id: u64, form: Form, edges: Vec<memb_core::Edge>) -> Node {

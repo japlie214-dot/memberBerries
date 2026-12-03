@@ -13,6 +13,10 @@
 [storage]
 max_nodes = 50000            # 1..=50000; lowers the node limit, never raises it (called max_notes before 0.24.0, still accepted)
 
+[pockets]                    # what agents may do with custom pockets and forms (see wiki/Memory.md); the Memory Pocket and the built-in forms can never be changed or deleted, whatever these say
+allow_agent_create = true    # false: create_pocket and define_form refuse. Preview and confirmation still apply when true
+allow_agent_delete = true    # false: delete_pocket and delete_form refuse. A deleted pocket is moved to a trash folder, never purged by a tool
+
 [scroll]                     # chat capture through the host hooks (see wiki/Hooks.md)
 capture = true              # on by default: that is what memb is for. MEMB_SCROLL_CAPTURE=0 (or false here) turns it off; MEMB_NO_MEMORY=1 and ignore_dirs still apply
 max_messages = 90            # 10..=1000: a scroll that reaches this many messages becomes a chunk

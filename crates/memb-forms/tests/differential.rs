@@ -148,7 +148,7 @@ fn the_builtin_forms_agree_with_the_compiled_write_path() {
         let n = rng.pick(&[0usize, 1, 2, 2, 3, 4, 5, 7, 8, 8, 9, 10, 33]);
         // Lean towards the targets a form accepts so that the accept side is well covered.
         let preferred: Vec<u64> = match form {
-            Form::Topic => pool.clone(),
+            Form::Topic | Form::Custom(_) => pool.clone(),
             Form::Fact => topics.clone(),
             Form::Claim => facts.clone(),
         };

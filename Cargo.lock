@@ -455,6 +455,7 @@ dependencies = [
  "memb-core",
  "memb-curator",
  "memb-embed",
+ "memb-forms",
  "memb-ops",
  "memb-rag",
  "memb-scroll",

@@ -196,6 +196,8 @@ const KEYS: &[(&str, Getter)] = &[
     ("retrieval.edge_boost", |c: &Config| c.retrieval.edge_boost.to_string()),
     ("retrieval.edge_fill", |c: &Config| c.retrieval.edge_fill.to_string()),
     ("retrieval.edge_text", |c: &Config| c.retrieval.edge_text.to_string()),
+    ("pockets.allow_agent_create", |c: &Config| c.pockets.allow_agent_create.to_string()),
+    ("pockets.allow_agent_delete", |c: &Config| c.pockets.allow_agent_delete.to_string()),
 ];
 
 /// Settings that were renamed: the old spelling is still accepted by `memb config` and in config.toml.

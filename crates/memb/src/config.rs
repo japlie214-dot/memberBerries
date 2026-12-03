@@ -21,6 +21,7 @@ pub struct Config {
     pub curator: Curator,
     pub scheduler: Scheduler,
     pub retrieval: Retrieval,
+    pub pockets: Pockets,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -124,6 +125,24 @@ pub struct Retrieval {
     /// Whether the words of a node's own out-edges (`label peer-title`) are indexed with the node.
     /// Turning it off, with both weights at 0, gives the search of 0.25.0 exactly.
     pub edge_text: bool,
+}
+
+/// `[pockets]`: what agents may do with custom pockets and forms (T062). The Memory Pocket and
+/// the built-in forms cannot be changed or deleted by anyone, whatever these say.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Pockets {
+    /// Whether the tools `create_pocket` and `define_form` work.
+    pub allow_agent_create: bool,
+    /// Whether the tools `delete_pocket` and `delete_form` work. A deleted pocket goes to the
+    /// trash folder first.
+    pub allow_agent_delete: bool,
+}
+
+impl Default for Pockets {
+    fn default() -> Self {
+        Self { allow_agent_create: true, allow_agent_delete: true }
+    }
 }
 
 impl Default for Retrieval {

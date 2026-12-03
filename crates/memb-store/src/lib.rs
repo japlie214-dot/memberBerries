@@ -1,8 +1,11 @@
+mod custom;
 mod kind;
 mod pocket;
+pub use custom::{CustomParts, TargetLookup};
 pub use kind::{classify, ErrorKind};
 pub use pocket::{
-    check_pocket_id, pocket_ids, PocketMeta, PocketMode, MAX_POCKETS, MAX_POCKET_NODES, MEMORY_POCKET, POCKET_META_SCHEMA,
+    check_pocket_id, pocket_ids, trash_entries, FormUse, PocketMeta, PocketMode, PocketUsage, TrashEntry, MAX_POCKETS,
+    MAX_POCKET_NODES, MAX_TRASH_ENTRIES, MEMORY_POCKET, POCKET_META_SCHEMA,
 };
 
 use memb_core::{
@@ -78,10 +81,14 @@ pub struct Revision {
 fn stored_node_value(node: &Node) -> Result<serde_json::Value, String> {
     let mut value = serde_json::to_value(node).map_err(|e| e.to_string())?;
     if let Some(map) = value.as_object_mut() {
-        if let Some(form) = map.get("form").cloned() {
-            map.insert("kind".into(), form);
+        // The derived copies are for older programs, which only ever open the Memory Pocket and so
+        // never meet a custom form (T062 P3): a node of a custom form carries neither.
+        if node.form.is_builtin() {
+            if let Some(form) = map.get("form").cloned() {
+                map.insert("kind".into(), form);
+            }
+            map.insert("parents".into(), serde_json::to_value(node.parent_ids()).map_err(|e| e.to_string())?);
         }
-        map.insert("parents".into(), serde_json::to_value(node.parent_ids()).map_err(|e| e.to_string())?);
     }
     Ok(value)
 }
@@ -477,7 +484,9 @@ impl Store {
         edges: &[Edge],
     ) -> Result<(), String> {
         let required = match form {
-            Form::Topic => return Ok(()),
+            // A custom form's edges are checked against its definition (the caller's closure of
+            // `remember_custom` and `update_custom`), never by the built-in rule.
+            Form::Topic | Form::Custom(_) => return Ok(()),
             Form::Fact => Form::Topic,
             Form::Claim => Form::Fact,
         };
@@ -925,6 +934,33 @@ impl Store {
         let mut mutated: Vec<(Node, Node)> = Vec::new();
 
         match target.form {
+            Form::Custom(_) => {
+                // A custom form retracts only when nothing depends on the node (`no_dependents`),
+                // unless force_cascade: then the dependents lose their edges to it and stay.
+                if migrate_to_topic_id.is_some() {
+                    return Err("migrate_to_topic_id applies to topic nodes only".into());
+                }
+                let dependents: Vec<&Node> = all
+                    .values()
+                    .filter(|n| n.status == NodeStatus::Active && n.id != id && n.has_edge_to(id))
+                    .collect();
+                if !dependents.is_empty() && !force_cascade {
+                    return Err(format!(
+                        "node {id} has {} dependent node(s); pass force_cascade=true",
+                        dependents.len()
+                    ));
+                }
+                for child in dependents {
+                    let mut next = child.clone();
+                    next.remove_edges_to(id);
+                    next.updated_at_ms = ts;
+                    mutated.push((child.clone(), next));
+                }
+                let mut updated = target.clone();
+                updated.status = NodeStatus::Retracted;
+                updated.updated_at_ms = ts;
+                mutated.push((target, updated));
+            }
             Form::Claim => {
                 let mut updated = target.clone();
                 updated.status = NodeStatus::Retracted;
@@ -1179,7 +1215,7 @@ impl Store {
                         }
                     }
                 }
-                Form::Topic => {}
+                Form::Topic | Form::Custom(_) => {}
             }
             out.insert(id, near);
         }
@@ -1387,7 +1423,7 @@ impl Store {
                         }
                     }
                 }
-                Form::Topic => {}
+                Form::Topic | Form::Custom(_) => {}
             }
         }
         // What the cut left out: the parent fact of a claim seed, the claims of a fact seed.
@@ -1413,7 +1449,7 @@ impl Store {
                         }
                     }
                 }
-                Form::Topic => {}
+                Form::Topic | Form::Custom(_) => {}
             }
         }
         let mut out = Vec::new();
@@ -1455,7 +1491,7 @@ impl Store {
                             if !selected.contains(&c.id) { selected.push(c.id); }
                         }
                     }
-                    Form::Topic => {}
+                    Form::Topic | Form::Custom(_) => {}
                 }
             }
         }
@@ -1502,7 +1538,7 @@ impl Store {
         let db = self.open_db()?;
         let all = Self::load_all_nodes_locked(&db)?;
         let mut issues = Vec::new();
-        for n in all.values().filter(|n| n.status == NodeStatus::Active) {
+        for n in all.values().filter(|n| n.status == NodeStatus::Active && n.form.is_builtin()) {
             let specs: Vec<EdgeSpec> = n.edges.iter().map(EdgeSpec::from).collect();
             let problem = match normalize_edges(n.form, &specs) {
                 Err(e) => Some(e.to_string()),
@@ -1581,6 +1617,8 @@ fn count_nodes(list: &[&Node]) -> Counts {
             Form::Topic => c.topics += 1,
             Form::Fact => c.facts += 1,
             Form::Claim => c.claims += 1,
+            // Custom forms are counted in `total` only (the counts are the Memory Pocket's).
+            Form::Custom(_) => {}
         }
     }
     c

@@ -11,7 +11,7 @@ from pathlib import Path
 from sys import argv
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED_TOOLS = {"remember", "search", "inspect", "update", "supersede", "retract", "curator_evidence", "curator_preview", "curator_apply", "scroll_chunk_read"}
+EXPECTED_TOOLS = {"remember", "search", "inspect", "update", "supersede", "retract", "curator_evidence", "curator_preview", "curator_apply", "scroll_chunk_read", "create_pocket", "list_pockets", "update_pocket", "delete_pocket", "define_form", "describe_form", "update_form", "delete_form"}
 
 def outline_nodes(text):
     """The nodes a v1 search outline lists (0.28.0 and later): `#id form · title · ...` lines, direct

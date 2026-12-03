@@ -69,7 +69,11 @@ pub fn classify(error: &str) -> ErrorKind {
     {
         return ErrorKind::Busy;
     }
-    if m.starts_with("store reached its node limit") || m.starts_with("pocket limit reached") {
+    if m.starts_with("store reached its node limit")
+        || m.starts_with("pocket limit reached")
+        || m.starts_with("pocket attaches at most")
+        || m.starts_with("trash is full")
+    {
         return ErrorKind::LimitReached;
     }
     // The caller asked for something the store refuses. Before the damage patterns: "unsupported
@@ -82,6 +86,13 @@ pub fn classify(error: &str) -> ErrorKind {
         || m.starts_with("pocket title or description")
         || m.starts_with("a pocket with that id already exists")
         || m.starts_with("form is not attached to this pocket")
+        || m.starts_with("form name is not valid")
+        || m.starts_with("too many distinct form names")
+        || m.starts_with("a custom form is checked against")
+        || m.starts_with("pocket changed: node count is")
+        || m.starts_with("pocket trash entry already exists")
+        || m.starts_with("migrate_to_topic_id applies")
+        || has("dependent node(s)")
         || m.starts_with("give between")
         || m.starts_with("supersede is restricted")
         || m.starts_with("migrate_to_topic_id must")
@@ -332,6 +343,17 @@ mod tests {
             ("pocket is switched off", ErrorKind::Invalid),
             ("pocket is read-only", ErrorKind::Invalid),
             ("form is not attached to this pocket", ErrorKind::Invalid),
+            ("form name is not valid", ErrorKind::Invalid),
+            ("too many distinct form names", ErrorKind::Invalid),
+            ("a custom form is checked against its definition", ErrorKind::Invalid),
+            ("pocket changed: node count is 12", ErrorKind::Invalid),
+            ("pocket trash entry already exists; try again in a second", ErrorKind::Invalid),
+            ("migrate_to_topic_id applies to topic nodes only", ErrorKind::Invalid),
+            ("node 4 has 2 dependent node(s); pass force_cascade=true", ErrorKind::Invalid),
+            ("pocket attaches at most 32 forms", ErrorKind::LimitReached),
+            ("trash is full (16 entries)", ErrorKind::LimitReached),
+            ("create data dir: the pocket folder cannot be moved to the trash", ErrorKind::DataFolder),
+            ("create data dir: the pockets trash folder cannot be used", ErrorKind::DataFolder),
             ("a pocket with that id already exists", ErrorKind::Invalid),
             ("pocket title or description is too long or has control characters", ErrorKind::Invalid),
             ("no such pocket", ErrorKind::NotFound),

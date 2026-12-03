@@ -416,6 +416,9 @@ fn is_cascade(store: &Store, action: &CuratorAction) -> Result<bool, String> {
             .values()
             .any(|n| n.status == memb_core::NodeStatus::Active && n.has_edge_to(*id)),
         memb_core::Form::Claim => false,
+        // The curator only ever works on the Memory Pocket, which holds built-in forms only; a
+        // custom form would be held for review like a cascade.
+        memb_core::Form::Custom(_) => true,
     })
 }
 

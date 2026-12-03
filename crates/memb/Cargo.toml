@@ -13,6 +13,7 @@ memb-rag = { path = "../memb-rag" }
 memb-curator = { path = "../memb-curator" }
 memb-embed = { path = "../memb-embed" }
 memb-ops = { path = "../memb-ops" }
+memb-forms = { path = "../memb-forms" }
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

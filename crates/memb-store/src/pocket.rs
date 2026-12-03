@@ -16,9 +16,10 @@
 //! The Memory Pocket's file is not touched by anything here, so an older program still reads it.
 
 use super::{now_ms, Store, MAX_NODES};
-use memb_core::{Form, DEFAULT_POCKET};
+use memb_core::{is_form_name, Form, NodeStatus, DEFAULT_POCKET};
 use redb::{Database, TableDefinition};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -29,6 +30,10 @@ pub const MEMORY_POCKET: &str = DEFAULT_POCKET;
 pub const MAX_POCKETS: usize = 16;
 /// Most nodes one custom pocket holds.
 pub const MAX_POCKET_NODES: usize = 20_000;
+/// Most forms one pocket can have attached.
+pub const MAX_ATTACHED_FORMS: usize = 32;
+/// Most entries the trash holds; a delete is refused when it is full.
+pub const MAX_TRASH_ENTRIES: usize = 16;
 /// The schema number of `pocket_meta_v1`.
 pub const POCKET_META_SCHEMA: u32 = 1;
 /// Most bytes of a pocket's title and of its description.
@@ -39,6 +44,7 @@ const POCKET_META_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("po
 const META_KEY: &str = "meta";
 const POCKETS_DIR: &str = "pockets";
 const ADMIN_LOCK: &str = ".admin.lock";
+const TRASH_DIR: &str = ".trash";
 
 /// Names a custom pocket may not take: the built-in pocket, folders memb itself keeps in the data
 /// folder, and the Windows device names (a folder of that name cannot be used on Windows).
@@ -237,12 +243,17 @@ impl Store {
         }
         let mut attached: Vec<String> = Vec::new();
         for name in attach {
-            if !matches!(*name, "topic" | "fact" | "claim") {
-                return Err("form is not attached to this pocket".into());
+            // A name has to be a form name; that the form exists is the caller's check (the
+            // registry is not the store's business).
+            if !is_form_name(name) {
+                return Err("form name is not valid".into());
             }
             if !attached.iter().any(|a| a == name) {
                 attached.push((*name).to_owned());
             }
+        }
+        if attached.len() > MAX_ATTACHED_FORMS {
+            return Err(format!("pocket attaches at most {MAX_ATTACHED_FORMS} forms"));
         }
         if !data_root.is_absolute() {
             return Err("MEMB_DATA_DIR must be an absolute path".into());
@@ -311,8 +322,11 @@ impl Store {
         {
             return Err("pocket title or description is too long or has control characters".into());
         }
-        if meta.attached.iter().any(|a| !matches!(a.as_str(), "topic" | "fact" | "claim")) {
-            return Err("form is not attached to this pocket".into());
+        if meta.attached.iter().any(|a| !is_form_name(a)) {
+            return Err("form name is not valid".into());
+        }
+        if meta.attached.len() > MAX_ATTACHED_FORMS {
+            return Err(format!("pocket attaches at most {MAX_ATTACHED_FORMS} forms"));
         }
         meta.updated_ms = now_ms();
         store.write_pocket_meta(&meta)?;
@@ -372,6 +386,238 @@ impl Store {
             }
         }
         Ok(())
+    }
+}
+
+/// Nodes of a pocket by status and by form (all statuses), counted under the pocket's lock.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct PocketUsage {
+    /// Every node, whatever its status: the number `delete_pocket` echoes.
+    pub total: usize,
+    pub active: usize,
+    /// Nodes per form name, all statuses.
+    pub by_form: BTreeMap<String, usize>,
+}
+
+/// An entry of the trash: the folder name (`<id>-<UTC timestamp>`) and the id it had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashEntry {
+    pub name: String,
+    pub id: String,
+}
+
+/// Why a form is in use (see `Store::form_use`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormUse {
+    /// A pocket (or a trashed pocket) has the form attached.
+    Attached { pocket: String, trashed: bool },
+    /// A pocket (or a trashed pocket) holds nodes of the form (all statuses).
+    Nodes { pocket: String, trashed: bool, count: usize },
+}
+
+fn trash_dir(data_root: &Path) -> PathBuf {
+    pockets_dir(data_root).join(TRASH_DIR)
+}
+
+/// `YYYYMMDDTHHMMSSZ` for a time in milliseconds since the Unix epoch.
+fn utc_stamp(ms: u64) -> String {
+    let secs = ms / 1000;
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    if m <= 2 {
+        y += 1;
+    }
+    format!("{y:04}{m:02}{d:02}T{:02}{:02}{:02}Z", rem / 3600, (rem % 3600) / 60, rem % 60)
+}
+
+/// The entries in the trash, in name order. No `pockets/` or no `.trash` folder is an empty trash;
+/// a link or file there is refused, never followed.
+pub fn trash_entries(data_root: &Path) -> Result<Vec<TrashEntry>, String> {
+    let dir = trash_dir(data_root);
+    if !plain_folder(&pockets_dir(data_root))? || !trash_plain(&dir)? {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for entry in fs::read_dir(&dir).map_err(|_| "create data dir: the pockets trash folder cannot be read".to_string())? {
+        let entry = entry.map_err(|_| "create data dir: the pockets trash folder cannot be read".to_string())?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        if !plain_folder(&entry.path()).unwrap_or(false) {
+            continue;
+        }
+        // `<id>-<stamp>`: the id is everything before the last `-`.
+        if let Some((id, stamp)) = name.rsplit_once('-') {
+            if check_pocket_id(id).is_ok() && stamp.len() == 16 && stamp.ends_with('Z') {
+                out.push(TrashEntry { name: name.clone(), id: id.to_owned() });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+fn trash_plain(dir: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(dir) {
+        Ok(m) if m.file_type().is_symlink() || !m.is_dir() || is_reparse_point(&m) => {
+            Err("create data dir: the pockets trash folder cannot be used".into())
+        }
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err("create data dir: the pockets trash folder cannot be read".into()),
+    }
+}
+
+impl Store {
+    /// Counts this pocket's nodes (all statuses) by status and form, under its lock.
+    pub fn usage(&self) -> Result<PocketUsage, String> {
+        let _lock = super::acquire_os_lock(&self.root)?;
+        let db = self.open_db()?;
+        Self::usage_locked(&db)
+    }
+
+    fn usage_locked(db: &Database) -> Result<PocketUsage, String> {
+        let all = Self::load_all_nodes_locked(db)?;
+        let mut usage = PocketUsage { total: all.len(), ..PocketUsage::default() };
+        for node in all.values() {
+            if node.status == NodeStatus::Active {
+                usage.active += 1;
+            }
+            *usage.by_form.entry(node.form.name().to_owned()).or_insert(0) += 1;
+        }
+        Ok(usage)
+    }
+
+    /// Changes a custom pocket's record with a look at what it holds, all under the pocket's lock
+    /// (so a node cannot be written between the check and the change): `change` edits a copy and
+    /// may refuse. The id and schema cannot change; text and the attached list are checked again.
+    pub fn update_pocket_checked(
+        data_root: &Path,
+        id: &str,
+        change: impl FnOnce(&mut PocketMeta, &PocketUsage) -> Result<(), String>,
+    ) -> Result<PocketMeta, String> {
+        let (store, mut meta) = Store::open_pocket(data_root, id)?;
+        store.with_db(|db| {
+            let usage = Self::usage_locked(db)?;
+            change(&mut meta, &usage)?;
+            if meta.id != id
+                || meta.schema != POCKET_META_SCHEMA
+                || !check_text(true, &meta.title, MAX_POCKET_TITLE_BYTES)
+                || !check_text(true, &meta.description, MAX_POCKET_DESC_BYTES)
+            {
+                return Err("pocket title or description is too long or has control characters".into());
+            }
+            if meta.attached.iter().any(|a| !is_form_name(a)) {
+                return Err("form name is not valid".into());
+            }
+            if meta.attached.len() > MAX_ATTACHED_FORMS {
+                return Err(format!("pocket attaches at most {MAX_ATTACHED_FORMS} forms"));
+            }
+            meta.updated_ms = now_ms();
+            let bytes = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
+            let w = db.begin_write().map_err(|e| e.to_string())?;
+            {
+                let mut t = w.open_table(POCKET_META_TABLE).map_err(|e| e.to_string())?;
+                t.insert(META_KEY, bytes.as_slice()).map_err(|e| e.to_string())?;
+            }
+            w.commit().map_err(|e| e.to_string())?;
+            Ok(())
+        })?;
+        Ok(meta)
+    }
+
+    /// Moves a custom pocket to the trash (`pockets/.trash/<id>-<UTC timestamp>/`): the whole
+    /// folder, renamed under the exclusive admin lock, so nothing can open it meanwhile and the
+    /// id is free again. `expected_nodes` must equal the number of nodes the pocket holds now (all
+    /// statuses); a mismatch means it changed since the caller looked, and is refused with the
+    /// current number (`pocket changed: node count is N`). Refused too: a full trash, a pocket
+    /// that is busy, a link where a folder should be. Nothing is deleted; `memb pocket purge` (the
+    /// user's command) is the only way a trash entry is ever removed.
+    pub fn delete_pocket(data_root: &Path, id: &str, expected_nodes: usize) -> Result<TrashEntry, String> {
+        match check_pocket_id(id) {
+            Err(e) if e == "pocket id is reserved" => return Err("no such pocket".into()),
+            other => other?,
+        }
+        if !data_root.is_absolute() {
+            return Err("MEMB_DATA_DIR must be an absolute path".into());
+        }
+        let pockets = pockets_dir(data_root);
+        if !plain_folder(&pockets)? {
+            return Err("no such pocket".into());
+        }
+        let _admin = admin_lock(&pockets, true)?;
+        let folder = pockets.join(id);
+        if !plain_folder(&folder)? {
+            return Err("no such pocket".into());
+        }
+        let trash = trash_dir(data_root);
+        let trash_exists = trash_plain(&trash)?;
+        if trash_exists && trash_entries(data_root)?.len() >= MAX_TRASH_ENTRIES {
+            return Err(format!("trash is full ({MAX_TRASH_ENTRIES} entries)"));
+        }
+        {
+            let mut store = Store::open(&folder)?;
+            store.pocket = id.to_owned();
+            let meta = store.pocket_meta()?.ok_or("pocket metadata is damaged")?;
+            if meta.id != id {
+                return Err("pocket metadata is damaged".into());
+            }
+            let usage = store.usage()?;
+            if usage.total != expected_nodes {
+                return Err(format!("pocket changed: node count is {}", usage.total));
+            }
+            // `store` holds no open file: the lock and the database are released after each call.
+        }
+        if !trash_exists {
+            match fs::create_dir(&trash) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && trash_plain(&trash)? => {}
+                Err(_) => return Err("create data dir: the pockets trash folder cannot be created".into()),
+            }
+        }
+        let name = format!("{id}-{}", utc_stamp(now_ms()));
+        let dest = trash.join(&name);
+        if fs::symlink_metadata(&dest).is_ok() {
+            return Err("pocket trash entry already exists; try again in a second".into());
+        }
+        fs::rename(&folder, &dest).map_err(|_| "create data dir: the pocket folder cannot be moved to the trash".to_string())?;
+        Ok(TrashEntry { name, id: id.to_owned() })
+    }
+
+    /// Where a form is in use across every pocket and every trashed pocket: attached, or holding
+    /// a node of that form (all statuses). `None` means nothing uses it. A pocket that cannot be
+    /// read (busy, damaged) is an error, so a delete is refused rather than guessed.
+    pub fn form_use(data_root: &Path, form: &str) -> Result<Option<FormUse>, String> {
+        let check = |store: &Store, meta: &PocketMeta, pocket: &str, trashed: bool| -> Result<Option<FormUse>, String> {
+            if meta.attached.iter().any(|a| a == form) {
+                return Ok(Some(FormUse::Attached { pocket: pocket.to_owned(), trashed }));
+            }
+            let usage = store.usage()?;
+            Ok(usage.by_form.get(form).map(|&count| FormUse::Nodes { pocket: pocket.to_owned(), trashed, count }))
+        };
+        for id in pocket_ids(data_root)? {
+            let (store, meta) = Store::open_pocket(data_root, &id)?;
+            if let Some(found) = check(&store, &meta, &id, false)? {
+                return Ok(Some(found));
+            }
+        }
+        for entry in trash_entries(data_root)? {
+            let folder = trash_dir(data_root).join(&entry.name);
+            let mut store = Store::open(&folder)?;
+            store.pocket = entry.id.clone();
+            let meta = store.pocket_meta()?.ok_or("pocket metadata is damaged")?;
+            if let Some(found) = check(&store, &meta, &entry.name, true)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -443,7 +689,7 @@ mod tests {
         // a second create of the same id, and an id that cannot be a pocket
         assert_eq!(Store::create_pocket(&root, "lab", "", "", &[]).unwrap_err(), "a pocket with that id already exists");
         assert_eq!(Store::create_pocket(&root, "memory", "", "", &[]).unwrap_err(), "pocket id is reserved");
-        assert_eq!(Store::create_pocket(&root, "x", "t", "d", &["essay"]).unwrap_err(), "form is not attached to this pocket");
+        assert_eq!(Store::create_pocket(&root, "x", "t", "d", &["Essay"]).unwrap_err(), "form name is not valid");
         assert!(!root.join("pockets/x").exists(), "a refused create leaves no folder");
     }
 
@@ -627,5 +873,303 @@ mod tests {
         let error = Store::open_pocket(&root, "lab").unwrap_err();
         assert_eq!(classify(&error), ErrorKind::Busy, "{error}");
         held.unlock().unwrap();
+    }
+}
+
+/// The pocket administration of phase P3: delete to the trash, the usage scan for forms, the
+/// checked update, nodes of a custom form (written through the caller's check).
+#[cfg(test)]
+mod admin_tests {
+    use super::*;
+    use crate::{classify, CustomParts, ErrorKind};
+    use memb_core::{Draft, EdgeSpec};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let p = std::env::temp_dir().join(format!(
+            "memb_admin_{tag}_{}_{}_{}",
+            std::process::id(),
+            now_ms(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn topic(title: &str) -> Draft {
+        Draft { title: title.into(), desc: format!("{title} in detail"), form: Form::Topic, edges: vec![], properties: BTreeMap::new() }
+    }
+
+    fn custom(name: &str) -> Form {
+        Form::from_name(name).unwrap()
+    }
+
+    fn parts(title: &str, edges: Vec<memb_core::Edge>) -> CustomParts {
+        CustomParts { title: title.into(), desc: "d".into(), edges, properties: BTreeMap::new(), form_version: 3 }
+    }
+
+    fn link(at: &Path, to: &Path) {
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(at).arg(to).stdout(std::process::Stdio::null()).status().unwrap();
+            assert!(status.success(), "could not create a junction");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+    }
+
+    #[test]
+    fn utc_stamps_are_calendar_correct() {
+        assert_eq!(utc_stamp(0), "19700101T000000Z");
+        assert_eq!(utc_stamp(1_700_000_000_000), "20231114T221320Z");
+        assert_eq!(utc_stamp(951_782_400_000), "20000229T000000Z", "a leap day");
+        assert_eq!(utc_stamp(1_798_761_599_000), "20261231T235959Z");
+    }
+
+    #[test]
+    fn delete_checks_the_count_then_moves_the_whole_folder_to_the_trash() {
+        let root = temp_dir("delete");
+        let memory = Store::open(&root).unwrap();
+        memory.remember(topic("kept in memory")).unwrap();
+        let memory_bytes = fs::read(root.join("memory.redb")).unwrap();
+        Store::create_pocket(&root, "lab", "Lab", "", &["topic"]).unwrap();
+        let (lab, _) = Store::open_pocket(&root, "lab").unwrap();
+        for t in ["a", "b", "c"] {
+            lab.remember(topic(t)).unwrap();
+        }
+        // A wrong count is refused with the current one, and nothing moves.
+        assert_eq!(Store::delete_pocket(&root, "lab", 2).unwrap_err(), "pocket changed: node count is 3");
+        assert!(root.join("pockets/lab/memory.redb").is_file());
+        assert!(!root.join("pockets/.trash").exists(), "a refused delete creates no trash");
+        // The right count moves the folder (every file in it) to pockets/.trash/<id>-<stamp>.
+        let entry = Store::delete_pocket(&root, "lab", 3).unwrap();
+        assert!(entry.name.starts_with("lab-") && entry.name.ends_with('Z') && entry.id == "lab", "{entry:?}");
+        assert!(!root.join("pockets/lab").exists());
+        assert!(root.join("pockets/.trash").join(&entry.name).join("memory.redb").is_file());
+        assert!(root.join("pockets/.trash").join(&entry.name).join("store.lock").is_file());
+        assert_eq!(trash_entries(&root).unwrap(), vec![entry.clone()]);
+        assert_eq!(pocket_ids(&root).unwrap(), Vec::<String>::new(), "a trashed pocket is not a pocket");
+        assert_eq!(Store::open_pocket(&root, "lab").unwrap_err(), "no such pocket");
+        // Nothing was purged: the trashed pocket still reads, and its id is free again.
+        let mut trashed = Store::open(&root.join("pockets/.trash").join(&entry.name)).unwrap();
+        trashed.pocket = "lab".into();
+        assert_eq!(trashed.load_all_nodes().unwrap().len(), 3);
+        Store::create_pocket(&root, "lab", "Lab again", "", &["topic"]).unwrap();
+        // The Memory Pocket's file is untouched by every pocket operation.
+        assert_eq!(fs::read(root.join("memory.redb")).unwrap(), memory_bytes, "the Memory Pocket file changed");
+        // A missing, reserved or malformed id.
+        assert_eq!(Store::delete_pocket(&root, "nowhere", 0).unwrap_err(), "no such pocket");
+        assert_eq!(Store::delete_pocket(&root, "memory", 0).unwrap_err(), "no such pocket");
+        assert_eq!(Store::delete_pocket(&root, "Bad Id", 0).unwrap_err(), "pocket id is not valid");
+    }
+
+    #[test]
+    fn a_full_trash_refuses_another_delete_and_leaves_the_pocket() {
+        let root = temp_dir("full");
+        Store::create_pocket(&root, "lab", "", "", &ALL).unwrap();
+        let trash = root.join("pockets/.trash");
+        fs::create_dir_all(&trash).unwrap();
+        for i in 0..MAX_TRASH_ENTRIES {
+            fs::create_dir(trash.join(format!("old{i}-20200101T0000{i:02}Z"))).unwrap();
+        }
+        assert_eq!(trash_entries(&root).unwrap().len(), MAX_TRASH_ENTRIES);
+        let error = Store::delete_pocket(&root, "lab", 0).unwrap_err();
+        assert_eq!(error, "trash is full (16 entries)");
+        assert_eq!(classify(&error), ErrorKind::LimitReached);
+        assert!(root.join("pockets/lab/memory.redb").is_file(), "the pocket must stay");
+    }
+
+    const ALL: [&str; 3] = ["topic", "fact", "claim"];
+
+    #[test]
+    fn delete_refuses_a_link_where_a_folder_should_be_and_writes_nothing_through_it() {
+        let elsewhere = temp_dir("elsewhere");
+        // a link in place of the pocket
+        let root = temp_dir("dlink1");
+        fs::create_dir_all(root.join("pockets")).unwrap();
+        link(&root.join("pockets").join("lab"), &elsewhere);
+        assert_eq!(Store::delete_pocket(&root, "lab", 0).unwrap_err(), "the pockets folder is not a plain folder");
+        // a link in place of the trash
+        let root2 = temp_dir("dlink2");
+        Store::create_pocket(&root2, "lab", "", "", &ALL).unwrap();
+        link(&root2.join("pockets").join(".trash"), &elsewhere);
+        let error = Store::delete_pocket(&root2, "lab", 0).unwrap_err();
+        assert_eq!(error, "create data dir: the pockets trash folder cannot be used");
+        assert_eq!(classify(&error), ErrorKind::DataFolder);
+        assert!(root2.join("pockets/lab/memory.redb").is_file(), "the pocket stays when the trash cannot be used");
+        // a link in place of pockets/
+        let root3 = temp_dir("dlink3");
+        link(&root3.join("pockets"), &elsewhere);
+        assert_eq!(Store::delete_pocket(&root3, "lab", 0).unwrap_err(), "the pockets folder is not a plain folder");
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "something was written through a link");
+    }
+
+    #[test]
+    fn a_delete_waits_for_the_admin_lock_and_a_held_pocket_lock_is_busy_not_deleted() {
+        let root = temp_dir("busy");
+        Store::create_pocket(&root, "lab", "", "", &ALL).unwrap();
+        let held = OpenOptions::new().read(true).write(true).open(root.join("pockets/lab/store.lock")).unwrap();
+        held.try_lock().unwrap();
+        let error = Store::delete_pocket(&root, "lab", 0).unwrap_err();
+        assert_eq!(classify(&error), ErrorKind::Busy, "{error}");
+        assert!(root.join("pockets/lab/memory.redb").is_file());
+        held.unlock().unwrap();
+        drop(held);
+        assert!(Store::delete_pocket(&root, "lab", 0).is_ok());
+    }
+
+    #[test]
+    fn nodes_of_a_custom_form_are_written_through_the_callers_check_and_only_in_a_pocket_that_has_the_form() {
+        let root = temp_dir("custom");
+        let memory = Store::open(&root).unwrap();
+        let form = custom("decision");
+        // The Memory Pocket never takes a custom form.
+        assert_eq!(memory.remember_custom(form, |_| Ok(parts("t", vec![]))).unwrap_err(), "form is not attached to this pocket");
+        Store::create_pocket(&root, "lab", "", "", &["decision"]).unwrap();
+        Store::create_pocket(&root, "bare", "", "", &["topic"]).unwrap();
+        let (lab, _) = Store::open_pocket(&root, "lab").unwrap();
+        let (bare, _) = Store::open_pocket(&root, "bare").unwrap();
+        assert_eq!(bare.remember_custom(form, |_| Ok(parts("t", vec![]))).unwrap_err(), "form is not attached to this pocket");
+        // A built-in form is refused here (it has its own path).
+        assert_eq!(lab.remember_custom(Form::Topic, |_| Ok(parts("t", vec![]))).unwrap_err(), "form is not attached to this pocket");
+        // The caller's refusal comes back unchanged and nothing is stored.
+        assert_eq!(lab.remember_custom(form, |_| Err("nope".into())).unwrap_err(), "nope");
+        assert_eq!(lab.load_all_nodes().unwrap().len(), 0);
+        // The closure sees the pocket's own nodes only.
+        let first = lab.remember_custom(form, |lookup| {
+            assert!(lookup(1).is_none());
+            Ok(parts("first", vec![]))
+        }).unwrap();
+        assert_eq!((first.id, first.form_version, first.pocket.as_str()), (1, 3, "lab"));
+        let edge = memb_core::Edge { to: 1, label: "follows".into(), dir: memb_core::EdgeDir::Out };
+        let second = lab.remember_custom(form, |lookup| {
+            assert_eq!(lookup(1), Some(("decision".to_string(), true)));
+            Ok(parts("second", vec![edge.clone()]))
+        }).unwrap();
+        assert_eq!(second.edges, vec![edge.clone()]);
+        // Stored with the form name and without the derived copies older programs read.
+        let raw: Vec<(u64, serde_json::Value)> = lab
+            .with_db(|db| {
+                let r = db.begin_read().map_err(|e| e.to_string())?;
+                let t = r.open_table(crate::NODES_TABLE).map_err(|e| e.to_string())?;
+                let mut out = vec![];
+                for row in redb::ReadableTable::iter(&t).map_err(|e| e.to_string())? {
+                    let (k, v) = row.map_err(|e| e.to_string())?;
+                    out.push((k.value(), serde_json::from_slice(v.value()).unwrap()));
+                }
+                Ok(out)
+            })
+            .unwrap();
+        for (_, v) in &raw {
+            assert_eq!(v["form"], "decision");
+            assert!(v.get("kind").is_none() && v.get("parents").is_none(), "{v}");
+            assert_eq!(v["pocket"], "lab");
+        }
+        // They read back through the ordinary reader.
+        assert_eq!(lab.inspect(2).unwrap().unwrap().form, form);
+        // update_custom replaces the checked parts; a ordinary update path is not used for them.
+        let updated = lab.update_custom(2, |before, _| {
+            assert_eq!(before.title, "second");
+            Ok(parts("second, renamed", before.edges.clone()))
+        }).unwrap();
+        assert_eq!((updated.title.as_str(), updated.edges.len()), ("second, renamed", 1));
+        assert_eq!(memory.update_custom(1, |_, _| Ok(parts("x", vec![]))).unwrap_err(), "form is not attached to this pocket");
+        // A built-in node in a pocket cannot be changed through update_custom.
+        let t = lab.remember(topic("built-in"));
+        assert_eq!(t.unwrap_err(), "form is not attached to this pocket", "topic is not attached to lab");
+        // Retract: a node with dependents is refused, force_cascade removes the edges to it.
+        let error = lab.retract(1, None, false).unwrap_err();
+        assert_eq!(error, "node 1 has 1 dependent node(s); pass force_cascade=true");
+        assert_eq!(classify(&error), ErrorKind::Invalid);
+        assert_eq!(lab.retract(1, Some(5), true).unwrap_err(), "migrate_to_topic_id applies to topic nodes only");
+        lab.retract(1, None, true).unwrap();
+        let after = lab.load_all_nodes().unwrap();
+        assert_eq!(after[&1].status, NodeStatus::Retracted);
+        assert!(after[&2].edges.is_empty() && after[&2].status == NodeStatus::Active);
+        // supersede does not apply to a custom node.
+        let d = Draft { title: "n".into(), desc: "d".into(), form, edges: vec![EdgeSpec::to(2)], properties: BTreeMap::new() };
+        assert_eq!(lab.supersede(2, d).unwrap_err(), "a custom form is checked against its definition");
+        // Switched off and read-only apply to custom writes too.
+        Store::update_pocket_meta(&root, "lab", |m| m.mode = PocketMode::ReadOnly).unwrap();
+        assert_eq!(lab.remember_custom(form, |_| Ok(parts("x", vec![]))).unwrap_err(), "pocket is read-only");
+        assert_eq!(lab.update_custom(2, |b, _| Ok(parts("x", b.edges.clone()))).unwrap_err(), "pocket is read-only");
+    }
+
+    #[test]
+    fn form_use_sees_attached_forms_nodes_and_the_trash() {
+        let root = temp_dir("formuse");
+        let form = custom("decision");
+        assert_eq!(Store::form_use(&root, "decision").unwrap(), None, "no pockets, no use");
+        Store::create_pocket(&root, "lab", "", "", &["decision"]).unwrap();
+        assert_eq!(
+            Store::form_use(&root, "decision").unwrap(),
+            Some(FormUse::Attached { pocket: "lab".into(), trashed: false })
+        );
+        assert_eq!(Store::form_use(&root, "other").unwrap(), None);
+        // Detach while empty works; with a node the checked update refuses.
+        let meta = Store::update_pocket_checked(&root, "lab", |m, usage| {
+            assert_eq!(usage.total, 0);
+            m.attached.clear();
+            Ok(())
+        })
+        .unwrap();
+        assert!(meta.attached.is_empty());
+        assert_eq!(Store::form_use(&root, "decision").unwrap(), None);
+        Store::update_pocket_checked(&root, "lab", |m, _| {
+            m.attached.push("decision".into());
+            Ok(())
+        })
+        .unwrap();
+        let (lab, _) = Store::open_pocket(&root, "lab").unwrap();
+        lab.remember_custom(form, |_| Ok(parts("n", vec![]))).unwrap();
+        let refused = Store::update_pocket_checked(&root, "lab", |m, usage| {
+            assert_eq!((usage.total, usage.active, usage.by_form.get("decision").copied()), (1, 1, Some(1)));
+            if usage.by_form.contains_key("decision") {
+                return Err("pocket still holds nodes of that form".into());
+            }
+            m.attached.clear();
+            Ok(())
+        });
+        assert_eq!(refused.unwrap_err(), "pocket still holds nodes of that form");
+        assert_eq!(lab.pocket_meta().unwrap().unwrap().attached, vec!["decision".to_string()], "a refused change writes nothing");
+        // The id and schema cannot be changed through the checked update either.
+        assert!(Store::update_pocket_checked(&root, "lab", |m, _| { m.id = "other".into(); Ok(()) }).is_err());
+        assert!(Store::update_pocket_checked(&root, "lab", |m, _| { m.attached = vec!["Bad Name".into()]; Ok(()) }).is_err());
+        assert!(Store::update_pocket_checked(&root, "lab", |m, _| { m.attached = (0..33).map(|i| format!("f{i}")).collect(); Ok(()) }).is_err());
+        // Trashing the pocket keeps the form in use.
+        Store::delete_pocket(&root, "lab", 1).unwrap();
+        let used = Store::form_use(&root, "decision").unwrap();
+        assert!(matches!(used, Some(FormUse::Attached { trashed: true, .. })), "{used:?}");
+    }
+
+    #[test]
+    fn a_custom_node_is_superseded_by_a_node_of_the_same_form() {
+        let root = temp_dir("supersede");
+        let form = custom("decision");
+        Store::create_pocket(&root, "lab", "", "", &["decision"]).unwrap();
+        let (lab, _) = Store::open_pocket(&root, "lab").unwrap();
+        let first = lab.remember_custom(form, |_| Ok(parts("first", vec![]))).unwrap();
+        let second = lab
+            .supersede_custom(first.id, |before, lookup| {
+                assert_eq!(before.id, first.id);
+                // the node being replaced is not a valid target for its replacement
+                assert_eq!(lookup(first.id), Some(("decision".to_string(), false)));
+                Ok(parts("second", vec![]))
+            })
+            .unwrap();
+        assert_eq!((second.supersedes, second.form, second.status), (Some(first.id), form, NodeStatus::Active));
+        let all = lab.load_all_nodes().unwrap();
+        assert_eq!(all[&first.id].status, NodeStatus::Superseded);
+        // a superseded node cannot be superseded again; a missing one is not found
+        assert_eq!(lab.supersede_custom(first.id, |_, _| Ok(parts("x", vec![]))).unwrap_err(), "cannot supersede non-active node");
+        assert_eq!(lab.supersede_custom(99, |_, _| Ok(parts("x", vec![]))).unwrap_err(), "node 99 not found");
+        // the caller's refusal comes back and nothing is written
+        assert_eq!(lab.supersede_custom(second.id, |_, _| Err("nope".into())).unwrap_err(), "nope");
+        assert_eq!(lab.load_all_nodes().unwrap().len(), 2);
+        // the Memory Pocket has none, and read-only refuses
+        let memory = Store::open(&root).unwrap();
+        assert_eq!(memory.supersede_custom(1, |_, _| Ok(parts("x", vec![]))).unwrap_err(), "form is not attached to this pocket");
+        Store::update_pocket_meta(&root, "lab", |m| m.mode = PocketMode::ReadOnly).unwrap();
+        assert_eq!(lab.supersede_custom(second.id, |_, _| Ok(parts("x", vec![]))).unwrap_err(), "pocket is read-only");
     }
 }

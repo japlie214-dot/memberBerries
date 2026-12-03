@@ -591,7 +591,7 @@ fn production_shape(list: &[usize], g: &Graph) -> Vec<usize> {
                     }
                 }
             }
-            Form::Topic => {}
+            Form::Topic | Form::Custom(_) => {}
         }
     }
     out.truncate(PROD_MAX);

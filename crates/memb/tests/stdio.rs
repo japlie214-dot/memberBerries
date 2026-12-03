@@ -183,7 +183,15 @@ fn unified_graph_requires_consent_for_mutations() {
             "curator_preview",
             "curator_apply",
             "scroll_chunk_read",
-            "retract"
+            "retract",
+            "create_pocket",
+            "list_pockets",
+            "update_pocket",
+            "delete_pocket",
+            "define_form",
+            "describe_form",
+            "update_form",
+            "delete_form"
         ]
     );
     assert_eq!(
@@ -773,8 +781,10 @@ fn fact_is_a_node_form_the_old_name_still_works_and_validation_errors_say_what_i
     // The schema offers fact and still lists the old name; the description states the parent rules.
     let tools = client.rpc("tools/list", json!({}));
     let remember = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "remember").unwrap();
-    let kinds = remember["inputSchema"]["properties"]["form"]["enum"].as_array().unwrap();
-    assert!(kinds.contains(&json!("fact")) && kinds.contains(&json!("knowledge")));
+    let form_schema = &remember["inputSchema"]["properties"]["form"];
+    assert_eq!(form_schema["type"], "string", "the form is any form attached to the pocket");
+    let form_text = form_schema["description"].as_str().unwrap();
+    assert!(form_text.contains("fact") && form_text.contains("knowledge"));
     let description = remember["description"].as_str().unwrap();
     assert!(description.contains("`fact`") && description.contains("edges to topic nodes"));
 
