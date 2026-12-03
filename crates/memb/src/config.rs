@@ -132,16 +132,28 @@ pub struct Retrieval {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Pockets {
+    /// Whether custom pockets and the pocket and form tools work at all. `false` is the persistent
+    /// twin of `MEMB_POCKETS=0`. The Memory Pocket is not affected.
+    pub enabled: bool,
     /// Whether the tools `create_pocket` and `define_form` work.
     pub allow_agent_create: bool,
     /// Whether the tools `delete_pocket` and `delete_form` work. A deleted pocket goes to the
     /// trash folder first.
     pub allow_agent_delete: bool,
+    /// Custom pockets the owner has switched off (ids). The persistent twin of `MEMB_POCKET_OFF`;
+    /// `memb pocket disable` and `enable` edit this list.
+    pub off: Vec<String>,
+    /// Custom pockets the owner has made read-only (ids); `memb pocket read-only` and
+    /// `read-write` edit this list.
+    pub read_only: Vec<String>,
+    /// Days a pocket stays in the trash before `memb doctor` reports it as past retention.
+    /// memb never purges by itself: `memb pocket purge` is the only way an entry is removed.
+    pub trash_days: u32,
 }
 
 impl Default for Pockets {
     fn default() -> Self {
-        Self { allow_agent_create: true, allow_agent_delete: true }
+        Self { enabled: true, allow_agent_create: true, allow_agent_delete: true, off: Vec::new(), read_only: Vec::new(), trash_days: 30 }
     }
 }
 
@@ -418,6 +430,13 @@ impl Config {
         }
         within("retrieval.edge_boost", r.edge_boost, 0.0, 1.0)?;
         within("retrieval.edge_fill", r.edge_fill, 0.0, 1.0)?;
+        let p = &self.pockets;
+        within("pockets.trash_days", p.trash_days, 1, 3650)?;
+        for (key, ids) in [("pockets.off", &p.off), ("pockets.read_only", &p.read_only)] {
+            if ids.len() > memb_store::MAX_POCKETS || ids.iter().any(|id| memb_store::check_pocket_id(id).is_err()) {
+                return Err(format!("{key}: at most {} pocket ids (a to z, 0 to 9 and -, starting with a letter)", memb_store::MAX_POCKETS));
+            }
+        }
         let d = &self.scheduler;
         within("scheduler.routine_wib_hour", d.routine_wib_hour, 0, 23)?;
         within("scheduler.routine_wib_minute", d.routine_wib_minute, 0, 59)?;
@@ -744,6 +763,45 @@ model = \"m;DROP\"
                 }
             }
         });
+    }
+
+    #[test]
+    fn the_pockets_switches_default_to_everything_on_and_are_checked() {
+        let d = Config::default();
+        assert_eq!((d.pockets.enabled, d.pockets.allow_agent_create, d.pockets.allow_agent_delete, d.pockets.trash_days), (true, true, true, 30));
+        assert!(d.pockets.off.is_empty() && d.pockets.read_only.is_empty());
+        let c = Config::parse("[pockets]
+enabled = false
+off = [\"lab\", \"kit\"]
+read_only = [\"notes\"]
+trash_days = 7
+").unwrap();
+        assert_eq!((c.pockets.enabled, c.pockets.off.clone(), c.pockets.read_only.clone(), c.pockets.trash_days), (false, vec!["lab".to_string(), "kit".to_string()], vec!["notes".to_string()], 7));
+        // the Memory Pocket is not a custom pocket and cannot be listed; neither can anything that is not an id
+        for bad in [
+            "off = [\"memory\"]",
+            "off = [\"Lab\"]",
+            "off = [\"a b\"]",
+            "off = [\"../x\"]",
+            "read_only = [\"\"]",
+            "read_only = [\"con\"]",
+            "trash_days = 0",
+            "trash_days = 4000",
+            "enabled = 3",
+        ] {
+            assert!(Config::parse(&format!("[pockets]
+{bad}
+")).is_err(), "{bad}");
+        }
+        let too_many = (0..17).map(|i| format!("\"p{i}\"")).collect::<Vec<_>>().join(", ");
+        assert!(Config::parse(&format!("[pockets]
+off = [{too_many}]
+")).is_err(), "more than 16 ids");
+        // a refusal names the key and never repeats what was written
+        let e = Config::parse("[pockets]
+off = [\"SECRET-ID-123\"]
+").unwrap_err();
+        assert!(e.contains("pockets.off") && !e.contains("SECRET-ID-123"), "{e}");
     }
 
     #[test]

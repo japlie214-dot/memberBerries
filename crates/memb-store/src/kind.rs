@@ -105,7 +105,7 @@ pub fn classify(error: &str) -> ErrorKind {
     {
         return ErrorKind::Invalid;
     }
-    if m == "no such pocket" {
+    if m == "no such pocket" || m == "no such trash entry" {
         return ErrorKind::NotFound;
     }
     if ((m.starts_with("node ") || m.starts_with("revision ")) && m.ends_with(" not found"))
@@ -357,6 +357,9 @@ mod tests {
             ("a pocket with that id already exists", ErrorKind::Invalid),
             ("pocket title or description is too long or has control characters", ErrorKind::Invalid),
             ("no such pocket", ErrorKind::NotFound),
+            ("no such trash entry", ErrorKind::NotFound),
+            ("create data dir: the trash entry cannot be removed", ErrorKind::DataFolder),
+            ("create data dir: the pocket folder cannot be restored from the trash", ErrorKind::DataFolder),
             ("the pockets folder is not a plain folder", ErrorKind::DataFolder),
             ("create data dir: the memb data folder does not exist", ErrorKind::DataFolder),
             ("open lock file: the pockets admin lock cannot be opened", ErrorKind::DataFolder),

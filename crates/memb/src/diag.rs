@@ -452,11 +452,64 @@ pub fn doctor(root: &Path, config: &Result<Config, String>, store: Option<&Store
         }
         Err(_) => checks.push(Check::new("config", Status::Fail, "config.toml is not valid (run any memb command to see which setting)")),
     }
+    if let Ok(cfg) = config {
+        checks.extend(pocket_checks(root, cfg, now_ms));
+    }
     checks.push(resource_check());
     checks.push(hook_files_check(config.as_ref().map_or(true, |c| c.scroll.capture)));
     checks.push(scheduled_task_check());
     checks.push(error_log_check(root));
     checks
+}
+
+/// The size in bytes of a folder tree, without following links (a link counts as itself).
+fn tree_size(path: &Path, depth: u32) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
+    if !meta.is_dir() || meta.file_type().is_symlink() || depth == 0 {
+        return if meta.is_file() { meta.len() } else { 0 };
+    }
+    std::fs::read_dir(path).map_or(0, |entries| entries.flatten().map(|e| tree_size(&e.path(), depth - 1)).sum())
+}
+
+/// The switches, the custom pockets and forms, and the trash (T062 P4). Counts come from folder
+/// names and the form registry; no pocket is opened and no node is read, so a switched-off or
+/// busy pocket costs nothing. (The per-pocket lines and the index check are P5.)
+pub fn pocket_checks(root: &Path, cfg: &Config, now_ms: u64) -> Vec<Check> {
+    let sw = crate::switches::Switches::from_config(cfg);
+    let mut out = Vec::new();
+    let off = sw.is_all_off() || sw.pockets_off_reason().is_some();
+    out.push(Check::new("switches", if off { Status::Warn } else { Status::Info }, sw.lines().join("; ")));
+    let pockets = memb_store::pocket_ids(root);
+    let forms = memb_forms::Registry::at(root).and_then(|r| r.list());
+    let trash = memb_store::trash_entries(root);
+    let (Ok(pockets), Ok(forms), Ok(trash)) = (&pockets, &forms, &trash) else {
+        out.push(Check::new("pockets", Status::Fail, "the pockets folder, the form registry or the trash cannot be read (memb.log may say more)"));
+        return out;
+    };
+    let custom_forms = forms.iter().filter(|f| !f.builtin).count();
+    out.push(Check::new(
+        "pockets",
+        Status::Info,
+        format!(
+            "{} custom pocket(s) of {} allowed, {custom_forms} custom form(s) of {} allowed",
+            pockets.len(),
+            memb_store::MAX_POCKETS,
+            memb_forms::MAX_CUSTOM_FORMS
+        ),
+    ));
+    if trash.is_empty() {
+        out.push(Check::new("pocket trash", Status::Info, "empty"));
+    } else {
+        let keep_ms = u64::from(cfg.pockets.trash_days) * 86_400_000;
+        let expired = trash.iter().filter(|e| e.deleted_ms().is_some_and(|t| now_ms.saturating_sub(t) >= keep_ms)).count();
+        let size: u64 = tree_size(&root.join("pockets").join(".trash"), 8);
+        let mut line = format!("{} entr{}, {} KiB; `memb pocket trash` lists them, `memb pocket restore` brings one back", trash.len(), if trash.len() == 1 { "y" } else { "ies" }, size / 1024);
+        if expired > 0 {
+            line.push_str(&format!("; {expired} past the {}-day retention: `memb pocket purge --expired` removes them for good (memb never does by itself)", cfg.pockets.trash_days));
+        }
+        out.push(Check::new("pocket trash", if expired > 0 { Status::Warn } else { Status::Info }, line));
+    }
+    out
 }
 
 #[cfg(test)]

@@ -196,9 +196,17 @@ const KEYS: &[(&str, Getter)] = &[
     ("retrieval.edge_boost", |c: &Config| c.retrieval.edge_boost.to_string()),
     ("retrieval.edge_fill", |c: &Config| c.retrieval.edge_fill.to_string()),
     ("retrieval.edge_text", |c: &Config| c.retrieval.edge_text.to_string()),
+    ("pockets.enabled", |c: &Config| c.pockets.enabled.to_string()),
     ("pockets.allow_agent_create", |c: &Config| c.pockets.allow_agent_create.to_string()),
     ("pockets.allow_agent_delete", |c: &Config| c.pockets.allow_agent_delete.to_string()),
+    ("pockets.off", |c: &Config| ids_literal(&c.pockets.off)),
+    ("pockets.read_only", |c: &Config| ids_literal(&c.pockets.read_only)),
+    ("pockets.trash_days", |c: &Config| c.pockets.trash_days.to_string()),
 ];
+
+fn ids_literal(ids: &[String]) -> String {
+    format!("[{}]", ids.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(", "))
+}
 
 /// Settings that were renamed: the old spelling is still accepted by `memb config` and in config.toml.
 const KEY_ALIASES: &[(&str, &str)] = &[("storage.max_notes", "storage.max_nodes")];
@@ -423,6 +431,32 @@ fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
 pub const CONFIG_USAGE: &str = "Usage: memb config list | memb config get <section.key> | memb config set <section.key> <value> | memb config unset <section.key> | memb config path";
 
 /// `memb config ...`: validated reads and writes of config.toml. Returns the exit code.
+/// Changes a list of pocket ids in config.toml (`pockets.off` or `pockets.read_only`) the way
+/// `memb config set` does: the comments stay, the whole file must still be valid, and nothing is
+/// written when it is not. `memb pocket disable`, `enable`, `read-only` and `read-write` use it.
+pub fn edit_config_ids(root: &Path, key: &str, change: impl FnOnce(&mut Vec<String>)) -> Result<Vec<String>, String> {
+    let path = root.join("config.toml");
+    let text = match std::fs::read(&path) {
+        Ok(bytes) => String::from_utf8(bytes).map_err(|_| "config.toml is not UTF-8".to_string())?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => generated_config(),
+        Err(_) => return Err("config.toml cannot be read".to_string()),
+    };
+    let cfg = Config::parse(&text)?;
+    let mut ids = match key {
+        "pockets.off" => cfg.pockets.off.clone(),
+        "pockets.read_only" => cfg.pockets.read_only.clone(),
+        _ => return Err("not a list of pocket ids".into()),
+    };
+    change(&mut ids);
+    ids.sort();
+    ids.dedup();
+    let edited = set_key(&text, key, &ids_literal(&ids))?;
+    Config::parse(&edited).map_err(|e| format!("{key} not changed: {e}"))?;
+    std::fs::create_dir_all(root).map_err(|_| "cannot create the data folder".to_string())?;
+    write_atomically(&path, &edited)?;
+    Ok(ids)
+}
+
 pub fn run_config(root: &Path, args: &[String]) -> i32 {
     let path = root.join("config.toml");
     let current = || -> Result<String, String> {
@@ -1369,7 +1403,7 @@ fn walk(path: &Path, keep: &[PathBuf]) -> Result<(), String> {
 
 /// THE delete function of `uninstall`: remove `path` (a file, a folder tree, or a link as a link)
 /// after `guard` has accepted it as part of `boundary`.
-fn safe_remove(boundary: &Path, path: &Path, keep: &[PathBuf]) -> Result<(), String> {
+pub(crate) fn safe_remove(boundary: &Path, path: &Path, keep: &[PathBuf]) -> Result<(), String> {
     guard(boundary, path)?;
     walk(path, keep)
 }

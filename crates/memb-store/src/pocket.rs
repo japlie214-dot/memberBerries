@@ -413,10 +413,44 @@ pub enum FormUse {
     Attached { pocket: String, trashed: bool },
     /// A pocket (or a trashed pocket) holds nodes of the form (all statuses).
     Nodes { pocket: String, trashed: bool, count: usize },
+    /// A pocket the owner switched off is not read (nothing in it is counted), so whether it
+    /// holds nodes of the form is unknown: the form counts as in use.
+    Switched { pocket: String },
 }
 
 fn trash_dir(data_root: &Path) -> PathBuf {
     pockets_dir(data_root).join(TRASH_DIR)
+}
+
+impl TrashEntry {
+    /// When the pocket was moved to the trash (milliseconds since the Unix epoch), from the
+    /// timestamp in the entry's name.
+    pub fn deleted_ms(&self) -> Option<u64> {
+        let (_, stamp) = self.name.rsplit_once('-')?;
+        parse_stamp(stamp)
+    }
+}
+
+/// The inverse of `utc_stamp`: `YYYYMMDDTHHMMSSZ` to milliseconds since the Unix epoch.
+fn parse_stamp(stamp: &str) -> Option<u64> {
+    let b = stamp.as_bytes();
+    if b.len() != 16 || b[8] != b'T' || b[15] != b'Z' || !b[..8].iter().chain(&b[9..15]).all(u8::is_ascii_digit) {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| stamp[r].parse::<i64>().ok();
+    let (y, m, d) = (num(0..4)?, num(4..6)?, num(6..8)?);
+    let (hh, mm, ss) = (num(9..11)?, num(11..13)?, num(13..15)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86_400 + hh * 3600 + mm * 60 + ss).ok().map(|s| s * 1000)
 }
 
 /// `YYYYMMDDTHHMMSSZ` for a time in milliseconds since the Unix epoch.
@@ -591,10 +625,80 @@ impl Store {
         Ok(TrashEntry { name, id: id.to_owned() })
     }
 
+    /// Brings a pocket back from the trash (`memb pocket restore`, the owner's command; no tool
+    /// does this). `entry` is the trash folder name (`<id>-<UTC timestamp>`). Refused: an entry
+    /// that is not in the trash, an id that is taken again, the 16-pocket limit, a pocket whose
+    /// record is damaged, a link where a folder should be. The folder is renamed back under the
+    /// exclusive admin lock, so nothing can open the id meanwhile.
+    pub fn restore_pocket(data_root: &Path, entry: &str) -> Result<PocketMeta, String> {
+        if !data_root.is_absolute() {
+            return Err("MEMB_DATA_DIR must be an absolute path".into());
+        }
+        let pockets = pockets_dir(data_root);
+        if !plain_folder(&pockets)? {
+            return Err("no such trash entry".into());
+        }
+        let _admin = admin_lock(&pockets, true)?;
+        let Some(found) = trash_entries(data_root)?.into_iter().find(|e| e.name == entry) else {
+            return Err("no such trash entry".into());
+        };
+        let from = trash_dir(data_root).join(&found.name);
+        let to = pockets.join(&found.id);
+        if fs::symlink_metadata(&to).is_ok() {
+            return Err("a pocket with that id already exists".into());
+        }
+        if pocket_ids(data_root)?.len() >= MAX_POCKETS {
+            return Err(format!("pocket limit reached ({MAX_POCKETS})"));
+        }
+        {
+            let mut store = Store::open(&from)?;
+            store.pocket = found.id.clone();
+            let meta = store.pocket_meta()?.ok_or("pocket metadata is damaged")?;
+            if meta.id != found.id {
+                return Err("pocket metadata is damaged".into());
+            }
+        }
+        fs::rename(&from, &to).map_err(|_| "create data dir: the pocket folder cannot be restored from the trash".to_string())?;
+        let mut store = Store::open(&to)?;
+        store.pocket = found.id.clone();
+        store.pocket_meta()?.ok_or_else(|| "pocket metadata is damaged".to_string())
+    }
+
+    /// Removes one entry of the trash for good (`memb pocket purge`, the owner's command; no tool
+    /// does this). Only a plain folder that `trash_entries` lists is removed, under the exclusive
+    /// admin lock; a link inside it is removed as a link and never followed (`remove_dir_all` does
+    /// not cross one). Nothing outside `pockets/.trash/<entry>/` is touched.
+    pub fn purge_trash_entry(data_root: &Path, entry: &str) -> Result<(), String> {
+        if !data_root.is_absolute() {
+            return Err("MEMB_DATA_DIR must be an absolute path".into());
+        }
+        let pockets = pockets_dir(data_root);
+        if !plain_folder(&pockets)? {
+            return Err("no such trash entry".into());
+        }
+        let _admin = admin_lock(&pockets, true)?;
+        let Some(found) = trash_entries(data_root)?.into_iter().find(|e| e.name == entry) else {
+            return Err("no such trash entry".into());
+        };
+        let folder = trash_dir(data_root).join(&found.name);
+        if !plain_folder(&folder)? {
+            return Err("no such trash entry".into());
+        }
+        fs::remove_dir_all(&folder).map_err(|_| "create data dir: the trash entry cannot be removed".to_string())
+    }
+
     /// Where a form is in use across every pocket and every trashed pocket: attached, or holding
     /// a node of that form (all statuses). `None` means nothing uses it. A pocket that cannot be
     /// read (busy, damaged) is an error, so a delete is refused rather than guessed.
     pub fn form_use(data_root: &Path, form: &str) -> Result<Option<FormUse>, String> {
+        Self::form_use_skipping(data_root, form, &[])
+    }
+
+    /// `form_use` that does not read the nodes of the pockets in `switched_off` (the owner's
+    /// switches): their attached list still counts, and a pocket that does not have the form
+    /// attached makes the form count as in use (`FormUse::Switched`), because what it holds is
+    /// not looked at.
+    pub fn form_use_skipping(data_root: &Path, form: &str, switched_off: &[String]) -> Result<Option<FormUse>, String> {
         let check = |store: &Store, meta: &PocketMeta, pocket: &str, trashed: bool| -> Result<Option<FormUse>, String> {
             if meta.attached.iter().any(|a| a == form) {
                 return Ok(Some(FormUse::Attached { pocket: pocket.to_owned(), trashed }));
@@ -604,6 +708,12 @@ impl Store {
         };
         for id in pocket_ids(data_root)? {
             let (store, meta) = Store::open_pocket(data_root, &id)?;
+            if switched_off.contains(&id) {
+                if meta.attached.iter().any(|a| a == form) {
+                    return Ok(Some(FormUse::Attached { pocket: id, trashed: false }));
+                }
+                return Ok(Some(FormUse::Switched { pocket: id }));
+            }
             if let Some(found) = check(&store, &meta, &id, false)? {
                 return Ok(Some(found));
             }
@@ -916,6 +1026,97 @@ mod admin_tests {
         }
         #[cfg(unix)]
         std::os::unix::fs::symlink(to, at).unwrap();
+    }
+
+    #[test]
+    fn stamps_parse_back_to_the_same_time() {
+        for ms in [0u64, 951_782_400_000, 1_700_000_000_000, 1_798_761_599_000, 4_102_444_799_000] {
+            assert_eq!(parse_stamp(&utc_stamp(ms)), Some(ms), "{ms}");
+        }
+        for bad in ["", "20231114T221320", "20231114X221320Z", "20231314T221320Z", "20231114T251320Z", "2023111aT221320Z", "20231114T221320Zz"] {
+            assert_eq!(parse_stamp(bad), None, "{bad}");
+        }
+        let e = TrashEntry { name: "lab-20231114T221320Z".into(), id: "lab".into() };
+        assert_eq!(e.deleted_ms(), Some(1_700_000_000_000));
+    }
+
+    #[test]
+    fn restore_brings_the_whole_pocket_back_and_refuses_what_it_must() {
+        let root = temp_dir("restore");
+        Store::create_pocket(&root, "lab", "Lab", "scratch", &ALL).unwrap();
+        let (store, _) = Store::open_pocket(&root, "lab").unwrap();
+        let topic = store.remember(topic("Anchor")).unwrap();
+        drop(store);
+        let entry = Store::delete_pocket(&root, "lab", 1).unwrap();
+        assert_eq!(Store::open_pocket(&root, "lab").unwrap_err(), "no such pocket");
+        // not an entry, a path trick, an id instead of an entry name
+        for bad in ["nope", "lab", "..", "lab-20231114T221320Z", "../lab"] {
+            assert_eq!(Store::restore_pocket(&root, bad).unwrap_err(), "no such trash entry", "{bad}");
+        }
+        // the id was taken again meanwhile: refused, the entry stays
+        Store::create_pocket(&root, "lab", "Other", "", &[]).unwrap();
+        assert_eq!(Store::restore_pocket(&root, &entry.name).unwrap_err(), "a pocket with that id already exists");
+        assert_eq!(trash_entries(&root).unwrap().len(), 1);
+        fs::remove_dir_all(root.join("pockets/lab")).unwrap();
+        let meta = Store::restore_pocket(&root, &entry.name).unwrap();
+        assert_eq!((meta.id.as_str(), meta.title.as_str()), ("lab", "Lab"));
+        assert!(trash_entries(&root).unwrap().is_empty());
+        let (store, _) = Store::open_pocket(&root, "lab").unwrap();
+        assert_eq!(store.inspect(topic.id).unwrap().unwrap().title, "Anchor", "the nodes came back");
+    }
+
+    #[test]
+    fn restore_respects_the_pocket_limit() {
+        let root = temp_dir("restore_limit");
+        Store::create_pocket(&root, "lab", "", "", &[]).unwrap();
+        let entry = Store::delete_pocket(&root, "lab", 0).unwrap();
+        for i in 0..MAX_POCKETS {
+            Store::create_pocket(&root, &format!("p{i}"), "", "", &[]).unwrap();
+        }
+        assert_eq!(Store::restore_pocket(&root, &entry.name).unwrap_err(), format!("pocket limit reached ({MAX_POCKETS})"));
+        assert_eq!(trash_entries(&root).unwrap().len(), 1, "a refused restore leaves the entry");
+    }
+
+    #[test]
+    fn purge_removes_only_the_named_entry_and_never_follows_a_link() {
+        let root = temp_dir("purge");
+        let outside = temp_dir("purge_outside");
+        fs::write(outside.join("keep.txt"), "must survive").unwrap();
+        Store::create_pocket(&root, "lab", "", "", &[]).unwrap();
+        Store::create_pocket(&root, "other", "", "", &[]).unwrap();
+        let a = Store::delete_pocket(&root, "lab", 0).unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        let b = Store::delete_pocket(&root, "other", 0).unwrap();
+        assert_ne!(a.name, b.name);
+        // a link inside the entry: removed as a link, its target untouched
+        link(&root.join("pockets").join(".trash").join(&a.name).join("sneaky"), &outside);
+        for bad in ["nope", "..", "lab", "../lab", &format!("{}/x", a.name)] {
+            assert_eq!(Store::purge_trash_entry(&root, bad).unwrap_err(), "no such trash entry", "{bad}");
+        }
+        Store::purge_trash_entry(&root, &a.name).unwrap();
+        assert!(outside.join("keep.txt").is_file(), "a purge must not follow a link out of the entry");
+        let left = trash_entries(&root).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].name, b.name, "the other entry is untouched");
+    }
+
+    #[test]
+    fn a_switched_off_pocket_is_not_read_and_keeps_its_form_in_use() {
+        let root = temp_dir("form_skip");
+        Store::create_pocket(&root, "lab", "", "", &["topic"]).unwrap();
+        Store::create_pocket(&root, "quiet", "", "", &[]).unwrap();
+        // nothing skipped: the form `essay` is not used anywhere
+        assert_eq!(Store::form_use_skipping(&root, "essay", &[]).unwrap(), None);
+        // a skipped pocket cannot be checked, so the form counts as in use
+        assert_eq!(
+            Store::form_use_skipping(&root, "essay", &["quiet".to_string()]).unwrap(),
+            Some(FormUse::Switched { pocket: "quiet".into() })
+        );
+        // a skipped pocket that has the form attached says so
+        assert_eq!(
+            Store::form_use_skipping(&root, "topic", &["lab".to_string()]).unwrap(),
+            Some(FormUse::Attached { pocket: "lab".into(), trashed: false })
+        );
     }
 
     #[test]

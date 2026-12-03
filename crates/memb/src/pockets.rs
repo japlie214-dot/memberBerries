@@ -8,6 +8,7 @@
 //! text is echoed, except that `describe_form` returns a form's own instruction, labelled as
 //! untrusted text written by whoever defined the form.
 
+use crate::switches::Switches;
 use memb_core::{reject_secrets, Draft, Edge, EdgeSpec, NodePatch, MAX_EDGES};
 use memb_forms::{validate_node, FormDef, FormNodeInput, Registry, StoredForm, TargetInfo, MAX_CUSTOM_FORMS};
 use memb_store::{
@@ -201,20 +202,32 @@ struct Row {
     usage: Option<PocketUsage>,
     /// `on`, `off`, `busy` or `damaged`.
     state: &'static str,
+    /// Why it is off or read-only when the owner's layer says so.
+    off_by: Option<&'static str>,
+    read_only_by: Option<&'static str>,
 }
 
-fn rows(root: &Path) -> Result<Vec<Row>, String> {
+/// The pockets and their state. A pocket the owner switched off is opened for its record only:
+/// its nodes are not read or counted.
+fn rows(root: &Path, sw: &Switches) -> Result<Vec<Row>, String> {
     let mut out = Vec::new();
     for id in pocket_ids(root)? {
+        let off_by = sw.pocket_off_reason(&id);
+        let read_only_by = sw.pocket_read_only_reason(&id);
+        if off_by.is_some() {
+            let meta = Store::open_pocket(root, &id).ok().map(|(_, m)| m);
+            out.push(Row { id, meta, usage: None, state: "off", off_by, read_only_by });
+            continue;
+        }
         let row = match Store::open_pocket(root, &id) {
-            Err(e) => Row { id, meta: None, usage: None, state: if classify(&e) == ErrorKind::Busy { "busy" } else { "damaged" } },
+            Err(e) => Row { id, meta: None, usage: None, state: if classify(&e) == ErrorKind::Busy { "busy" } else { "damaged" }, off_by, read_only_by },
             Ok((store, meta)) if !meta.enabled => {
                 let _ = store;
-                Row { id, meta: Some(meta), usage: None, state: "off" }
+                Row { id, meta: Some(meta), usage: None, state: "off", off_by, read_only_by }
             }
             Ok((store, meta)) => match store.usage() {
-                Ok(usage) => Row { id, meta: Some(meta), usage: Some(usage), state: "on" },
-                Err(e) => Row { id, meta: Some(meta), usage: None, state: if classify(&e) == ErrorKind::Busy { "busy" } else { "damaged" } },
+                Ok(usage) => Row { id, meta: Some(meta), usage: Some(usage), state: "on", off_by, read_only_by },
+                Err(e) => Row { id, meta: Some(meta), usage: None, state: if classify(&e) == ErrorKind::Busy { "busy" } else { "damaged" }, off_by, read_only_by },
             },
         };
         out.push(row);
@@ -234,15 +247,20 @@ fn row_json(r: &Row) -> Value {
     if let Some(meta) = &r.meta {
         v["title"] = json!(meta.title);
         v["description"] = json!(meta.description);
-        v["mode"] = json!(mode_word(meta.mode));
+        v["mode"] = json!(if r.read_only_by.is_some() { "read-only" } else { mode_word(meta.mode) });
         v["attached"] = json!(meta.attached);
     }
     if let Some(u) = &r.usage {
         v["nodes"] = json!(u.total);
         v["active"] = json!(u.active);
     }
-    if r.state == "off" {
+    if let Some(why) = r.off_by {
+        v["off_reason"] = json!(why);
+    } else if r.state == "off" {
         v["off_reason"] = json!("the pocket's own setting (enabled is false)");
+    }
+    if let Some(why) = r.read_only_by {
+        v["mode_reason"] = json!(why);
     }
     v
 }
@@ -294,10 +312,11 @@ fn attachable(tool: &str, root: &Path, names: &[String]) -> Result<(), Cow<'stat
     Ok(())
 }
 
-pub fn call(name: &str, mut args: Map<String, Value>, root: &Path, memory: &Store, gate: &Gate) -> Reply {
+pub fn call(name: &str, mut args: Map<String, Value>, root: &Path, memory: &Store, sw: &Switches) -> Reply {
+    let gate = sw.gate();
     match name {
-        "list_pockets" => list_pockets(root, memory, &mut args),
-        "describe_form" => describe_form(root, &mut args),
+        "list_pockets" => list_pockets(root, memory, &mut args, sw),
+        "describe_form" => describe_form(root, &mut args, sw),
         "create_pocket" => {
             confirmed(&mut args)?;
             if !gate.allow_create {
@@ -325,14 +344,14 @@ pub fn call(name: &str, mut args: Map<String, Value>, root: &Path, memory: &Stor
         }
         "update_form" => {
             confirmed(&mut args)?;
-            update_form(root, &mut args)
+            update_form(root, &mut args, sw)
         }
         "delete_form" => {
             confirmed(&mut args)?;
             if !gate.allow_delete {
                 return Err(fixed(DELETE_OFF));
             }
-            delete_form(root, &mut args)
+            delete_form(root, &mut args, sw)
         }
         _ => Err(shape()),
     }
@@ -355,15 +374,19 @@ fn create_pocket(root: &Path, args: &mut Map<String, Value>) -> Reply {
     Ok(json!({"pocket": meta.id, "title": meta.title, "description": meta.description, "state": "on", "mode": mode_word(meta.mode), "attached": meta.attached}))
 }
 
-fn list_pockets(root: &Path, memory: &Store, args: &mut Map<String, Value>) -> Reply {
+fn list_pockets(root: &Path, memory: &Store, args: &mut Map<String, Value>, sw: &Switches) -> Reply {
     let id = take_string(args, "id")?;
     no_more(args)?;
     let trashed = trash_entries(root).map_err(|e| store_err("list_pockets", root, e))?;
-    let all = rows(root).map_err(|e| store_err("list_pockets", root, e))?;
+    let all = rows(root, sw).map_err(|e| store_err("list_pockets", root, e))?;
     let Some(id) = id else {
         let mut pockets = vec![memory_json(memory)];
         pockets.extend(all.iter().map(row_json));
-        return Ok(json!({"pockets": pockets, "trashed": trashed.len()}));
+        let mut reply = json!({"pockets": pockets, "trashed": trashed.len()});
+        if let Some(why) = sw.pockets_off_reason() {
+            reply["custom_pockets_off"] = json!(why);
+        }
+        return Ok(reply);
     };
     if id == MEMORY_POCKET {
         let mut v = memory_json(memory);
@@ -502,11 +525,11 @@ fn define_form(root: &Path, args: &mut Map<String, Value>) -> Reply {
     Ok(json!({"form": stored.def.name, "version": stored.version, "changes": ["new form"], "attached_to": []}))
 }
 
-fn describe_form(root: &Path, args: &mut Map<String, Value>) -> Reply {
+fn describe_form(root: &Path, args: &mut Map<String, Value>, sw: &Switches) -> Reply {
     let name = take_string(args, "form")?;
     no_more(args)?;
     let reg = registry(root)?;
-    let all = rows(root).map_err(|e| store_err("describe_form", root, e))?;
+    let all = rows(root, sw).map_err(|e| store_err("describe_form", root, e))?;
     let used_by = |form: &str| -> Vec<Value> {
         all.iter()
             .filter_map(|r| {
@@ -613,7 +636,7 @@ fn render_template(f: &StoredForm, pockets: &[Value]) -> String {
     out
 }
 
-fn update_form(root: &Path, args: &mut Map<String, Value>) -> Reply {
+fn update_form(root: &Path, args: &mut Map<String, Value>, sw: &Switches) -> Reply {
     let name = take_string(args, "name")?.ok_or_else(shape)?;
     let retired = take_bool(args, "retired")?;
     let has_def = args.contains_key("definition");
@@ -645,7 +668,7 @@ fn update_form(root: &Path, args: &mut Map<String, Value>) -> Reply {
         }
     }
     let current = reg.get(&name).map_err(|e| form_err("update_form", root, e))?.ok_or_else(|| fixed(NO_SUCH_FORM))?;
-    let applies: Vec<Value> = rows(root)
+    let applies: Vec<Value> = rows(root, sw)
         .map_err(|e| store_err("update_form", root, e))?
         .iter()
         .filter(|r| r.meta.as_ref().is_some_and(|m| m.attached.contains(&name)))
@@ -654,7 +677,7 @@ fn update_form(root: &Path, args: &mut Map<String, Value>) -> Reply {
     Ok(json!({"form": name, "version": version.unwrap_or(current.version), "retired": current.retired, "changes": changes, "applies_to": applies}))
 }
 
-fn delete_form(root: &Path, args: &mut Map<String, Value>) -> Reply {
+fn delete_form(root: &Path, args: &mut Map<String, Value>, sw: &Switches) -> Reply {
     let name = take_string(args, "name")?.ok_or_else(shape)?;
     no_more(args)?;
     if memb_core::RESERVED_FORM_NAMES.contains(&name.as_str()) {
@@ -665,11 +688,13 @@ fn delete_form(root: &Path, args: &mut Map<String, Value>) -> Reply {
     }
     let versions = registry(root)?
         .delete(&name, |n| {
-            Ok(Store::form_use(root, n)?.map(|u| match u {
+            let off = sw.switched_off_among(&pocket_ids(root)?);
+            Ok(Store::form_use_skipping(root, n, &off)?.map(|u| match u {
                 FormUse::Attached { pocket, trashed: false } => format!("form \"{n}\" is attached to pocket \"{pocket}\""),
                 FormUse::Attached { trashed: true, .. } => format!("form \"{n}\" is attached to a pocket in the trash"),
                 FormUse::Nodes { pocket, trashed: false, count } => format!("form \"{n}\" is used by {count} nodes in pocket \"{pocket}\""),
                 FormUse::Nodes { trashed: true, count, .. } => format!("form \"{n}\" is used by {count} nodes in a pocket in the trash"),
+                FormUse::Switched { pocket } => format!("form \"{n}\" may be in use: pocket \"{pocket}\" is switched off, so what it holds is not checked; switch it on first"),
             }))
         })
         .map_err(|e| form_err_or_store("delete_form", root, e))?;

@@ -90,6 +90,8 @@ fn capture_is_on_by_default_and_every_off_switch_wins() {
     e.run("cc", "prompt-submit", &payload, &[("MEMB_SCROLL_CAPTURE", "0")]);
     e.run("cc", "prompt-submit", &payload, &[("MEMB_SCROLL_CAPTURE", "1"), ("MEMB_NO_MEMORY", "1")]);
     e.run("cc", "prompt-submit", &payload, &[("MEMB_SCROLL_CAPTURE", "1"), ("MEMB_INTERNAL", "1")]);
+    // MEMB_OFF=1 (T062 P4) silences the hook as well, before any store is opened
+    e.run("cc", "prompt-submit", &payload, &[("MEMB_SCROLL_CAPTURE", "1"), ("MEMB_OFF", "1")]);
     let excluded = e.root.to_str().unwrap().to_owned();
     e.run("cc", "prompt-submit", &payload, &[("MEMB_SCROLL_CAPTURE", "1"), ("MEMB_IGNORE_DIRS", &excluded)]);
     // `scroll.capture = false` in config.toml switches it off with the environment unset.

@@ -6,7 +6,7 @@ memb runs without any configuration. To change a limit, put a `config.toml` next
 
 - **Precedence:** an explicit environment variable wins, then the file, then the built-in default.
 - **Strict:** an unknown key, a wrong type, an out-of-range value or a file larger than 64 KiB stops the command (a hook skips its event instead) with a message such as `memb: scroll.max_messages must be within 10..=1000` (or `memb: config.toml is not valid at line 2: invalid type, expected usize`). Messages name the setting (and the line, for a syntax or type error in the file) but never repeat the value you wrote, whether it is text or a number. They may repeat names you wrote: an unknown key, or an environment variable inside a path. A bad file never creates a database.
-- **Applies everywhere:** the MCP server, `memb search`, hooks, `memb daemon` and the other commands all read the same file at start. Restart a running client or daemon after editing.
+- **Applies everywhere:** the MCP server, `memb search`, hooks, `memb daemon` and the other commands all read the same file at start. Restart a running client or daemon after editing. The one exception is the `pockets.*` switches: the MCP server reads them again on every tool call, so `memb pocket disable` or an edit of the file reaches a running server on its next call (a file that cannot be read or is not valid keeps the last values, so a switch is never dropped by a broken edit).
 - **No secrets.** The file is not scanned for credentials.
 - **Paths** may use `%NAME%` environment variables (for example `%LOCALAPPDATA%`); the result must be absolute and an unset variable is an error.
 
@@ -20,8 +20,12 @@ memb runs without any configuration. To change a limit, put a `config.toml` next
 | `scroll.min_prompt_chars` | 100 | 1 to 10000 | Shorter prompts never trigger retrieval. |
 | `scroll.dedup_reset_every_n_chunks` | 7 | 1 to 1000 | A node already injected in a session may be injected again once the session's chunk count crosses the next multiple of this number, which is between 1 and this many new chunks later. |
 | `scroll.ignore_dirs` | none | up to 64 non-empty patterns of at most 512 bytes | A working directory whose normalized, lower-cased path contains a pattern (with `*` removed, so `*/tmp/*` means `/tmp/`; a pattern made only of `*` matches nothing) is never captured or read. `MEMB_IGNORE_DIRS` (absolute directories) is an additional, stricter mechanism; see [Hooks](Hooks.md). |
-| `pockets.allow_agent_create` | true | true or false | Whether the tools `create_pocket` and `define_form` work. With `false` they answer that the owner switched creating off; every other tool is unaffected. |
-| `pockets.allow_agent_delete` | true | true or false | Whether the tools `delete_pocket` and `delete_form` work. A deleted pocket is moved to `pockets\.trash\` in the data folder first, so turning this on does not make a delete permanent. The Memory Pocket and the built-in forms cannot be deleted whatever this says. |
+| `pockets.enabled` | true | true or false | `false` switches every custom pocket off: each call that names one, and each of the tools that create, change or delete pockets and forms, answers `custom pockets are switched off by the owner (config pockets.enabled)`; `list_pockets` and `describe_form` still answer and say so. The Memory Pocket is not affected. The environment twin is `MEMB_POCKETS=0`. |
+| `pockets.allow_agent_create` | true | true or false | Whether the tools `create_pocket` and `define_form` work. With `false` they answer that the owner switched creating off; every other tool is unaffected. Read again on every call. The `memb pocket` and `memb form` commands are the owner's and are not limited by it. |
+| `pockets.allow_agent_delete` | true | true or false | Whether the tools `delete_pocket` and `delete_form` work. A deleted pocket is moved to `pockets\.trash\` in the data folder first, so turning this on does not make a delete permanent. The Memory Pocket and the built-in forms cannot be deleted whatever this says. Read again on every call; the owner's commands are not limited by it. |
+| `pockets.off` | none | up to 16 pocket ids | Custom pockets switched off by you. A call that names one answers `that pocket is switched off by the owner (config pockets.off)`; `list_pockets` still lists it, `off`, with the reason and without a count, and nothing in it is read or counted. An agent cannot undo this (the pocket's own `enabled` is a second layer under it), cannot update or delete the pocket while it is off, and `delete_form` treats a form as possibly in use while a pocket is off. `memb pocket disable <id>` and `enable <id>` edit this list. The environment twin is `MEMB_POCKET_OFF=a,b`. The Memory Pocket cannot be named here. |
+| `pockets.read_only` | none | up to 16 pocket ids | Custom pockets that take no writes: `remember`, `update`, `supersede` and `retract` answer `that pocket is read-only by the owner (config pockets.read_only)`; `search`, `inspect` and `list_pockets` work. `memb pocket read-only <id>` and `read-write <id>` edit this list. |
+| `pockets.trash_days` | 30 | 1 to 3650 | Days a deleted pocket stays in the trash before `memb doctor` reports it as past retention and names `memb pocket purge --expired`. memb never purges by itself: no tool, routine or daemon removes a trash entry. |
 | `retrieval.max_inject_tokens` | 750 | 50 to 8000 | Most text one hook injects into a prompt, counted as 4 bytes a token (750 is 3000 bytes, the whole context including its fixed prefix). Nodes are added best match first; a node that would not fit is left out (and not marked as injected, so it may come on a later prompt). A node larger than the whole budget is never injected. Applies to hooks only. |
 | `retrieval.top_k` | 5 | 1 to 20 | Nodes a search starts from, before the one-hop expansion adds edge targets and the nodes that point at them (at most 8 nodes, or `top_k` if larger). Same as `MEMB_RETRIEVAL_TOP_K`. Applies to hooks, `memb search` and the MCP search tool. |
 | `retrieval.edge_boost` | 0.3 | 0.0 to 1.0 | A candidate passes this share of its score along an arrow to the nodes it points at (an `out` edge, both ends of a `both` edge); never against the arrow, which was measured to lose (evidence/spike-edge-aware-search.md). 0 turns the boost off. Same as `MEMB_RETRIEVAL_EDGE_BOOST`. |
@@ -50,6 +54,19 @@ memb runs without any configuration. To change a limit, put a `config.toml` next
 | `scheduler.idle_sweep_hours` | 24 | 1 to 720 | Scrolls idle longer than this are chunked by the daemon. |
 | `scheduler.idle_sweep_min_messages` | 45 | 1 to 10000, and greater than `scroll.retain_tail` | Smaller scrolls are left alone. |
 | `scheduler.obsidian_mirror_dir` | not set | absolute, existing directory | Where the daemon writes a fresh `mirror-<timestamp>` folder each run. `memb daemon --mirror-out <dir>` overrides it. |
+
+## Switches in the environment
+
+The environment is read by each process (the MCP server reads it at start; it is not re-read while it runs). It wins over the file.
+
+| Variable | Effect |
+|---|---|
+| `MEMB_OFF=1` | Everything is off in that process: every MCP tool answers `memb is switched off by the environment (MEMB_OFF=1)` (the server still starts and speaks the protocol, so a host does not report a crash), the hooks neither capture nor recall and open no store, `memb search`, `memb curate` and `memb routine run-now` refuse, and a `memb daemon` started with it does nothing (one line in its log). The owner's own commands (`memb config`, `memb pocket`, `memb form`, `memb doctor`, `memb uninstall`) are not stopped: they are how you turn things back on. Exactly `1`; any other value changes nothing. |
+| `MEMB_NO_MEMORY=1` | Unchanged and narrow: the Memory Pocket's capture side is off (session capture, hook recall, `scroll_chunk_read`). It does not block any tool and does not touch pockets. |
+| `MEMB_POCKETS=0` | All custom pockets are off, and so are the tools that create, change or delete pockets and forms. The Memory Pocket is not affected. Twin of `pockets.enabled = false`. |
+| `MEMB_POCKET_OFF=a,b` | The listed custom pockets are off (comma-separated ids; an entry that is not a pocket id is ignored). Twin of `pockets.off`. |
+
+Each refusal is one fixed sentence that names the layer that caused it (`MEMB_OFF`, `MEMB_POCKETS`, `MEMB_POCKET_OFF`, `config pockets.enabled`, `config pockets.off`, `config pockets.read_only`), so an agent can tell the user what to change. A pocket's own settings (`update_pocket`'s `enabled` and `mode`) are a second layer that can never undo these.
 
 ## Settings from the original kit that are not accepted
 

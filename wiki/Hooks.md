@@ -8,6 +8,7 @@ Hooks let memb record short rolling "scrolls" of your conversations and, on supp
 |---|---|
 | `MEMB_SCROLL_CAPTURE=0` or `1` | Overrides `scroll.capture` from config.toml for that host: `0` captures nothing, `1` captures even when the file says false. Unset: the config decides (default: on). |
 | `MEMB_NO_MEMORY=1` | Kill switch: the hook exits without reading input. |
+| `MEMB_OFF=1` | The everything-off switch: the hook exits without reading input or opening a store, and so do the MCP tools and the daemon's routine (see [Configuration](Configuration.md#switches-in-the-environment)). |
 | `MEMB_INTERNAL=1` | Set by `memb curate` in the environment of the model command it starts, so that command's own session is never captured (provided its host runs memb's hooks with that environment, which depends on the host and has not been verified). The hook exits without reading input when it is set, and `memb curate` refuses to run when it is set. |
 | `scroll.ignore_dirs` (config.toml) | Patterns such as `*/tmp/*`: a working directory whose lower-cased path contains the pattern (without `*`) is never captured. See [Configuration](Configuration.md). |
 | `MEMB_IGNORE_DIRS` | Absolute directories (OS path separator between them). Prompts from a working directory inside one are not captured. A relative or unresolvable entry disables capture, because the exclusion cannot be trusted. |

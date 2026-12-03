@@ -118,6 +118,7 @@ pub fn is_slash_command(prompt: &str) -> bool {
 
 pub fn is_memory_disabled(cwd: Option<&str>, ignore_dirs: &[String]) -> bool {
     if std::env::var("MEMB_NO_MEMORY").ok().as_deref() == Some("1")
+        || std::env::var("MEMB_OFF").ok().as_deref() == Some("1")
         || std::env::var("MEMB_INTERNAL").ok().as_deref() == Some("1")
     {
         return true;
