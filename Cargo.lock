@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "memb-forms"
-version = "0.26.0"
+version = "0.29.0"
 dependencies = [
  "memb-core",
  "memb-store",

@@ -22,16 +22,24 @@ Every edge declares a direction relative to its node: `out` (from this node to t
 
 Reading never checks edges, so every stored node loads as it is. Writing checks only the node being written: `update` with new `edges` (or `parents`), `remember`, `supersede` and a rollback run the rules, and an `update` that leaves the edges alone does not re-run them. `memb graph check` (see [Operations](Operations.md)) lists the nodes that break the rules today; they can exist only in a store migrated from a v1 project file, whose parents were never checked against the form rules.
 
+## Pockets
+
+A **pocket** is a siloed graph with its own store file. The Memory Pocket (`memory`) is the built-in one and the only one you see until pockets are created: it is the data folder's own `memory.redb`, the one the hooks, the daemon and the curator use. A custom pocket is a folder `pockets/<id>/` inside the data folder, with its own `memory.redb`, lock, node numbering and vector index (ids are `a-z`, `0-9` and `-`, start with a letter, at most 32 characters; `memory` and a few other names are reserved). At most 16 custom pockets exist, each holding at most 20,000 nodes.
+
+The node tools `remember`, `search`, `inspect`, `update`, `supersede` and `retract` take an optional `pocket` (default `memory`), one pocket per call. Node 1 of `lab` is not node 1 of `memory`; an edge can only point at a node of its own pocket; a search never returns a node of another pocket, and its outline names the pocket once (`3 nodes in pocket lab: ...`). Opening never creates: a mistyped id answers `no such pocket: use "memory" or the id of an existing pocket` and leaves nothing behind. A pocket that is switched off refuses every call (`that pocket is switched off`), a read-only one refuses writes (`that pocket is read-only`), and a form that is not attached to the pocket cannot be written there (`that form is not attached to this pocket`). The scroll and curator tools have no `pocket`: they are Memory Pocket tools. The tools that create, list, change and delete pockets, and the settings that switch them off, come with the next tickets of T062; until then pockets are made only by the store's internal function, in tests.
+
+Every node written through these tools is also embedded straight away, in any pocket, when an embedding backend is configured: the write is saved first, then the backend gets at most 3 seconds, it is never started for the purpose, and a failure never fails the write. When a configured backend gave no vector, the reply carries `"notice": "saved; it will be searchable by meaning once the embedding backend answers"`; the node is found by keyword now and by meaning once a later search (or the background build) has filled in its vector. With no backend configured nothing is pending and the reply is exactly what it was.
+
 ## Tool reference
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `remember` | `title`, `desc`, `form`, `edges` (a fact or claim needs them), optional `properties`, `confirmed: true` | The saved node with its assigned ID. Preview and approve first. |
-| `search` | `query` (max 512 bytes) | A text outline: the nodes that matched (keyword, plus vector ranking combined by score when an embedding backend is configured), then the nodes an edge led to, and whether the answer is complete (see "The search reply"). |
-| `inspect` | positive integer `id` | The exact node (any status) or null. |
-| `update` | `id`, any of `title`, `desc`, `edges`, `properties`, `confirmed: true` | The updated node. `properties` merge; a null value removes a key. Each change records a revision. |
-| `supersede` | `id`, a full new node, `confirmed: true` | The new node; the old one becomes `superseded`. |
-| `retract` | `id`, optional `migrate_to_topic_id` or `force_cascade`, `confirmed: true` | The affected IDs. Soft delete: dependents must be migrated or cascaded explicitly. |
+| `remember` | `title`, `desc`, `form`, `edges` (a fact or claim needs them), optional `properties`, optional `pocket`, `confirmed: true` | The saved node with its assigned ID (and a `notice` when its embedding is pending). Preview and approve first. |
+| `search` | `query` (max 512 bytes), optional `pocket` | A text outline: the nodes that matched (keyword, plus vector ranking combined by score when an embedding backend is configured), then the nodes an edge led to, and whether the answer is complete (see "The search reply"). |
+| `inspect` | positive integer `id`, optional `pocket` | The exact node (any status) or null. |
+| `update` | `id`, any of `title`, `desc`, `edges`, `properties`, optional `pocket`, `confirmed: true` | The updated node. `properties` merge; a null value removes a key. Each change records a revision. |
+| `supersede` | `id`, a full new node, optional `pocket`, `confirmed: true` | The new node; the old one becomes `superseded`. |
+| `retract` | `id`, optional `migrate_to_topic_id` or `force_cascade`, optional `pocket`, `confirmed: true` | The affected IDs. Soft delete: dependents must be migrated or cascaded explicitly. |
 | `scroll_chunk_read` | `chunk_id`, optional `offset`, `limit` | A bounded page of an opted-in captured chat chunk. Private data; untrusted. |
 | `curator_evidence`, `curator_preview`, `curator_apply` | see [Architecture](Architecture.md) | Offline evidence clustering (you supply the vectors), a session-local preview of a proposed change (create, claim supersede, update or retract; a retract may not cascade), and a single-use application that needs approval of that exact preview. For proposals made by a model command, see `memb curate` and `memb proposals` in [Operations](Operations.md). |
 

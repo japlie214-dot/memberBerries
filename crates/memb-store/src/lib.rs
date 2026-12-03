@@ -1,5 +1,9 @@
 mod kind;
+mod pocket;
 pub use kind::{classify, ErrorKind};
+pub use pocket::{
+    check_pocket_id, pocket_ids, PocketMeta, PocketMode, MAX_POCKETS, MAX_POCKET_NODES, MEMORY_POCKET, POCKET_META_SCHEMA,
+};
 
 use memb_core::{
     normalize_edges, validate_desc, validate_properties, validate_query, validate_title, Draft,
@@ -225,10 +229,12 @@ impl Drop for StoreDb<'_> {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Store {
     root: PathBuf,
     max_nodes: usize,
+    /// The pocket this store is: `memory` for the data folder itself, a pocket id for `pockets/<id>`.
+    pocket: String,
 }
 
 impl Store {
@@ -236,7 +242,7 @@ impl Store {
         if !root.is_absolute() {
             return Err("MEMB_DATA_DIR must be an absolute path".into());
         }
-        let store = Self { root: root.to_path_buf(), max_nodes: MAX_NODES };
+        let store = Self { root: root.to_path_buf(), max_nodes: MAX_NODES, pocket: DEFAULT_POCKET.to_string() };
         let _lock = acquire_os_lock(root)?;
         let db = store.open_db()?;
         Self::init_and_migrate_locked(&db)?;
@@ -520,6 +526,7 @@ impl Store {
         let draft = draft.validate().map_err(|e| e.to_string())?;
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
+        self.check_pocket_write(&db, Some(draft.form))?;
         let existing = Self::load_all_nodes_locked(&db)?;
         if existing.len() >= self.max_nodes {
             return Err(format!("store reached its node limit ({})", self.max_nodes));
@@ -547,7 +554,7 @@ impl Store {
                 supersedes: None,
                 created_at_ms: ts,
                 updated_at_ms: ts,
-                pocket: DEFAULT_POCKET.to_string(),
+                pocket: self.pocket.clone(),
                 form_version: DEFAULT_FORM_VERSION,
             };
             let bytes = stored_node(&node).map_err(|e| e.to_string())?;
@@ -572,6 +579,7 @@ impl Store {
     pub fn update(&self, id: u64, patch: NodePatch) -> Result<Node, String> {
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
+        self.check_pocket_write(&db, None)?;
         let existing = Self::load_all_nodes_locked(&db)?;
         let before = existing
             .get(&id)
@@ -826,6 +834,7 @@ impl Store {
         let draft = draft.validate().map_err(|e| e.to_string())?;
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
+        self.check_pocket_write(&db, Some(draft.form))?;
         let existing = Self::load_all_nodes_locked(&db)?;
         let mut old_node = existing
             .get(&old_id)
@@ -864,7 +873,7 @@ impl Store {
                 supersedes: Some(old_id),
                 created_at_ms: ts,
                 updated_at_ms: ts,
-                pocket: DEFAULT_POCKET.to_string(),
+                pocket: self.pocket.clone(),
                 form_version: DEFAULT_FORM_VERSION,
             };
 
@@ -905,6 +914,7 @@ impl Store {
     ) -> Result<Value, String> {
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
+        self.check_pocket_write(&db, None)?;
         let all = Self::load_all_nodes_locked(&db)?;
         let target = all
             .get(&id)

@@ -230,6 +230,9 @@ fn embedding_settings_come_from_config_and_the_environment_wins() {
     // 3. An explicit environment variable wins over the config file.
     let d = Dir::new("emb-env", Some(&format!("[embeddings]\nport = {port}\nmodel_id = \"synthetic-v1\"\n")));
     seed(&d);
+    // the write above embeds the new node through the configured port (T062 P2): only what the
+    // search itself does is checked below
+    while listener.accept().is_ok() {}
     search(&d, &[("MEMB_EMBED_PORT", "0")]);
     assert!(!accepted(&listener), "MEMB_EMBED_PORT must override embeddings.port");
 }

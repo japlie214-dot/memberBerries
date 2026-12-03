@@ -97,6 +97,15 @@ pub fn edges_to(ids: &[u64]) -> Vec<EdgeSpec> {
 }
 
 impl Form {
+    /// The name a node of this form is stored and listed under.
+    pub fn name(self) -> &'static str {
+        match self {
+            Form::Topic => "topic",
+            Form::Fact => "fact",
+            Form::Claim => "claim",
+        }
+    }
+
     /// The label an edge gets when the caller gives none: `about` (a fact points at its topic)
     /// and `cites` (a claim points at the fact it rests on). A topic declares no edges.
     pub fn default_edge_label(self) -> Option<&'static str> {

@@ -1572,7 +1572,10 @@ struct Server {
 fn run_search(store: &Store, query: &str) -> Result<search_view::View, String> {
     let (nodes, signals, trace) = memb_rag::search_explained(store, query)?;
     let all = store.load_all_nodes()?;
-    Ok(search_view::View::build(&nodes, signals, &trace, &all))
+    let mut view = search_view::View::build(&nodes, signals, &trace, &all);
+    // The pocket is named by the store searched, so an empty result in a custom pocket says so.
+    view.pocket = store.pocket_id().to_string();
+    Ok(view)
 }
 
 /// The tools a server answers to; any other name is an unknown tool.
@@ -1678,6 +1681,26 @@ impl Server {
         {
             return Err("preview the operation and obtain user confirmation first");
         }
+        // The node tools take an optional `pocket` (default `memory`). A custom pocket is opened
+        // for this call only (never created: a typo is "no such pocket"); the Memory Pocket is
+        // the server's own store. The curator and scroll tools have no `pocket`: they are
+        // Memory Pocket tools by definition.
+        let node_tool = matches!(name, "remember" | "search" | "inspect" | "update" | "supersede" | "retract");
+        let mut pocket_store: Option<Store> = None;
+        if node_tool {
+            if let Some(pocket) = args.remove("pocket") {
+                let id = pocket.as_str().ok_or("invalid or extra arguments")?;
+                if id != memb_store::MEMORY_POCKET {
+                    let root = self.store.root().to_path_buf();
+                    let (opened, meta) = Store::open_pocket(&root, id).map_err(|e| report(name, &root, e))?;
+                    if !meta.enabled {
+                        return Err(report(name, &root, "pocket is switched off".into()));
+                    }
+                    pocket_store = Some(opened);
+                }
+            }
+        }
+        let store: Store = pocket_store.unwrap_or_else(|| self.store.clone());
         match name {
             "curator_evidence" => {
                 let chunks = args.remove("chunks").ok_or("chunks required")?;
@@ -1853,10 +1876,13 @@ impl Server {
                 let draft: Draft = serde_json::from_value(Value::Object(args))
                     .map_err(|_| "invalid node fields")?;
                 let warnings = memb_core::hygiene_warnings(&draft.desc);
-                self.store
+                store
                     .remember(draft)
-                    .map(|node| with_warnings(json!({"node":node}), warnings))
-                    .map_err(|e| report(name, self.store.root(), e))
+                    .map(|node| {
+                        let pending = embed_at_write(&store, node.id);
+                        with_embed_notice(with_warnings(json!({"node":node}), warnings), pending)
+                    })
+                    .map_err(|e| report(name, store.root(), e))
             }
             "search" if args.len() == 1 => {
                 let query = args
@@ -1864,16 +1890,16 @@ impl Server {
                     .and_then(Value::as_str)
                     .ok_or("query must be text")?;
                 // The outline is the text block (a plain string, not JSON): see `dispatch`.
-                run_search(&self.store, query)
+                run_search(&store, query)
                     .map(|view| Value::String(view.text()))
-                    .map_err(|e| report(name, self.store.root(), e))
+                    .map_err(|e| report(name, store.root(), e))
             }
             "inspect" if args.len() == 1 => {
                 let id = positive_id(args.get("id"))?;
-                self.store
+                store
                     .inspect(id)
                     .map(|node| json!({"node":node}))
-                    .map_err(|e| report(name, self.store.root(), e))
+                    .map_err(|e| report(name, store.root(), e))
             }
             "update" => {
                 let id = positive_id(args.remove("id").as_ref())?;
@@ -1887,20 +1913,26 @@ impl Server {
                     .as_deref()
                     .map(memb_core::hygiene_warnings)
                     .unwrap_or_default();
-                self.store
+                store
                     .update(id, patch)
-                    .map(|node| with_warnings(json!({"node":node}), warnings))
-                    .map_err(|e| report(name, self.store.root(), e))
+                    .map(|node| {
+                        let pending = embed_at_write(&store, node.id);
+                        with_embed_notice(with_warnings(json!({"node":node}), warnings), pending)
+                    })
+                    .map_err(|e| report(name, store.root(), e))
             }
             "supersede" => {
                 let id = positive_id(args.remove("id").as_ref())?;
                 let draft: Draft = serde_json::from_value(Value::Object(args))
                     .map_err(|_| "invalid node fields")?;
                 let warnings = memb_core::hygiene_warnings(&draft.desc);
-                self.store
+                store
                     .supersede(id, draft)
-                    .map(|node| with_warnings(json!({"node":node}), warnings))
-                    .map_err(|e| report(name, self.store.root(), e))
+                    .map(|node| {
+                        let pending = embed_at_write(&store, node.id);
+                        with_embed_notice(with_warnings(json!({"node":node}), warnings), pending)
+                    })
+                    .map_err(|e| report(name, store.root(), e))
             }
             "retract" => {
                 let id = positive_id(args.remove("id").as_ref())?;
@@ -1916,9 +1948,9 @@ impl Server {
                 if !args.is_empty() {
                     return Err("invalid or extra arguments");
                 }
-                self.store
+                store
                     .retract(id, migrate, cascade)
-                    .map_err(|e| report(name, self.store.root(), e))
+                    .map_err(|e| report(name, store.root(), e))
             }
             _ => Err("invalid or extra arguments"),
         }
@@ -1930,6 +1962,24 @@ impl Server {
 fn with_warnings(mut result: Value, warnings: Vec<String>) -> Value {
     if !warnings.is_empty() {
         result["warnings"] = json!(warnings);
+    }
+    result
+}
+
+/// The sentence a write reply carries when a node was saved but its embedding backend gave no
+/// vector in time (see `memb_rag::embed_after_write`).
+const EMBED_PENDING_NOTICE: &str = "saved; it will be searchable by meaning once the embedding backend answers";
+
+/// Embeds the node just written, best effort and bounded; `true` when a configured backend gave
+/// no vector (the node has none yet). No backend configured is not pending: nothing will fill it.
+fn embed_at_write(store: &Store, id: u64) -> bool {
+    memb_rag::embed_after_write(store, id) == memb_rag::WriteEmbed::Pending
+}
+
+/// Adds the `notice` to a write reply when the node's embedding is pending.
+fn with_embed_notice(mut result: Value, pending: bool) -> Value {
+    if pending {
+        result["notice"] = json!(EMBED_PENDING_NOTICE);
     }
     result
 }
@@ -2022,6 +2072,11 @@ fn public_error_kind(error: &str) -> (&'static str, Option<memb_store::ErrorKind
         "cannot supersede non-active node" => Some("cannot supersede a non-active node"),
         "supersede is restricted to claim nodes" => Some("supersede is restricted to claim nodes"),
         "rejected: input appears to contain a credential or private key" => Some("input appears to contain a credential or private key"),
+        "pocket id is not valid" => Some("pocket must be \"memory\" or the id of a pocket (a to z, 0 to 9 and -, starting with a letter, 32 characters at most)"),
+        "no such pocket" => Some("no such pocket: use \"memory\" or the id of an existing pocket"),
+        "pocket is switched off" => Some("that pocket is switched off"),
+        "pocket is read-only" => Some("that pocket is read-only"),
+        "form is not attached to this pocket" => Some("that form is not attached to this pocket"),
         _ => None,
     };
     if let Some(sentence) = fixed {
@@ -2068,8 +2123,8 @@ fn is_shape_error(message: &str) -> bool {
 /// the caller sent.
 fn argument_rule(tool: &str) -> &'static str {
     match tool {
-        "search" => "search needs exactly one argument, \"query\": text of 1 to 512 bytes",
-        "inspect" => "inspect needs exactly one argument, \"id\": a positive integer",
+        "search" => "search needs \"query\": text of 1 to 512 bytes, and optionally \"pocket\" (default \"memory\")",
+        "inspect" => "inspect needs \"id\": a positive integer, and optionally \"pocket\" (default \"memory\")",
         "remember" => "remember needs \"title\", \"desc\", \"form\" (topic, fact or claim) and \"confirmed\": true; a fact or claim also needs \"edges\" (a list of {\"to\": node id, \"label\": up to 10 characters, optional})",
         "update" => "update needs \"id\" (a positive integer), \"confirmed\": true and at least one of \"title\", \"desc\", \"edges\" or \"properties\"",
         "supersede" => "supersede needs \"id\" (the claim to replace), the new claim's \"title\", \"desc\", \"form\": \"claim\" and \"edges\", and \"confirmed\": true",
@@ -2169,6 +2224,9 @@ fn tool_list() -> Vec<Value> {
         let mut properties = props.as_object().unwrap().clone();
         if name == "supersede" {
             properties.insert("id".into(), id.clone());
+        }
+        if matches!(name, "remember" | "search" | "inspect" | "update" | "supersede" | "retract") {
+            properties.insert("pocket".into(), json!({"type":"string","description":"The pocket to use; left out it is `memory`, the Memory Pocket. Pockets are siloed: a node, an edge and a search never cross from one pocket to another."}));
         }
         if !readonly {
             properties.insert("confirmed".into(), confirm.clone());

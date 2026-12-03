@@ -69,13 +69,19 @@ pub fn classify(error: &str) -> ErrorKind {
     {
         return ErrorKind::Busy;
     }
-    if m.starts_with("store reached its node limit") {
+    if m.starts_with("store reached its node limit") || m.starts_with("pocket limit reached") {
         return ErrorKind::LimitReached;
     }
     // The caller asked for something the store refuses. Before the damage patterns: "unsupported
     // or inconsistent revision" is a rollback that cannot apply, not a damaged file.
     if m.starts_with("invalid properties json")
         || m.starts_with("query exceeds")
+        || m.starts_with("pocket id is ")
+        || m.starts_with("pocket is switched off")
+        || m.starts_with("pocket is read-only")
+        || m.starts_with("pocket title or description")
+        || m.starts_with("a pocket with that id already exists")
+        || m.starts_with("form is not attached to this pocket")
         || m.starts_with("give between")
         || m.starts_with("supersede is restricted")
         || m.starts_with("migrate_to_topic_id must")
@@ -87,6 +93,9 @@ pub fn classify(error: &str) -> ErrorKind {
         || (has(" edge target ") && has("must have form"))
     {
         return ErrorKind::Invalid;
+    }
+    if m == "no such pocket" {
+        return ErrorKind::NotFound;
     }
     if ((m.starts_with("node ") || m.starts_with("revision ")) && m.ends_with(" not found"))
         || (m.starts_with("edge target node ") && m.ends_with(" does not exist"))
@@ -104,6 +113,7 @@ pub fn classify(error: &str) -> ErrorKind {
     if m.starts_with("create data dir")
         || m.starts_with("memb_data_dir ")
         || m.starts_with("open lock file")
+        || m.starts_with("the pockets folder is not a plain folder")
         || m.starts_with("os lock failed")
         || has("access is denied")
         || has("permission denied")
@@ -130,6 +140,7 @@ pub fn classify(error: &str) -> ErrorKind {
         || has("aborting v1->v2 migration")
         || has("migration id overflow")
         || m.starts_with("revision has no ")
+        || m.starts_with("pocket metadata is damaged")
         || has("not a redb")
         || has("magic")
         || has("repair")
@@ -215,7 +226,8 @@ mod tests {
 
     #[test]
     fn every_error_literal_in_the_store_source_has_a_kind() {
-        let found = error_literals(include_str!("lib.rs"));
+        let mut found = error_literals(include_str!("lib.rs"));
+        found.extend(error_literals(include_str!("pocket.rs")));
         // The scanner must see the messages it is meant to guard (a broken scanner finds none).
         assert!(found.len() >= 60, "the scanner found only {} literals", found.len());
         for must in ["legacy table unavailable", "migration ID overflow", "timed out waiting for OS lock", "aborting v1->v2 migration"] {
@@ -314,6 +326,20 @@ mod tests {
             ("cannot retract non-active node", ErrorKind::NotActive),
             ("cannot supersede non-active node", ErrorKind::NotActive),
             ("edge target node 2 is not active", ErrorKind::NotActive),
+            ("pocket limit reached (16)", ErrorKind::LimitReached),
+            ("pocket id is not valid", ErrorKind::Invalid),
+            ("pocket id is reserved", ErrorKind::Invalid),
+            ("pocket is switched off", ErrorKind::Invalid),
+            ("pocket is read-only", ErrorKind::Invalid),
+            ("form is not attached to this pocket", ErrorKind::Invalid),
+            ("a pocket with that id already exists", ErrorKind::Invalid),
+            ("pocket title or description is too long or has control characters", ErrorKind::Invalid),
+            ("no such pocket", ErrorKind::NotFound),
+            ("the pockets folder is not a plain folder", ErrorKind::DataFolder),
+            ("create data dir: the memb data folder does not exist", ErrorKind::DataFolder),
+            ("open lock file: the pockets admin lock cannot be opened", ErrorKind::DataFolder),
+            ("timed out waiting for OS lock on the pockets admin lock", ErrorKind::Busy),
+            ("pocket metadata is damaged", ErrorKind::Damaged),
             ("something nobody wrote a pattern for", ErrorKind::Internal),
         ];
         for (text, kind) in cases {

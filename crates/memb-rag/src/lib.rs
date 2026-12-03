@@ -234,7 +234,11 @@ fn service_embed(config: &ServiceConfig, text: &str, is_query: bool) -> Result<(
     if config.start == StartMode::Kick && SERVICE_GAVE_UP.load(std::sync::atomic::Ordering::Relaxed) {
         return Err("the embedding service is not answering in time; lexical search for now".into());
     }
-    match call(&config.name, &request, call_deadline(config.start)) {
+    // A node being written (see `embed_after_write`) waits a short bound for a running service
+    // and never starts one.
+    let at_write = WRITE_EMBED.with(|c| c.get());
+    let deadline = if at_write { WRITE_EMBED_BOUND } else { call_deadline(config.start) };
+    match call(&config.name, &request, deadline) {
         Ok(r) => answer(r),
         Err(CallError::Failed(reason)) => {
             if config.start == StartMode::Kick {
@@ -242,6 +246,7 @@ fn service_embed(config: &ServiceConfig, text: &str, is_query: bool) -> Result<(
             }
             Err(reason)
         }
+        Err(CallError::NotRunning) if at_write => Err("the embedding service is not running".into()),
         Err(CallError::NotRunning) => {
             start_service(&config.exe).map_err(|e| format!("cannot start the embedding service: {e}"))?;
             if config.start == StartMode::Kick {
@@ -440,6 +445,71 @@ fn search_with_snowflake(
         embed_snowflake(&client, &texts, mrl).ok().filter(|v| v.iter().all(|x| x.data.len() == width))
     });
     search_with_index(store, query, &q, Backend::Snowflake, hot_set_nowait_with(store, &tag, TextRecipe::from_env(), embed)?)
+}
+
+thread_local! {
+    /// Set on the thread that embeds a node right after it was written: a short deadline, and a
+    /// service that is not running is not started.
+    static WRITE_EMBED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How long a write waits for the embedding of the node it just saved (T062 P2).
+pub const WRITE_EMBED_BOUND: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What became of the embedding of a node that was just written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteEmbed {
+    /// The node has its vector now.
+    Embedded,
+    /// No embedding backend is configured: nothing is pending, search is by keyword.
+    NoBackend,
+    /// A backend is configured but gave no vector in time (not running, timed out, failed). The
+    /// node is saved; it has no vector for the current model yet, and the next search that finds
+    /// the backend working fills it in.
+    Pending,
+}
+
+/// Best-effort embedding of node `id` of `store`, right after its write was committed (outside the
+/// store lock). It waits at most `WRITE_EMBED_BOUND`, never starts the embedding service, and
+/// never fails the write: the answer only says whether the node has a vector. The vector is
+/// stored under the same key search uses (model tag, title and the indexed description), so a
+/// later search finds it in the durable cache.
+pub fn embed_after_write(store: &Store, id: u64) -> WriteEmbed {
+    embed_after_write_within(store, id, WRITE_EMBED_BOUND)
+}
+
+/// `embed_after_write` with the bound given (the tests use a short one).
+pub fn embed_after_write_within(store: &Store, id: u64, bound: std::time::Duration) -> WriteEmbed {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let store = store.clone();
+    std::thread::spawn(move || {
+        WRITE_EMBED.with(|c| c.set(true));
+        let _ = tx.send(embed_written(&store, id));
+    });
+    rx.recv_timeout(bound).unwrap_or(WriteEmbed::Pending)
+}
+
+fn embed_written(store: &Store, id: u64) -> WriteEmbed {
+    let Ok(nodes) = store.load_all_nodes() else { return WriteEmbed::Pending };
+    let Some(node) = nodes.get(&id) else { return WriteEmbed::Pending };
+    if node.status != memb_core::NodeStatus::Active {
+        return WriteEmbed::Embedded;
+    }
+    let desc = match TextRecipe::from_env() {
+        TextRecipe::Plain => node.desc.clone(),
+        TextRecipe::Edges => edges::indexed_desc(&nodes, node),
+    };
+    match embed_node(&node.title, &desc) {
+        Ok(None) => WriteEmbed::NoBackend,
+        Ok(Some((tag, vector))) => {
+            let key = memb_embed::document_key(&tag, &node.title, &desc);
+            match store.with_db(|db| memb_embed::put_document_vectors(db, &[(key, vector)])) {
+                Ok(()) => WriteEmbed::Embedded,
+                Err(_) => WriteEmbed::Pending,
+            }
+        }
+        Err(_) => WriteEmbed::Pending,
+    }
 }
 
 /// What a node is embedded as by the active backend, with the tag of the vector.
