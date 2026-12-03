@@ -1270,22 +1270,44 @@ fn install_stable_exe(bin: &Path) -> Result<(PathBuf, bool), String> {
     setup::remove_plain_file(bin, &staged)?;
     setup::remove_plain_file(bin, &old)?;
     setup::guarded_copy(bin, &src, &staged).map_err(|e| format!("cannot copy to {}: {e}", staged.display()))?;
-    let had_old = std::fs::symlink_metadata(&dest).is_ok();
-    if had_old {
-        setup::guarded_rename(bin, &dest, &old).map_err(|e| {
+    // Another memb may be installing at the same moment: between our look at `dest` and our
+    // rename it can move `dest` aside or put its own copy there. So each attempt looks again, and
+    // a byte-identical program that another process placed meanwhile counts as done (T063).
+    let mut last = String::new();
+    for _ in 0..5 {
+        if setup::is_plain_file(&dest) && files_identical(&staged, &dest) {
             let _ = setup::remove_plain_file(bin, &staged);
-            format!("cannot move the existing {} aside: {e}", dest.display())
-        })?;
-    }
-    if let Err(e) = setup::guarded_rename(bin, &staged, &dest) {
-        if had_old {
-            let _ = setup::guarded_rename(bin, &old, &dest);
+            let _ = setup::remove_plain_file(bin, &old);
+            return Ok((dest, false));
         }
-        let _ = setup::remove_plain_file(bin, &staged);
+        match place_staged(bin, &staged, &dest, &old) {
+            Ok(()) => {
+                let _ = setup::remove_plain_file(bin, &old);
+                return Ok((dest, true));
+            }
+            Err(e) => last = e,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = setup::remove_plain_file(bin, &staged);
+    Err(last)
+}
+
+/// One attempt to swap the staged copy in: the existing program (if any) moves aside to `old`,
+/// the staged copy takes its name. On failure the aside copy is put back when nothing else took
+/// the name meanwhile.
+fn place_staged(bin: &Path, staged: &Path, dest: &Path, old: &Path) -> Result<(), String> {
+    let had_old = std::fs::symlink_metadata(dest).is_ok();
+    if had_old {
+        setup::guarded_rename(bin, dest, old).map_err(|e| format!("cannot move the existing {} aside: {e}", dest.display()))?;
+    }
+    if let Err(e) = setup::guarded_rename(bin, staged, dest) {
+        if had_old && std::fs::symlink_metadata(dest).is_err() {
+            let _ = setup::guarded_rename(bin, old, dest);
+        }
         return Err(format!("cannot place {}: {e}", dest.display()));
     }
-    let _ = setup::remove_plain_file(bin, &old);
-    Ok((dest, true))
+    Ok(())
 }
 
 /// True when both files exist, have the same length and the same bytes. The lengths are compared

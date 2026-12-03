@@ -350,6 +350,28 @@ pub fn data_dir_advice(root: &Path, source: crate::setup::Source) -> Option<Stri
     None
 }
 
+/// How long doctor keeps trying a store that another memb process is using.
+const STORE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
+const BUSY_SENTENCE: &str = "memory.redb is busy: another memb process kept it for over 30 s; nothing was found wrong with it. Run `memb doctor` again when that process is done";
+
+fn is_busy(error: &str) -> bool {
+    memb_store::classify(error) == memb_store::ErrorKind::Busy
+}
+
+/// Runs `f` again while it fails only because the store is busy, until `patience` has passed.
+fn while_busy<T>(patience: std::time::Duration, mut f: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let deadline = std::time::Instant::now() + patience;
+    loop {
+        match f() {
+            Err(e) if is_busy(&e) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// The whole health check. `store` is `None` when it could not be opened.
 pub fn doctor(root: &Path, config: &Result<Config, String>, store: Option<&Store>, now_ms: u64) -> Vec<Check> {
     let mut checks = vec![Check::new("version", Status::Ok, format!("memb {}", env!("CARGO_PKG_VERSION")))];
@@ -364,17 +386,34 @@ pub fn doctor(root: &Path, config: &Result<Config, String>, store: Option<&Store
             checks.push(Check::new("data dir location", Status::Warn, advice));
         }
     }
-    match store {
-        Some(store) => {
+    // A store another memb process is using is not a broken store: doctor waits for it (each
+    // attempt already waits up to 3 s for the lock) and, if it stays busy, says so as a warning
+    // instead of reporting a failure it did not find (T063).
+    let opened;
+    let store = match store {
+        Some(store) => Ok(store),
+        None => match while_busy(STORE_PATIENCE, || Store::open(root)) {
+            Ok(s) => {
+                opened = s;
+                Ok(&opened)
+            }
+            Err(e) => Err(e),
+        },
+    };
+    match &store {
+        Ok(store) => {
             let size = std::fs::metadata(root.join("memory.redb")).map(|m| m.len()).unwrap_or(0);
-            let nodes = store.load_all_nodes().map(|n| n.len());
+            let nodes = while_busy(STORE_PATIENCE, || store.load_all_nodes().map(|n| n.len()));
             checks.push(match nodes {
                 Ok(n) => Check::new("database", Status::Ok, format!("memory.redb opens (lock acquired), {n} nodes, {} KiB", size / 1024)),
+                Err(e) if is_busy(&e) => Check::new("database", Status::Warn, BUSY_SENTENCE),
                 Err(_) => Check::new("database", Status::Fail, "memory.redb opened but its nodes could not be read"),
             });
         }
-        None => checks.push(Check::new("database", Status::Fail, "memory.redb could not be opened (is another memb holding it, or is the data dir read-only?)")),
+        Err(e) if is_busy(&e) => checks.push(Check::new("database", Status::Warn, BUSY_SENTENCE)),
+        Err(_) => checks.push(Check::new("database", Status::Fail, "memory.redb could not be opened (is another memb holding it, or is the data dir read-only?)")),
     }
+    let store = store.ok();
     match config {
         Ok(cfg) => {
             checks.push(Check::new("config", Status::Ok, "config.toml is valid (or absent: defaults)"));
@@ -423,6 +462,41 @@ pub fn doctor(root: &Path, config: &Result<Config, String>, store: Option<&Store
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T063: a busy store is waited for; any other error, and a store that stays busy past the
+    /// patience, come back as they are.
+    #[test]
+    fn a_busy_store_is_retried_and_other_errors_are_not() {
+        let busy = "timed out waiting for OS lock on C:\\x\\store.lock";
+        let mut tries = 0;
+        assert_eq!(while_busy(std::time::Duration::from_secs(5), || { tries += 1; if tries < 3 { Err(busy.to_string()) } else { Ok(7) } }), Ok(7));
+        assert_eq!(tries, 3, "retried while busy");
+        let mut tries = 0;
+        let damaged = while_busy(std::time::Duration::from_secs(5), || -> Result<(), String> { tries += 1; Err("open redb: invalid database header".into()) });
+        assert!(damaged.is_err() && tries == 1, "a non-busy error is not retried");
+        let started = std::time::Instant::now();
+        let r = while_busy(std::time::Duration::from_millis(200), || -> Result<(), String> { Err(busy.to_string()) });
+        assert!(r.is_err_and(|e| is_busy(&e)) && started.elapsed() < std::time::Duration::from_secs(2), "gives up after the patience");
+    }
+
+    /// T063: while another holder keeps the store lock for a while, doctor waits and reports the
+    /// database as fine (before: "FAIL database: … nodes could not be read").
+    #[test]
+    fn doctor_waits_for_a_store_another_process_holds_briefly() {
+        let root = std::env::temp_dir().join(format!("memb-diag-busy-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let store = Store::open(&root).unwrap();
+        let holder = std::fs::OpenOptions::new().read(true).write(true).open(root.join("store.lock")).unwrap();
+        holder.lock().unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(4500)); // longer than one 3 s lock wait
+            holder.unlock().unwrap();
+        });
+        let checks = doctor(&root, &Ok(Config::default()), Some(&store), 0);
+        release.join().unwrap();
+        let db = checks.iter().find(|c| c.line().contains("database")).unwrap();
+        assert_eq!(db.status, Status::Ok, "{}", db.line());
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn data_dir_advice_flags_a_package_folder_and_the_old_store() {
