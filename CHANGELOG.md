@@ -5,6 +5,16 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.29.0 (2026-12-03)
+
+- **Fix (T063):** `memb doctor` waits up to 30 s for a busy store and, if it is still busy, prints a warning that says so instead of `FAIL database: memory.redb opened but its nodes could not be read` (exit code 1); any other store error is still a FAIL. Four doctors started at once no longer fail each other.
+- **Fix (T063):** two installers placing the stable program at the same time no longer refuse each other with "does not really lie inside": the swap is retried up to 5 times and an identical program another installer just placed is accepted. The path-safety guards are unchanged.
+- **Fix (T072):** the `memb models` test no longer waits on a terminal. `memb models remove` without `--yes` still asks "Type yes to delete" when stdin is a terminal; the tests now pass the answer in. `memb models status --verify` hashes each file once instead of twice.
+- **Test (T068):** the `node_rename` scan excuses an allowed compatibility name only for that name (exact, bounded match), not for the rest of its line; a near-miss line is caught (negative test). `node-compat-rehearsal.py` joins the file-level skip list with the other old-program rehearsals.
+- **Test (T063):** the future-dated lock test compares against a lock-free first run timed at the same moment instead of a fixed 15 s bound.
+- **Not changed:** search, the store, the tools and every reply shape. Older programs and stores are unaffected.
+- **Version:** minor, by the iteration rule of this release train (doctor's busy-store wait is a behaviour change).
+
 ## 0.28.0 (2026-12-03)
 
 - **Change (T071):** the `search` tool answers with a text outline instead of JSON, and `memb search <query>` prints the same text. A header with the counts, then **DIRECT** (the nodes that matched the query on their own text or the words of their own edges: `#id form · title · match score`, a description excerpt of at most 140 characters cut at a word boundary, and up to 4 edges with direction arrow, label and peer title, the edges into the node included, `(+N more)` when cut) and **RELATED** (the nodes an edge led to, one line each, with that edge). `match` is `keyword`, `meaning` or `both`; `score` is the ranking score relative to the best direct hit (1.00), never a probability. 0 matches says how many active nodes the pocket holds (or, for an empty pocket, that `remember` writes the first).
