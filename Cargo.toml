@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/memb", "crates/memb-core", "crates/memb-store", "crates/memb-scroll", "crates/memb-win", "crates/memb-embed", "crates/memb-rag", "crates/memb-curator", "crates/memb-ops"]
+members = ["crates/memb", "crates/memb-core", "crates/memb-store", "crates/memb-scroll", "crates/memb-win", "crates/memb-embed", "crates/memb-rag", "crates/memb-curator", "crates/memb-ops", "crates/memb-forms"]
 
 [workspace.package]
 version = "0.29.0"
