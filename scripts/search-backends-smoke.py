@@ -28,12 +28,12 @@ def remember():
         {"id": 2, "method": "tools/call", "params": {"name": "remember", "arguments": {"title": "scarlet apples", "desc": "fresh fruit", "form": "topic", "parents": [], "confirmed": True}}},
     ]
     req = "".join(json.dumps({"jsonrpc": "2.0", **f}) + "\n" for f in frames)
-    run = subprocess.run([str(exe), "mcp"], input=req, capture_output=True, text=True, timeout=60, env=BASE, check=True)
+    run = subprocess.run([str(exe), "mcp"], input=req, capture_output=True, text=True, encoding="utf-8", timeout=60, env=BASE, check=True)
     assert not json.loads(run.stdout.splitlines()[1])["result"]["isError"]
 
 
 def search(label, extra, query="bright red apple"):
-    run = subprocess.run([str(exe), "search", query], capture_output=True, text=True, timeout=240, env={**BASE, **extra})
+    run = subprocess.run([str(exe), "search", query], capture_output=True, text=True, encoding="utf-8", timeout=240, env={**BASE, **extra})
     hit = "scarlet apples" in run.stdout
     print(f"{label:<44} exit={run.returncode} found_node={hit}")
     return run.returncode, hit

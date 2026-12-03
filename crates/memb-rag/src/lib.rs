@@ -48,10 +48,45 @@ impl Signals {
     }
 }
 
+/// Why a candidate is in the ranking (T071): the list it came from and the score the ranking used.
+/// Only nodes that matched the query on their own text are here; a node a search lists only
+/// because an edge led to it has no entry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HitTrace {
+    /// The keyword search counted it (in a search with vectors: at or above the keyword floor).
+    pub keyword: bool,
+    /// The vector search counted it (above the score floor).
+    pub meaning: bool,
+    /// The score it was ranked by: keyword and meaning fused, plus what arrows from other
+    /// candidates passed to it when the boost is on. Only comparable within one search.
+    pub score: f64,
+}
+
+/// The candidates of one search by id (T071). See `HitTrace`.
+pub type Trace = std::collections::BTreeMap<u64, HitTrace>;
+
 thread_local! {
     /// The flags of the search running on this thread (a background build runs on its own
     /// thread and never touches them).
     static SIGNALS: std::cell::Cell<Signals> = const { std::cell::Cell::new(Signals { embed_offline: false, embed_pending: false, edges_capped: false, claims_capped: false }) };
+    /// The candidates of the search running on this thread, set by the ranking step.
+    static TRACE: std::cell::RefCell<Trace> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+fn set_trace(trace: Trace) {
+    TRACE.with(|t| *t.borrow_mut() = trace);
+}
+
+/// The trace of keyword and vector candidates with the scores the ranking used.
+fn trace_of(lexical: &[(u64, f64)], vectors: &[(u64, f32)], scores: &[(u64, f64)], min_lex: Option<f64>) -> Trace {
+    let keyword: std::collections::BTreeSet<u64> =
+        lexical.iter().filter(|(_, s)| min_lex.is_none_or(|m| *s >= m)).map(|(id, _)| *id).collect();
+    let meaning: std::collections::BTreeSet<u64> = vectors.iter().map(|(id, _)| *id).collect();
+    scores
+        .iter()
+        .filter(|(id, _)| keyword.contains(id) || meaning.contains(id))
+        .map(|(id, score)| (*id, HitTrace { keyword: keyword.contains(id), meaning: meaning.contains(id), score: *score }))
+        .collect()
 }
 
 fn raise(f: impl FnOnce(&mut Signals)) {
@@ -71,10 +106,18 @@ fn lexical_fallback(store: &Store, query: &str) -> Result<Vec<Node>, String> {
 /// `search`, plus what kept the answer from being complete (T069). A caller that shows the
 /// answer to a model or a person can say so.
 pub fn search_report(store: &Store, query: &str) -> Result<(Vec<Node>, Signals), String> {
+    search_explained(store, query).map(|(nodes, signals, _)| (nodes, signals))
+}
+
+/// `search_report`, plus why each listed node that matched on its own text is there (T071): the
+/// list it came from and its ranking score. The listing and its order are exactly `search`'s.
+pub fn search_explained(store: &Store, query: &str) -> Result<(Vec<Node>, Signals, Trace), String> {
     SIGNALS.with(|s| s.set(Signals::default()));
+    set_trace(Trace::new());
     let nodes = search(store, query);
     let signals = SIGNALS.with(|s| s.replace(Signals::default()));
-    Ok((nodes?, signals))
+    let trace = TRACE.with(|t| std::mem::take(&mut *t.borrow_mut()));
+    Ok((nodes?, signals, trace))
 }
 
 /// `search`, plus whether the answer is keyword matching only because the embedding backend that
@@ -1008,6 +1051,7 @@ fn fuse_edges(
     let mentions = es.text.then(|| edges::mention_map(&all));
     let lexical = Store::lexical_scored_in(&all, query, 10, mentions.as_ref())?;
     let is_active = |id: &u64| all.get(id).is_some_and(|n| n.status == memb_core::NodeStatus::Active);
+    let mut vectors: Vec<(u64, f32)> = Vec::new();
     let base: std::collections::BTreeMap<u64, f64> = match query_vec {
         Some(qv) => {
             let mut vec_scored: Vec<(f32, u64)> = hot_index
@@ -1018,13 +1062,16 @@ fn fuse_edges(
                 .collect();
             vec_scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
             vec_scored.truncate(10);
-            let vectors: Vec<(u64, f32)> = vec_scored.into_iter().map(|(s, id)| (id, s)).collect();
+            vectors = vec_scored.into_iter().map(|(s, id)| (id, s)).collect();
             fuse_scores(&lexical, &vectors, floor, params)
         }
         // No vectors: the keyword hits are the candidates, as in the search without edges.
         None => lexical.iter().copied().collect(),
     };
     let adj = edges::adjacency(store, &all, version);
+    // The scores the ranking used: with the boost, what arrows from other candidates passed on.
+    let ranked = if es.boost > 0.0 { edges::boosted(&base, &adj, es.boost) } else { edges::rank(&base) };
+    set_trace(trace_of(&lexical, &vectors, &ranked, query_vec.map(|_| params.min_lex_score)));
     let (nodes, caps) = edges::select_report(&all, &adj, &base, es, top_k);
     raise(|s| {
         s.edges_capped |= caps.edges;
@@ -1155,8 +1202,11 @@ fn fuse_with_params(
         let base = fuse_scores(&lexical, &vectors, floor, params);
         let ids: Vec<u64> = base.keys().copied().collect();
         let neighbors = if params.graph_weight > 0.0 { store.graph_neighbors(&ids)? } else { Default::default() };
-        apply_graph(&base, &neighbors, params).into_iter().take(top_k).map(|(id, _)| id).collect()
+        let ranked = apply_graph(&base, &neighbors, params);
+        set_trace(trace_of(&lexical, &vectors, &ranked, Some(params.min_lex_score)));
+        ranked.into_iter().take(top_k).map(|(id, _)| id).collect()
     } else {
+        set_trace(trace_of(&lexical, &[], &lexical, None));
         lexical.into_iter().take(top_k).map(|(id, _)| id).collect()
     };
     let (nodes, caps) = store.expand_one_hop_capped(&fused_seeds, 8.max(top_k))?;
@@ -2425,6 +2475,40 @@ mod signal_tests {
                 Some(v) => std::env::set_var(n, v),
                 None => std::env::remove_var(n),
             }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_trace_names_the_nodes_that_matched_on_their_own_text_and_leaves_the_listing_alone() {
+        let _guard = TEST_ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("memb-rag-trace-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir).unwrap();
+        let saved = std::env::var_os("MEMB_EMBED_DISABLE");
+        std::env::set_var("MEMB_EMBED_DISABLE", "1");
+        let draft = |title: &str, desc: &str, form: memb_core::Form, parents: Vec<u64>| memb_core::Draft {
+            title: title.into(),
+            desc: desc.into(),
+            form,
+            edges: memb_core::edges_to(&parents),
+            properties: Default::default(),
+        };
+        let topic = store.remember(draft("Storage", "Where data lives.", memb_core::Form::Topic, vec![])).unwrap().id;
+        let fact = store.remember(draft("Redb holds the plums", "The orchard ledger keeps ripe plums in redb.", memb_core::Form::Fact, vec![topic])).unwrap().id;
+        // a stale trace from an earlier search on this thread must not leak into the next one
+        set_trace([(999, HitTrace { keyword: true, meaning: true, score: 9.0 })].into_iter().collect());
+        let (nodes, signals, trace) = search_explained(&store, "ripe plums").unwrap();
+        assert_eq!(nodes.iter().map(|n| n.id).collect::<Vec<_>>(), search(&store, "ripe plums").unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), "same listing as search");
+        assert!(nodes.iter().any(|n| n.id == topic), "the topic is listed through the edge");
+        assert_eq!(trace.get(&fact).map(|t| (t.keyword, t.meaning)), Some((true, false)), "{trace:?}");
+        assert!(trace[&fact].score > 0.0);
+        assert!(!trace.contains_key(&topic), "the topic did not match on its own text: {trace:?}");
+        assert!(!trace.contains_key(&999));
+        assert_eq!(signals, Signals::default());
+        match saved {
+            Some(v) => std::env::set_var("MEMB_EMBED_DISABLE", v),
+            None => std::env::remove_var("MEMB_EMBED_DISABLE"),
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

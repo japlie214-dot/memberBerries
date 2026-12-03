@@ -51,6 +51,32 @@ def norm(value):
         return [norm(v) for v in value]
     return value
 
+def outline_nodes(text):
+    """The nodes a v1 search outline lists (0.28.0 and later): `#id form · title · ...` lines, direct
+    hits first, each with its description excerpt when it has one (related nodes have none)."""
+    nodes = []
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if not line.startswith("#"):
+            continue
+        head, _, rest = line[1:].partition(" ")
+        form, _, rest = rest.partition(" · ")
+        title = rest.rsplit(" · ", 1)[0]
+        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+        desc = nxt[3:] if nxt.startswith("   ") and not nxt[3:].startswith(("→", "←", "↔")) else ""
+        nodes.append({"id": int(head), "form": form, "title": title, "desc": desc})
+    return nodes
+
+
+def reply_body(text):
+    """A tool reply's body: JSON for every tool and for search before 0.28.0; the v1 search outline is
+    read as {"nodes": [...]} so one check covers the old and the new program."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return {"nodes": outline_nodes(text)}
+
+
 
 def call(exe, data, tools, expect_new):
     frames = [
@@ -58,14 +84,14 @@ def call(exe, data, tools, expect_new):
         {"method": "notifications/initialized"},
     ] + [{"id": i + 2, "method": "tools/call", "params": {"name": n, "arguments": a}} for i, (n, a) in enumerate(tools)]
     req = "".join(json.dumps({"jsonrpc": "2.0", **f}) + "\n" for f in frames)
-    run = subprocess.run([str(exe), "mcp"], input=req, capture_output=True, text=True, timeout=120, env=env_for(data))
+    run = subprocess.run([str(exe), "mcp"], input=req, capture_output=True, text=True, encoding="utf-8", timeout=120, env=env_for(data))
     out = [json.loads(line) for line in run.stdout.splitlines() if line.strip()]
     assert run.returncode == 0, (exe, run.returncode, run.stderr)
     bodies = []
     for r in out[1:]:
         text = r["result"]["content"][0]["text"]
         assert not r["result"].get("isError", False), text
-        body = json.loads(text)
+        body = reply_body(text)
         if expect_new:
             assert not has_old_word(body), ("the new program still uses an old key", body)
         bodies.append(norm(body))
@@ -73,7 +99,7 @@ def call(exe, data, tools, expect_new):
 
 
 def history(exe, data, *args):
-    run = subprocess.run([str(exe), "history", *args], capture_output=True, text=True, timeout=60, env=env_for(data))
+    run = subprocess.run([str(exe), "history", *args], capture_output=True, text=True, encoding="utf-8", timeout=60, env=env_for(data))
     assert run.returncode == 0, (exe, args, run.stderr)
     return [norm(json.loads(line)) for line in run.stdout.splitlines() if line.strip()]
 

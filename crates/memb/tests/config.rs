@@ -203,14 +203,14 @@ fn embedding_settings_come_from_config_and_the_environment_wins() {
         l.accept().is_ok()
     };
     let search = |d: &Dir, env: &[(&str, &str)]| {
-        let mut c = d.command(&["search", "apple"]);
+        let mut c = d.command(&["search", "--json", "apple"]);
         for (k, v) in env {
             c.env(k, v);
         }
         let out = c.stdout(Stdio::piped()).stderr(Stdio::null()).output().unwrap();
         assert!(out.status.success());
         let result: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(result["nodes"][0]["title"], "Synthetic apple"); // lexical fallback always answers
+        assert_eq!(result["hits"][0]["title"], "Synthetic apple"); // lexical fallback always answers
     };
     let seed = |d: &Dir| assert!(!is_error(&d.mcp(&[remember("Synthetic apple")]).0[1]));
 

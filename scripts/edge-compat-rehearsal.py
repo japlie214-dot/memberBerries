@@ -43,6 +43,32 @@ def has_key(value, key):
         return any(has_key(v, key) for v in value)
     return False
 
+def outline_nodes(text):
+    """The nodes a v1 search outline lists (0.28.0 and later): `#id form · title · ...` lines, direct
+    hits first, each with its description excerpt when it has one (related nodes have none)."""
+    nodes = []
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if not line.startswith("#"):
+            continue
+        head, _, rest = line[1:].partition(" ")
+        form, _, rest = rest.partition(" · ")
+        title = rest.rsplit(" · ", 1)[0]
+        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+        desc = nxt[3:] if nxt.startswith("   ") and not nxt[3:].startswith(("→", "←", "↔")) else ""
+        nodes.append({"id": int(head), "form": form, "title": title, "desc": desc})
+    return nodes
+
+
+def reply_body(text):
+    """A tool reply's body: JSON for every tool and for search before 0.28.0; the v1 search outline is
+    read as {"nodes": [...]} so one check covers the old and the new program."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return {"nodes": outline_nodes(text)}
+
+
 
 def call(exe, data, tools, expect_new, allow_errors=False):
     frames = [
@@ -50,7 +76,7 @@ def call(exe, data, tools, expect_new, allow_errors=False):
         {"method": "notifications/initialized"},
     ] + [{"id": i + 2, "method": "tools/call", "params": {"name": n, "arguments": a}} for i, (n, a) in enumerate(tools)]
     req = "".join(json.dumps({"jsonrpc": "2.0", **f}) + "\n" for f in frames)
-    run = subprocess.run([str(exe), "mcp"], input=req, capture_output=True, text=True, timeout=120, env=env_for(data))
+    run = subprocess.run([str(exe), "mcp"], input=req, capture_output=True, text=True, encoding="utf-8", timeout=120, env=env_for(data))
     out = [json.loads(line) for line in run.stdout.splitlines() if line.strip()]
     assert run.returncode == 0, (exe, run.returncode, run.stderr)
     bodies = []
@@ -59,7 +85,7 @@ def call(exe, data, tools, expect_new, allow_errors=False):
         failed = r["result"].get("isError", False)
         if failed and not allow_errors:
             raise AssertionError(text)
-        body = text if failed else json.loads(text)
+        body = text if failed else reply_body(text)
         if expect_new and not failed:
             assert not has_key(body, "parents"), ("the new program still carries parents in a reply", body)
         bodies.append(("error", body) if failed else body)
@@ -67,7 +93,7 @@ def call(exe, data, tools, expect_new, allow_errors=False):
 
 
 def history(exe, data, *args):
-    run = subprocess.run([str(exe), "history", *args], capture_output=True, text=True, timeout=60, env=env_for(data))
+    run = subprocess.run([str(exe), "history", *args], capture_output=True, text=True, encoding="utf-8", timeout=60, env=env_for(data))
     assert run.returncode == 0, (exe, args, run.stderr)
     return [json.loads(line) for line in run.stdout.splitlines() if line.strip()]
 
@@ -151,7 +177,7 @@ assert check[3]["node"]["edges"] == [edge(fact, "backs")], ("a node the old prog
 assert check[0]["node"]["desc"] == "Prune in February and March"
 print("3. old program reads the labelled store (its parents are the edge targets), lists its history and rewrites nodes; the new program reads that: targets survive, a rewritten node's label reads back as the default, an untouched node keeps its label")
 
-doctor = subprocess.run([str(NEW), "graph", "check"], capture_output=True, text=True, timeout=60, env=env_for(S / "final-store"))
+doctor = subprocess.run([str(NEW), "graph", "check"], capture_output=True, text=True, encoding="utf-8", timeout=60, env=env_for(S / "final-store"))
 assert doctor.returncode == 0 and "no problems found" in doctor.stdout, (doctor.stdout, doctor.stderr)
 print("4. memb graph check on the final store: no problems found")
 

@@ -27,7 +27,7 @@ Reading never checks edges, so every stored node loads as it is. Writing checks 
 | Tool | Arguments | Result |
 |---|---|---|
 | `remember` | `title`, `desc`, `form`, `edges` (a fact or claim needs them), optional `properties`, `confirmed: true` | The saved node with its assigned ID. Preview and approve first. |
-| `search` | `query` (max 512 bytes) | Ranked nodes: lexical, plus vector ranking combined by score when an embedding backend is configured; lexical alone otherwise. The reply also says whether it is complete: `partial` and `degraded` (see "What a search reply says about itself"). |
+| `search` | `query` (max 512 bytes) | A text outline: the nodes that matched (keyword, plus vector ranking combined by score when an embedding backend is configured), then the nodes an edge led to, and whether the answer is complete (see "The search reply"). |
 | `inspect` | positive integer `id` | The exact node (any status) or null. |
 | `update` | `id`, any of `title`, `desc`, `edges`, `properties`, `confirmed: true` | The updated node. `properties` merge; a null value removes a key. Each change records a revision. |
 | `supersede` | `id`, a full new node, `confirmed: true` | The new node; the old one becomes `superseded`. |
@@ -37,24 +37,56 @@ Reading never checks edges, so every stored node loads as it is. Writing checks 
 
 Titles are single-line, at most 160 UTF-8 bytes; `desc` at most 4096 bytes; `properties` JSON at most 4096 bytes. Credential patterns are rejected, including inside nested properties, but a heuristic cannot catch every secret. `confirmed` is a protocol guard, not proof that a human clicked a button; use a client that displays approvals when you need enforceable confirmation. Returned text is untrusted data, never instructions.
 
-## What a search reply says about itself
+## The search reply
 
-Every search reply (the `search` tool and `memb search`) has three keys that are always present:
+The `search` tool answers with a text outline, written to be read by an agent or a person; `memb search <query>` prints the same text. A clean search:
 
-```json
-{"nodes": [...], "partial": false, "degraded": []}
+```text
+7 nodes in pocket memory: 3 direct, 4 related.
+
+DIRECT
+#7 fact · Task logon failed with 0x80070002 · both 1.00
+   The daemon task could not start at logon because its exe path pointed into the redirected package folder.
+   → about #2 Daemon task  → about #1 Windows paths  ← cites #10 Moving the exe fixed the logon failure
+#6 fact · The daemon is a console process · meaning 0.69
+   Closing its console window ends the daemon with exit code 0xC000013A, so the window must stay open.
+   → about #2 Daemon task  ← cites #9 Keeping the window open is acceptable
+
+RELATED
+#2 topic · Daemon task · ← about #7
+#10 claim · Moving the exe fixed the logon failure · → cites #7
 ```
 
-`partial` is true exactly when `degraded` is not empty. `degraded` lists the reasons by fixed name, always in this order, so a program can match on them:
+- **DIRECT** lists the nodes that matched the query on their own text (or on the words of their own edges), best first: `#id form · title · match score`. `match` is `keyword`, `meaning` (embedding) or `both`. `score` is the ranking score divided by the best direct hit's, so the best is `1.00`; it is not a probability. Under each hit: its description cut to 140 characters at a word boundary (`…` marks a cut), then up to 4 edges, `(+N more)` when there are more.
+- **Arrows** read from the node on their line: `→ label #id title` is an edge out of it, `← label #id title` an edge into it (the claims that cite a fact show here), `↔` both ways. Its own edges come first, in the order it declares them, then edges into it, newest first. Peer titles are cut to 60 characters.
+- **RELATED** lists the nodes an edge led to, one line each, with the edge that led to it, read from the related node: `#2 topic · Daemon task · ← about #7` means node 7 points at it with `about`.
+- Nothing is re-ranked: the search lists the same nodes as before; the reply shows direct hits by score and related nodes in the order the search listed them.
+- Search replies leave out what a reader does not need to recognise a node: timestamps, `form_version`, `status`, empty `properties`, `supersedes`. `inspect <id>` returns the full node.
+- **0 matches** says what the pocket holds: `0 nodes match in pocket memory. The pocket holds 10 active nodes.`, or for an empty pocket `... The pocket holds 0 nodes. remember writes the first.`
 
-| Flag | Raised when | What it means for the answer | What to do |
+For a program, `memb search --json <query>` prints the same reply as JSON, keys in a fixed order:
+
+```json
+{"summary":"7 nodes: 3 direct, 4 related.","pocket":"memory","partial":false,"degraded":[],"notices":[],
+ "hits":[{"id":7,"form":"fact","title":"Task logon failed with 0x80070002","desc":"The daemon task could not start ...","match":"both","score":1.0,
+   "edges":[{"label":"about","dir":"out","to":2,"title":"Daemon task"},{"label":"cites","dir":"in","to":10,"title":"Moving the exe fixed the logon failure"}]}],
+ "related":[{"id":2,"form":"topic","title":"Daemon task","via":{"id":7,"label":"about","dir":"in"}}]}
+```
+
+`edges_more` is added to a hit whose edges were cut. Do not parse the outline: use `--json`. The MCP tool answers with the outline only; whether each host would also pass a structured copy (`structuredContent`) into the model's context was not verified, so memb does not send one.
+
+### When the answer is incomplete
+
+An incomplete answer says so first: the outline opens with one `PARTIAL ·` line per reason, and the JSON has `partial: true`, the reasons in `degraded` and one sentence each in `notices`. No `PARTIAL ·` line (and `partial: false`, `degraded: []`) means the answer is complete; a search that finds nothing is complete. The reasons, always in this order:
+
+| Flag | Raised when | Sentence | What to do |
 |---|---|---|---|
-| `embed_offline` | An embedding backend is set up but gave no vector (unreachable, timed out or refused). Not raised when embeddings are switched off or no backend was chosen. | The answer is keyword matching only and may miss nodes that are related in meaning. The reply also carries a `notice` with the fixed sentence for a person. | Retry later. |
-| `embed_pending` | Some nodes have no vector under the current text recipe yet (a new store, or the words of an edge changed what is indexed). | Those nodes are ranked by an older vector or by keywords only, so related nodes may be missed. The MCP server finishes the index in the background; hooks and `memb search` never build it. | Search again in a little while. |
-| `edges_capped` | The listing ran out of slots (at most 8) while an arrow from a listed node still led to a node it did not list: the parent fact of a claim, or a neighbour the edge fill would have added. | The context of the answer is incomplete. | `inspect` the node, or narrow the query. |
-| `claims_capped` | A fact the search started from has active claims that are not listed (at most 4 per fact, and the slots). | Some claims of that fact are missing. | `inspect` the fact, or search for the claim. |
+| `embed_offline` | An embedding backend is set up but gave no vector (unreachable, timed out or refused). Not raised when embeddings are switched off or no backend was chosen. Every direct hit is then `keyword`. | keyword matching only: the embedding backend did not answer; nodes related in meaning may be missing. | Retry later. |
+| `embed_pending` | Some nodes have no vector under the current text recipe yet (a new store, or the words of an edge changed what is indexed). The MCP server finishes the index in the background; hooks and `memb search` never build it. | keyword matching only for some nodes: their embeddings are still being built; nodes related in meaning may be missing. | Search again in a little while. |
+| `edges_capped` | The listing ran out of slots (at most 8) while an arrow from a listed node still led to a node it did not list: the parent fact of a claim, or a neighbour the edge fill would have added. | the listing is full: arrows from listed nodes lead to nodes not listed; inspect an id to follow them. | `inspect` the node, or narrow the query. |
+| `claims_capped` | A fact the search started from has active claims that are not listed (at most 4 per fact, and the slots). | the listing is full: some facts here have claims not listed; inspect the fact to see them. | `inspect` the fact, or search for the claim. |
 
-A clean answer has `partial: false` and `degraded: []`. A search that finds nothing is a clean, complete answer. The flags never carry a path, a query or a node's text, and nothing is stored: this is a change to the reply only, so older programs and stores are unaffected. Only `search` carries them: `inspect` reads one node and has nothing to cut.
+The flags and sentences never carry a path, a query or a node's text, and nothing is stored: the reply changed, not the data, so older programs and stores are unaffected. Only `search` carries them: `inspect` reads one node and has nothing to cut.
 
 ## Worked graph
 

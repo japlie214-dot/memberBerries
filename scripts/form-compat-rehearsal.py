@@ -36,6 +36,32 @@ def norm(value):
         return [norm(v) for v in value]
     return value
 
+def outline_nodes(text):
+    """The nodes a v1 search outline lists (0.28.0 and later): `#id form · title · ...` lines, direct
+    hits first, each with its description excerpt when it has one (related nodes have none)."""
+    nodes = []
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if not line.startswith("#"):
+            continue
+        head, _, rest = line[1:].partition(" ")
+        form, _, rest = rest.partition(" · ")
+        title = rest.rsplit(" · ", 1)[0]
+        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+        desc = nxt[3:] if nxt.startswith("   ") and not nxt[3:].startswith(("→", "←", "↔")) else ""
+        nodes.append({"id": int(head), "form": form, "title": title, "desc": desc})
+    return nodes
+
+
+def reply_body(text):
+    """A tool reply's body: JSON for every tool and for search before 0.28.0; the v1 search outline is
+    read as {"nodes": [...]} so one check covers the old and the new program."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return {"nodes": outline_nodes(text)}
+
+
 
 def call(exe, data, tools):
     frames = [
@@ -44,14 +70,14 @@ def call(exe, data, tools):
     ] + [{"id": i + 2, "method": "tools/call", "params": {"name": n, "arguments": a}} for i, (n, a) in enumerate(tools)]
     req = "".join(json.dumps({"jsonrpc": "2.0", **f}) + "\n" for f in frames)
     env = {**BASE_ENV, "MEMB_DATA_DIR": str(data), "MEMB_NO_FIRST_RUN": "1", "MEMB_DAEMON_TASK_NAME": "MemberBerriesDaemon-test-formcompat"}
-    run = subprocess.run([str(exe), "mcp"], input=req, capture_output=True, text=True, timeout=120, env=env)
+    run = subprocess.run([str(exe), "mcp"], input=req, capture_output=True, text=True, encoding="utf-8", timeout=120, env=env)
     out = [json.loads(line) for line in run.stdout.splitlines() if line.strip()]
     assert run.returncode == 0, (exe, run.returncode, run.stderr)
     results = []
     for r in out[1:]:
         text = r["result"]["content"][0]["text"]
         try:
-            results.append((r["result"].get("isError", False), norm(json.loads(text))))
+            results.append((r["result"].get("isError", False), norm(reply_body(text))))
         except ValueError:
             results.append((r["result"].get("isError", False), text))
     return results
@@ -97,7 +123,8 @@ nodes = found[0]["nodes"]
 assert {n["id"] for n in nodes} >= {topic, fact}, nodes
 for n in nodes:
     assert "form" in n and "kind" not in n, n
-    assert n["pocket"] == "memory" and n["form_version"] == 1, n
+# The search reply carries no record boilerplate since 0.28.0 (T071): pocket and form_version are read with inspect.
+assert found[1]["node"]["pocket"] == "memory" and found[1]["node"]["form_version"] == 1, found[1]
 by_id = {n["id"]: n for n in nodes}
 assert by_id[topic]["form"] == "topic" and by_id[fact]["form"] == "fact", by_id
 assert found[1]["node"]["form"] == "claim" and "kind" not in found[1]["node"]

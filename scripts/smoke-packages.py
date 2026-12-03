@@ -13,6 +13,32 @@ from sys import argv
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_TOOLS = {"remember", "search", "inspect", "update", "supersede", "retract", "curator_evidence", "curator_preview", "curator_apply", "scroll_chunk_read"}
 
+def outline_nodes(text):
+    """The nodes a v1 search outline lists (0.28.0 and later): `#id form · title · ...` lines, direct
+    hits first, each with its description excerpt when it has one (related nodes have none)."""
+    nodes = []
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if not line.startswith("#"):
+            continue
+        head, _, rest = line[1:].partition(" ")
+        form, _, rest = rest.partition(" · ")
+        title = rest.rsplit(" · ", 1)[0]
+        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+        desc = nxt[3:] if nxt.startswith("   ") and not nxt[3:].startswith(("→", "←", "↔")) else ""
+        nodes.append({"id": int(head), "form": form, "title": title, "desc": desc})
+    return nodes
+
+
+def reply_body(text):
+    """A tool reply's body: JSON for every tool and for search before 0.28.0; the v1 search outline is
+    read as {"nodes": [...]} so one check covers the old and the new program."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return {"nodes": outline_nodes(text)}
+
+
 
 def call(exe, store, tool, args):
     frames = [
@@ -22,14 +48,14 @@ def call(exe, store, tool, args):
         {"id": 3, "method": "tools/call", "params": {"name": tool, "arguments": args}},
     ]
     request = "".join(json.dumps({"jsonrpc": "2.0", **f}) + "\n" for f in frames)
-    run = subprocess.run([exe, "mcp"], input=request, capture_output=True, text=True, timeout=20, check=True,
+    run = subprocess.run([exe, "mcp"], input=request, capture_output=True, text=True, encoding="utf-8", timeout=20, check=True,
                          env={**os.environ, "MEMB_DATA_DIR": str(store)})
     assert not run.stderr, run.stderr
     init, tools, response = map(json.loads, run.stdout.splitlines())
     assert init["result"]["protocolVersion"] == "2025-06-18"
     assert {t["name"] for t in tools["result"]["tools"]} == EXPECTED_TOOLS
     assert not response["result"]["isError"], response
-    return json.loads(response["result"]["content"][0]["text"])
+    return reply_body(response["result"]["content"][0]["text"])
 
 
 HOOK_FILES = {"memb.plugin": "hooks/hooks.json", "memb-codex.zip": "hooks/hooks.json", "memb-agy.zip": "hooks.json"}
@@ -80,7 +106,7 @@ def check_hooks(name, archive, exe, tmp):
     env = {k: v for k, v in os.environ.items() if not k.startswith("MEMB_")}
     for extra in ({}, {"MEMB_SCROLL_CAPTURE": "1"}):
         for event in ("prompt-submit", "assistant-stop"):
-            run = subprocess.run([exe, "hook", event, "--cli", "cc"], input=payload, capture_output=True, text=True, timeout=30,
+            run = subprocess.run([exe, "hook", event, "--cli", "cc"], input=payload, capture_output=True, text=True, encoding="utf-8", timeout=30,
                                  env={**env, "MEMB_DATA_DIR": str(data), **extra}, cwd=cwd)
             assert run.returncode == 0 and run.stdout == "", (name, event, extra, run.returncode, run.stdout)
     return len(commands)
@@ -104,13 +130,14 @@ def main(temp_parent):
                 if name in HOOK_FILES:
                     print(f"hooks ok: {name} ({check_hooks(name, archive, path, tmp)} commands)")
                 if name == "memb-agy.zip" and shutil.which("agy"):
-                    check = subprocess.run(["agy", "plugin", "validate", str(package), "--strict"], capture_output=True, text=True, timeout=60)
+                    check = subprocess.run(["agy", "plugin", "validate", str(package), "--strict"], capture_output=True, text=True, encoding="utf-8", timeout=60)
                     assert check.returncode == 0, check.stdout + check.stderr
                     print("agy plugin validate --strict: ok")
         store = tmp / "data"
         node = call(paths["memb.plugin"], store, "remember", {"title": "Orchard", "desc": "Check the hose each Friday", "form": "topic", "parents": [], "confirmed": True})["node"]
         for name in ("memb-agy.zip", "memb-codex.zip"):
-            assert call(paths[name], store, "search", {"query": "orchard"})["nodes"] == [node]
+            found = call(paths[name], store, "search", {"query": "orchard"})["nodes"]
+            assert [(n["id"], n["form"], n["title"]) for n in found] == [(node["id"], "topic", node["title"])], found
         updated = call(paths["memb-agy.zip"], store, "update", {"id": node["id"], "properties": {"checked": "yes"}, "confirmed": True})["node"]
         assert updated["properties"] == {"checked": "yes"}
         assert call(paths["memb-codex.zip"], store, "retract", {"id": node["id"], "confirmed": True})["retracted_root"] == node["id"]

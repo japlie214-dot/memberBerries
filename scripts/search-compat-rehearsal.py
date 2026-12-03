@@ -62,7 +62,7 @@ def frames_for(tools):
 def call(exe, data, tools, extra=None, hold=0):
     """One MCP session. With `hold`, the session stays up that many seconds after the last reply, so the
     background index build that a search starts can finish before the process exits."""
-    p = subprocess.Popen([str(exe), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env_for(data, extra))
+    p = subprocess.Popen([str(exe), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env_for(data, extra))
     p.stdin.write(frames_for(tools))
     p.stdin.flush()
     out = []
@@ -78,18 +78,44 @@ def call(exe, data, tools, extra=None, hold=0):
     bodies = []
     for r in out[1:]:
         assert not r["result"].get("isError", False), r["result"]["content"][0]["text"]
-        bodies.append(json.loads(r["result"]["content"][0]["text"]))
+        bodies.append(reply_body(r["result"]["content"][0]["text"]))
     return bodies
 
 
 def cli_search(exe, data, query, extra=None):
-    run = subprocess.run([str(exe), "search", query], capture_output=True, text=True, timeout=300, env=env_for(data, extra))
+    run = subprocess.run([str(exe), "search", query], capture_output=True, text=True, encoding="utf-8", timeout=300, env=env_for(data, extra))
     assert run.returncode == 0, (exe, query, run.stderr)
-    return json.loads(run.stdout)["nodes"]
+    return reply_body(run.stdout)["nodes"]
 
 
 def titles(nodes):
     return [n["title"] for n in nodes]
+
+def outline_nodes(text):
+    """The nodes a v1 search outline lists (0.28.0 and later): `#id form · title · ...` lines, direct
+    hits first, each with its description excerpt when it has one (related nodes have none)."""
+    nodes = []
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if not line.startswith("#"):
+            continue
+        head, _, rest = line[1:].partition(" ")
+        form, _, rest = rest.partition(" · ")
+        title = rest.rsplit(" · ", 1)[0]
+        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+        desc = nxt[3:] if nxt.startswith("   ") and not nxt[3:].startswith(("→", "←", "↔")) else ""
+        nodes.append({"id": int(head), "form": form, "title": title, "desc": desc})
+    return nodes
+
+
+def reply_body(text):
+    """A tool reply's body: JSON for every tool and for search before 0.28.0; the v1 search outline is
+    read as {"nodes": [...]} so one check covers the old and the new program."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return {"nodes": outline_nodes(text)}
+
 
 
 def copy_store(src, dst):
@@ -157,8 +183,10 @@ try:
     for query in ["apples", "winter crates stacked", "kilo Saturdays pears", "root vegetables", "sour variety tasting", "nothing here at all", "fruit stand market"]:
         a = cli_search(OLD, store_c, query, {"MEMB_EMBED_DISABLE": "1"})
         b = cli_search(NEW, store_c, query, off)
-        assert [n["id"] for n in a] == [n["id"] for n in b], ("with every layer off the new program lists what the old one lists", query, titles(a), titles(b))
-    print("4. with the boost, fill and edge text off the new program lists exactly the nodes the old program lists, in the same order, on 7 queries")
+        # Since 0.28.0 (T071) the reply groups the listing (direct hits by score, then related nodes), so
+        # the order is compared on the library side (memb-rag's trace test); here the same nodes are listed.
+        assert sorted(n["id"] for n in a) == sorted(n["id"] for n in b), ("with every layer off the new program lists what the old one lists", query, titles(a), titles(b))
+    print("4. with the boost, fill and edge text off the new program lists exactly the nodes the old program lists on 7 queries")
 finally:
     stop_services()
 

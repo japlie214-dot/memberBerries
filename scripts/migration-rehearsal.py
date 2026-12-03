@@ -23,6 +23,32 @@ def norm(value):
         return [norm(v) for v in value]
     return value
 
+def outline_nodes(text):
+    """The nodes a v1 search outline lists (0.28.0 and later): `#id form · title · ...` lines, direct
+    hits first, each with its description excerpt when it has one (related nodes have none)."""
+    nodes = []
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if not line.startswith("#"):
+            continue
+        head, _, rest = line[1:].partition(" ")
+        form, _, rest = rest.partition(" · ")
+        title = rest.rsplit(" · ", 1)[0]
+        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+        desc = nxt[3:] if nxt.startswith("   ") and not nxt[3:].startswith(("→", "←", "↔")) else ""
+        nodes.append({"id": int(head), "form": form, "title": title, "desc": desc})
+    return nodes
+
+
+def reply_body(text):
+    """A tool reply's body: JSON for every tool and for search before 0.28.0; the v1 search outline is
+    read as {"nodes": [...]} so one check covers the old and the new program."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return {"nodes": outline_nodes(text)}
+
+
 
 def call(exe, data, frames_tail):
     frames = [
@@ -30,7 +56,7 @@ def call(exe, data, frames_tail):
         {"method": "notifications/initialized"},
     ] + frames_tail
     req = "".join(json.dumps({"jsonrpc": "2.0", **f}) + "\n" for f in frames)
-    run = subprocess.run([str(exe), "mcp"], input=req, capture_output=True, text=True, timeout=60,
+    run = subprocess.run([str(exe), "mcp"], input=req, capture_output=True, text=True, encoding="utf-8", timeout=60,
                          env={**os.environ, "MEMB_DATA_DIR": str(data)})
     out = [json.loads(l) for l in run.stdout.splitlines()]
     return out[1:], run.stderr, run.returncode
@@ -42,7 +68,7 @@ def tool(i, name, args):
 
 def text(r):
     assert not r["result"]["isError"], r
-    return norm(json.loads(r["result"]["content"][0]["text"]))
+    return norm(reply_body(r["result"]["content"][0]["text"]))
 
 
 # 1. Populate with the real v0.3.0 binary: two projects, full graph in alpha.

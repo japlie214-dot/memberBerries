@@ -1,5 +1,6 @@
-//! What a search reply says about its own completeness (T069): `partial` and `degraded`, always
-//! present, with fixed flag names. Each flag is driven on the real binary against a temporary data
+//! What a search reply says about its own completeness (T069), in the v1 reply shape (T071): the
+//! outline opens with one `PARTIAL ·` line per raised flag, in the fixed order; the JSON
+//! (`memb search --json`) has `partial` and `degraded` always present, with fixed flag names. Each flag is driven on the real binary against a temporary data
 //! folder; nothing here touches a real store, task or daemon.
 use serde_json::{json, Value};
 use std::{
@@ -10,6 +11,13 @@ use std::{
 };
 
 const NAMES: [&str; 4] = ["embed_offline", "embed_pending", "edges_capped", "claims_capped"];
+/// The fixed sentence of each flag, in `NAMES` order.
+const SENTENCES: [&str; 4] = [
+    "keyword matching only: the embedding backend did not answer; nodes related in meaning may be missing.",
+    "keyword matching only for some nodes: their embeddings are still being built; nodes related in meaning may be missing.",
+    "the listing is full: arrows from listed nodes lead to nodes not listed; inspect an id to follow them.",
+    "the listing is full: some facts here have claims not listed; inspect the fact to see them.",
+];
 
 fn base_command(root: &Path, embeddings_off: bool, extra: &[(&str, &str)]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_memb"));
@@ -97,10 +105,11 @@ impl Client {
         serde_json::from_str::<Value>(&text).unwrap()["node"]["id"].as_u64().unwrap()
     }
 
-    fn search(&mut self, query: &str) -> Value {
+    /// The outline the search tool answers with.
+    fn search(&mut self, query: &str) -> String {
         let (is_error, text) = self.tool("search", json!({"query":query}));
         assert!(!is_error, "search failed: {text}");
-        serde_json::from_str(&text).unwrap()
+        text
     }
 }
 
@@ -121,10 +130,35 @@ fn temp_root(tag: &str) -> PathBuf {
     root
 }
 
-/// The shape every search reply has: `nodes`, `partial` and `degraded` always present, `partial`
-/// true exactly when `degraded` is not empty, only the fixed flag names, in the fixed order.
+/// The flags of an outline: one `PARTIAL ·` line per raised flag, all before anything else, with
+/// the fixed sentence of a known flag, in the fixed order. The outline carries no path.
+fn flags_of(text: &str, root: &Path) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let partial: Vec<&str> = lines.iter().take_while(|l| l.starts_with("PARTIAL · ")).map(|l| &l["PARTIAL · ".len()..]).collect();
+    assert!(lines.iter().skip(partial.len()).all(|l| !l.starts_with("PARTIAL")), "PARTIAL lines come first: {text}");
+    let flags: Vec<String> = partial
+        .iter()
+        .map(|sentence| {
+            let i = SENTENCES.iter().position(|s| s == sentence).unwrap_or_else(|| panic!("unknown PARTIAL sentence {sentence}"));
+            NAMES[i].to_string()
+        })
+        .collect();
+    let positions: Vec<usize> = flags.iter().map(|f| NAMES.iter().position(|n| n == f).unwrap()).collect();
+    assert!(positions.windows(2).all(|w| w[0] < w[1]), "flags are in the fixed order: {flags:?}");
+    assert!(!text.contains(&*root.to_string_lossy()) && !text.contains("AppData"), "{text}");
+    flags
+}
+
+/// The ids an outline lists (direct hits and related nodes).
+fn ids_of(text: &str) -> Vec<u64> {
+    text.lines().filter_map(|l| l.strip_prefix('#')).filter_map(|l| l.split(' ').next()?.parse().ok()).collect()
+}
+
+/// The shape of the JSON reply: `partial` and `degraded` always present, `partial` true exactly
+/// when `degraded` is not empty, one notice per flag, only the fixed names in the fixed order.
 fn degraded_of(reply: &Value, root: &Path) -> Vec<String> {
-    assert!(reply["nodes"].is_array(), "{reply}");
+    assert!(reply["hits"].is_array() && reply["related"].is_array(), "{reply}");
+    assert!(reply.get("nodes").is_none() && reply.get("notice").is_none(), "renamed outright: {reply}");
     let partial = reply["partial"].as_bool().unwrap_or_else(|| panic!("partial must always be present: {reply}"));
     let degraded: Vec<String> = reply["degraded"]
         .as_array()
@@ -135,7 +169,8 @@ fn degraded_of(reply: &Value, root: &Path) -> Vec<String> {
     assert_eq!(partial, !degraded.is_empty(), "partial is true exactly when degraded is not empty: {reply}");
     let positions: Vec<usize> = degraded.iter().map(|d| NAMES.iter().position(|n| n == d).unwrap_or_else(|| panic!("unknown flag {d}"))).collect();
     assert!(positions.windows(2).all(|w| w[0] < w[1]), "flags are in the fixed order: {degraded:?}");
-    // the envelope carries no path
+    let notices: Vec<&str> = reply["notices"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert_eq!(notices, positions.iter().map(|i| SENTENCES[*i]).collect::<Vec<_>>(), "{reply}");
     let text = reply.to_string();
     assert!(!text.contains(&*root.to_string_lossy()) && !text.contains("AppData"), "{text}");
     degraded
@@ -217,14 +252,13 @@ fn a_clean_search_says_partial_false_and_an_empty_degraded_list() {
     let mut c = Client::start(&root); // embeddings switched off on purpose: not a degradation
     fact_with_claims(&mut c, 2);
     let reply = c.search("quokkas");
-    assert!(!reply["nodes"].as_array().unwrap().is_empty(), "{reply}");
-    assert_eq!(degraded_of(&reply, &root), Vec::<String>::new());
-    assert_eq!(reply["partial"], json!(false));
-    assert!(reply.get("notice").is_none(), "{reply}");
-    // a search that finds nothing is still a complete answer
+    assert!(!ids_of(&reply).is_empty(), "{reply}");
+    assert_eq!(flags_of(&reply, &root), Vec::<String>::new());
+    assert!(!reply.contains("PARTIAL"), "{reply}");
+    // a search that finds nothing is still a complete answer, and says what the pocket holds
     let none = c.search("zzzunmatchedzzz");
-    assert_eq!(degraded_of(&none, &root), Vec::<String>::new());
-    assert_eq!(none["nodes"], json!([]));
+    assert_eq!(flags_of(&none, &root), Vec::<String>::new());
+    assert_eq!(none, "0 nodes match in pocket memory. The pocket holds 4 active nodes.");
     drop(c);
     let _ = fs::remove_dir_all(&root);
 }
@@ -240,10 +274,11 @@ fn an_unreachable_embedding_backend_raises_embed_offline_and_keeps_the_fixed_not
     );
     fact_with_claims(&mut c, 1);
     let reply = c.search("quokkas");
-    assert_eq!(degraded_of(&reply, &root), vec!["embed_offline"], "{reply}");
-    assert_eq!(reply["partial"], json!(true));
-    let notice = reply["notice"].as_str().expect("embed_offline keeps the T060 notice");
-    assert!(notice.contains("keyword matching only"), "{notice}");
+    assert_eq!(flags_of(&reply, &root), vec!["embed_offline"], "{reply}");
+    assert!(reply.lines().next().unwrap().contains("keyword matching only"), "the reason is read first: {reply}");
+    // under embed_offline every direct hit matched by keyword
+    assert!(reply.lines().any(|l| l.starts_with('#') && l.contains(" · keyword ")), "{reply}");
+    assert!(!reply.contains(" · meaning ") && !reply.contains(" · both "), "{reply}");
     drop(c);
     let _ = fs::remove_dir_all(&root);
 }
@@ -262,25 +297,24 @@ fn nodes_without_a_current_vector_raise_embed_pending_until_the_background_build
     // `memb search` never builds an index (hooks and the CLI never do): no node has a vector yet,
     // so the reply says some are missing, on every call
     for _ in 0..2 {
-        let out = base_command(&root, false, &env).args(["search", "quokkas"]).output().unwrap();
+        let out = base_command(&root, false, &env).args(["search", "--json", "quokkas"]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(degraded_of(&reply, &root), vec!["embed_pending"], "{reply}");
     }
     // the MCP server builds the index in the background: the flag goes away once it is done
     let mut c = Client::start_with(&root, false, &env);
-    let mut last = Value::Null;
+    let mut last = String::new();
     let mut clean = false;
     for _ in 0..200 {
         last = c.search("quokkas");
-        if degraded_of(&last, &root).is_empty() {
+        if flags_of(&last, &root).is_empty() {
             clean = true;
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert!(clean, "the flag never cleared: {last}");
-    assert_eq!(last["partial"], json!(false));
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     drop(c);
     let _ = fs::remove_dir_all(&root);
@@ -295,14 +329,14 @@ fn a_fact_with_more_claims_than_the_listing_holds_raises_claims_capped_on_both_p
         // fit when the edge fill brings the claims in): 9 claims do not
         fact_with_claims(&mut c, 9);
         let reply = c.search("quokkas live islands");
-        let degraded = degraded_of(&reply, &root);
+        let degraded = flags_of(&reply, &root);
         assert!(degraded.contains(&"claims_capped".to_string()), "{tag}: {reply}");
         // a fact whose claims all fit does not raise it
         let root2 = temp_root(&format!("{tag}-fit"));
         let mut c2 = Client::start_with(&root2, true, extra);
         fact_with_claims(&mut c2, 3);
         let reply = c2.search("quokkas live islands");
-        assert!(!degraded_of(&reply, &root2).contains(&"claims_capped".to_string()), "{tag}: {reply}");
+        assert!(!flags_of(&reply, &root2).contains(&"claims_capped".to_string()), "{tag}: {reply}");
         drop((c, c2));
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&root2);
@@ -322,7 +356,7 @@ fn claim_seeds_whose_parent_facts_do_not_fit_raise_edges_capped_on_both_paths() 
             c.remember("claim", &format!("Zephyr gust {i}"), &format!("a zephyr gust was measured on day {i}"), &[fact]);
         }
         let reply = c.search("zephyr gust measured");
-        let degraded = degraded_of(&reply, &root);
+        let degraded = flags_of(&reply, &root);
         assert!(degraded.contains(&"edges_capped".to_string()), "{tag}: {reply}");
         // a single claim: its parent fits
         let root2 = temp_root(&format!("{tag}-fit"));
@@ -331,7 +365,7 @@ fn claim_seeds_whose_parent_facts_do_not_fit_raise_edges_capped_on_both_paths() 
         let fact = c2.remember("fact", "Front number 0", "a cold front passes", &[topic]);
         c2.remember("claim", "Zephyr gust 0", "a zephyr gust was measured", &[fact]);
         let reply = c2.search("zephyr gust measured");
-        assert_eq!(degraded_of(&reply, &root2), Vec::<String>::new(), "{tag}: {reply}");
+        assert_eq!(flags_of(&reply, &root2), Vec::<String>::new(), "{tag}: {reply}");
         drop((c, c2));
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&root2);
@@ -339,8 +373,9 @@ fn claim_seeds_whose_parent_facts_do_not_fit_raise_edges_capped_on_both_paths() 
 }
 
 #[test]
-fn the_cli_search_reply_has_the_same_envelope_and_the_tool_description_names_every_flag() {
+fn the_cli_prints_the_outline_and_json_from_one_model_and_the_tool_description_names_every_flag() {
     let root = temp_root("cli");
+    let tool_text;
     {
         let mut c = Client::start(&root);
         fact_with_claims(&mut c, 1);
@@ -348,15 +383,84 @@ fn the_cli_search_reply_has_the_same_envelope_and_the_tool_description_names_eve
         let tools = listed["result"]["tools"].as_array().unwrap();
         let search = tools.iter().find(|t| t["name"] == "search").unwrap();
         let description = search["description"].as_str().unwrap();
-        for name in NAMES.iter().chain(["partial", "degraded"].iter()) {
+        for name in NAMES.iter().chain(["PARTIAL", "DIRECT", "RELATED", "inspect"].iter()) {
             assert!(description.contains(name), "the search description must name {name}: {description}");
         }
-        assert!(c.init["result"]["instructions"].as_str().unwrap().contains("degraded"), "{}", c.init);
+        assert!(c.init["result"]["instructions"].as_str().unwrap().contains("PARTIAL"), "{}", c.init);
+        tool_text = c.search("quokkas");
     }
     let out = base_command(&root, true, &[]).args(["search", "quokkas"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(text.trim_end(), tool_text, "memb search prints what the tool answers");
+    for args in [["search", "--json", "quokkas"], ["search", "quokkas", "--json"]] {
+        let out = base_command(&root, true, &[]).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(degraded_of(&reply, &root), Vec::<String>::new(), "{reply}");
+        // the JSON and the outline list the same nodes and say the same counts
+        let mut json_ids: Vec<u64> = reply["hits"].as_array().unwrap().iter().chain(reply["related"].as_array().unwrap()).map(|n| n["id"].as_u64().unwrap()).collect();
+        let mut text_ids = ids_of(&tool_text);
+        json_ids.sort_unstable();
+        text_ids.sort_unstable();
+        assert_eq!(json_ids, text_ids, "{reply} / {tool_text}");
+        let header = tool_text.lines().next().unwrap();
+        assert_eq!(header.replace(" in pocket memory", ""), reply["summary"].as_str().unwrap(), "{reply}");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The v1 reply (T071): direct hits with match, a relative score, an excerpt and labelled edges
+/// both ways with peer titles; related nodes with the edge they hang off; no record boilerplate.
+#[test]
+fn the_outline_shows_direct_hits_with_edges_both_ways_and_related_nodes_with_via() {
+    let root = temp_root("shape");
+    let mut c = Client::start(&root);
+    let topic = c.remember("topic", "Marsupials", "small animals of Australia", &[]);
+    let fact = c.remember("fact", "Quokkas live on islands", "quokkas are found on Rottnest island", &[topic]);
+    let claim = c.remember("claim", "A ranger counted them", "a ranger counted twelve on one walk", &[fact]);
+    // "rottnest" is in the fact's own text only (a claim's edge words carry the fact's title)
+    let text = c.search("rottnest");
+    assert_eq!(flags_of(&text, &root), Vec::<String>::new());
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].starts_with(&format!("{} nodes in pocket memory: ", ids_of(&text).len())), "{text}");
+    let direct = lines.iter().position(|l| *l == "DIRECT").expect("a DIRECT section");
+    let hit = lines[direct + 1];
+    assert!(hit.starts_with(&format!("#{fact} fact · Quokkas live on islands · keyword 1.00")), "{text}");
+    assert_eq!(lines[direct + 2], "   quokkas are found on Rottnest island", "{text}");
+    assert_eq!(lines[direct + 3], format!("   → about #{topic} Marsupials  ← cites #{claim} A ranger counted them"), "{text}");
+    let related = lines.iter().position(|l| *l == "RELATED").expect("a RELATED section");
+    let rel: Vec<&str> = lines[related + 1..].to_vec();
+    assert!(rel.contains(&format!("#{topic} topic · Marsupials · ← about #{fact}").as_str()), "{text}");
+    assert!(rel.contains(&format!("#{claim} claim · A ranger counted them · → cites #{fact}").as_str()), "{text}");
+    for word in ["created_at", "updated_at", "form_version", "status", "properties", "supersedes", "{"] {
+        assert!(!text.contains(word), "{word} must not be in the outline: {text}");
+    }
+    // inspect still returns the full record
+    let (is_error, full) = c.tool("inspect", json!({"id": fact}));
+    assert!(!is_error && full.contains("created_at_ms") && full.contains("form_version"), "{full}");
+    drop(c);
+    let out = base_command(&root, true, &[]).args(["search", "--json", "rottnest"]).output().unwrap();
     let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(degraded_of(&reply, &root), Vec::<String>::new(), "{reply}");
-    assert!(!reply["nodes"].as_array().unwrap().is_empty(), "{reply}");
+    assert_eq!(degraded_of(&reply, &root), Vec::<String>::new());
+    assert_eq!(reply["pocket"], "memory");
+    let h = &reply["hits"][0];
+    assert_eq!((h["id"].as_u64(), h["match"].as_str(), h["score"].as_f64()), (Some(fact), Some("keyword"), Some(1.0)), "{reply}");
+    assert_eq!(h["edges"][1], json!({"label":"cites","dir":"in","to":claim,"title":"A ranger counted them"}));
+    let via: Vec<Value> = reply["related"].as_array().unwrap().iter().map(|r| r["via"].clone()).collect();
+    assert!(via.contains(&json!({"id":fact,"label":"about","dir":"in"})), "{reply}");
+    for key in ["created_at_ms", "form_version", "\"status\"", "\"properties\"", "supersedes"] {
+        assert!(!reply.to_string().contains(key), "{key}: {reply}");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// An empty pocket says so and names the command that fills it.
+#[test]
+fn an_empty_pocket_says_it_holds_no_nodes_and_names_remember() {
+    let root = temp_root("emptypocket");
+    let mut c = Client::start(&root);
+    assert_eq!(c.search("anything"), "0 nodes match in pocket memory. The pocket holds 0 nodes. remember writes the first.");
+    drop(c);
     let _ = fs::remove_dir_all(&root);
 }

@@ -346,10 +346,9 @@ fn a_search_still_answers_when_the_embedding_model_is_unavailable() {
     assert!(!e);
     let (is_error, text) = c.tool("search", json!({"query":"quokka"}));
     assert!(!is_error, "search failed: {text}");
-    let found: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(found["nodes"].as_array().unwrap().len(), 1, "{text}");
+    assert_eq!(text.lines().filter(|l| l.starts_with('#')).count(), 1, "{text}");
     // the answer is flagged as keyword-only, with a fixed sentence that carries no path or detail
-    let notice = found["notice"].as_str().expect("a keyword-only answer carries a notice");
+    let notice = text.lines().next().unwrap().strip_prefix("PARTIAL · ").expect("a keyword-only answer opens with a PARTIAL line");
     assert!(notice.contains("keyword matching only"), "{notice}");
     assert!(!notice.contains(&*root.to_string_lossy()) && !notice.contains("no-such-model-folder") && !notice.contains("AppData"), "{notice}");
     assert_eq!(log_text(&root), "", "a missing model is not a fault");
@@ -427,18 +426,17 @@ fn a_search_has_no_keyword_only_notice_when_the_embedding_backend_answers_and_ha
     // normal hybrid search: the backend answers, no notice
     let (is_error, text) = c.tool("search", json!({"query":"quokka marsupial"}));
     assert!(!is_error, "{text}");
-    let found: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(found["nodes"].as_array().unwrap().len(), 1, "{text}");
-    assert!(found.get("notice").is_none(), "a search that used the backend must not carry the notice: {text}");
+    assert_eq!(text.lines().filter(|l| l.starts_with('#')).count(), 1, "{text}");
+    // (embed_pending may be raised while the background build runs; that is not the keyword-only notice)
+    assert!(!text.contains("the embedding backend did not answer"), "a search that used the backend must not carry the notice: {text}");
     // the backend goes away: the same search is answered by keywords and says so (a new query,
     // so that no cached query vector hides the failure)
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     std::thread::sleep(std::time::Duration::from_millis(300));
     let (is_error, text) = c.tool("search", json!({"query":"small quokka"}));
     assert!(!is_error, "{text}");
-    let found: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(found["nodes"].as_array().unwrap().len(), 1, "{text}");
-    assert!(found["notice"].as_str().is_some_and(|n| n.contains("keyword matching only")), "{text}");
+    assert_eq!(text.lines().filter(|l| l.starts_with('#')).count(), 1, "{text}");
+    assert!(text.lines().next().is_some_and(|n| n.starts_with("PARTIAL · keyword matching only")), "{text}");
     drop(c);
     let _ = fs::remove_dir_all(&root);
 }
@@ -451,7 +449,7 @@ fn a_search_with_embeddings_switched_off_on_purpose_has_no_notice() {
     assert!(!e);
     let (is_error, text) = c.tool("search", json!({"query":"quokka"}));
     assert!(!is_error, "{text}");
-    assert!(serde_json::from_str::<Value>(&text).unwrap().get("notice").is_none(), "{text}");
+    assert!(!text.contains("PARTIAL") && text.lines().any(|l| l.starts_with('#')), "{text}");
     drop(c);
     let _ = fs::remove_dir_all(&root);
 }
@@ -486,7 +484,7 @@ fn a_store_held_at_launch_gives_the_busy_sentence_logs_it_and_recovers_when_rele
     let (is_error, text) = c.tool("remember", json!({"title":"First","desc":"alpha","form":"topic","confirmed":true}));
     assert!(!is_error, "{text}");
     let (is_error, text) = c.tool("search", json!({"query":"alpha"}));
-    assert!(!is_error && serde_json::from_str::<Value>(&text).unwrap()["nodes"].as_array().unwrap().len() == 1, "{text}");
+    assert!(!is_error && text.lines().filter(|l| l.starts_with('#')).count() == 1, "{text}");
     drop(c);
     let _ = fs::remove_dir_all(&root);
 }

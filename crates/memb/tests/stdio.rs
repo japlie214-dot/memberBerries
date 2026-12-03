@@ -73,10 +73,11 @@ impl Client {
         let error = r["isError"].as_bool().unwrap();
         (
             error,
+            // search answers with a text outline (T071), every other tool with JSON
             if error {
                 json!(text)
             } else {
-                serde_json::from_str(text).unwrap()
+                serde_json::from_str(text).unwrap_or_else(|_| json!(text))
             },
         )
     }
@@ -106,14 +107,14 @@ fn cli_search_falls_back_when_embedding_server_is_absent() {
     assert!(!error);
     drop(client);
     let output = Command::new(env!("CARGO_BIN_EXE_memb"))
-        .args(["search", "apple"])
+        .args(["search", "--json", "apple"])
         .env("MEMB_DATA_DIR", &root)
         .env("MEMB_EMBED_PORT", "0")
         .output()
         .unwrap();
     assert!(output.status.success());
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["nodes"][0]["title"], "Synthetic apple");
+    assert_eq!(result["hits"][0]["title"], "Synthetic apple");
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -136,7 +137,7 @@ fn supervisor_configuration_does_not_contact_unrelated_listener() {
     let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_memb"))
-        .args(["search", "apple"])
+        .args(["search", "--json", "apple"])
         .env("MEMB_DATA_DIR", &root)
         .env_remove("MEMB_EMBED_PORT")
         .env("MEMB_EMBED_SERVER", env!("CARGO_BIN_EXE_memb"))
@@ -146,7 +147,7 @@ fn supervisor_configuration_does_not_contact_unrelated_listener() {
         .unwrap();
     assert!(output.status.success());
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["nodes"][0]["title"], "Synthetic apple");
+    assert_eq!(result["hits"][0]["title"], "Synthetic apple");
     assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -211,10 +212,7 @@ fn unified_graph_requires_consent_for_mutations() {
         .1["node"]["title"],
         "Changed"
     );
-    assert!(!b.tool("search", json!({"query":"Changed"})).1["nodes"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(b.tool("search", json!({"query":"Changed"})).1.as_str().unwrap().lines().any(|l| l.starts_with('#')));
     let knowledge = a.tool("remember", json!({"title":"Care","desc":"Synthetic","form":"knowledge","parents":[id],"confirmed":true})).1["node"]["id"].as_u64().unwrap();
     let denied = a.tool("retract", json!({"id":id,"confirmed":true}));
     assert!(denied.0);
@@ -373,10 +371,7 @@ fn curator_proposals_require_preview_and_single_use_consent() {
     let id = preview.1["proposal_id"].as_u64().unwrap();
     assert!(c.tool("curator_apply", json!({"proposal_id":id})).0);
     assert_eq!(
-        c.tool("search", json!({"query":"Proposed"})).1["nodes"]
-            .as_array()
-            .unwrap()
-            .len(),
+        c.tool("search", json!({"query":"Proposed"})).1.as_str().unwrap().lines().filter(|l| l.starts_with('#')).count(),
         0
     );
     let applied = c.tool("curator_apply", json!({"proposal_id":id,"confirmed":true}));
@@ -665,8 +660,10 @@ fn form_is_the_only_name_advertised_and_written_and_the_old_kind_name_is_still_a
     assert!(!inspected.to_string().contains("\"kind\""), "{inspected}");
     let (error, found) = client.tool("search", json!({"query":"Synthetic"}));
     assert!(!error);
-    assert!(!found.to_string().contains("\"kind\""), "{found}");
-    assert!(found.to_string().contains("\"form\""), "{found}");
+    // the search outline names each node's form after its id (T071)
+    let found = found.as_str().unwrap();
+    assert!(!found.contains("kind"), "{found}");
+    assert!(found.lines().any(|l| l.starts_with(&format!("#{fact} fact · "))), "{found}");
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -720,7 +717,7 @@ fn node_is_the_only_word_advertised_replied_and_used_in_errors_and_the_old_cli_f
     assert!(!error && inspected["node"]["id"].is_u64(), "{inspected}");
     replies.push(inspected);
     let (error, found) = client.tool("search", json!({"query":"Synthetic"}));
-    assert!(!error && found["nodes"].as_array().is_some_and(|n| !n.is_empty()), "{found}");
+    assert!(!error && found.as_str().is_some_and(|t| t.lines().any(|l| l.starts_with('#'))), "{found}");
     replies.push(found);
     // A topic with dependents is refused (and the refusal says node); a leaf claim is retracted.
     let (error, refused) = client.tool("retract", json!({"id":topic_id,"confirmed":true}));
@@ -919,10 +916,10 @@ fn edges_carry_a_label_replies_show_edges_never_parents_and_parents_is_only_a_sh
     let mut keys = Vec::new();
     all_keys(&inspected, &mut keys);
     assert!(!keys.iter().any(|k| k == "parents"), "inspect shows no parents");
+    // the search outline shows labelled arrows (T071), never parents
     let (_, found) = client.tool("search", json!({"query":"Synthetic"}));
-    let mut keys = Vec::new();
-    all_keys(&found, &mut keys);
-    assert!(keys.iter().any(|k| k == "edges") && !keys.iter().any(|k| k == "parents"), "{found}");
+    let found = found.as_str().unwrap();
+    assert!(found.contains(&format!("→ in #{topic} ")) && !found.contains("parents"), "{found}");
 
     // update replaces the edges (labels kept as given); a rename alone leaves them.
     let (error, updated) = client.tool("update", json!({"id":claim,"edges":[{"to":fact,"label":"refutes"}],"confirmed":true}));

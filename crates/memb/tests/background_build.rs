@@ -134,7 +134,7 @@ impl Drop for Env {
 }
 
 fn search_cli(e: &Env, fake: &Fake) -> Value {
-    let out = e.command(fake).args(["search", "billing rule 3 rule number 3 about invoices"]).stdin(Stdio::null()).stderr(Stdio::null()).output().unwrap();
+    let out = e.command(fake).args(["search", "--json", "billing rule 3 rule number 3 about invoices"]).stdin(Stdio::null()).stderr(Stdio::null()).output().unwrap();
     assert!(out.status.success());
     serde_json::from_slice(&out.stdout).unwrap()
 }
@@ -153,7 +153,7 @@ fn a_hook_and_a_plain_cli_search_never_embed_documents() {
     // a build the first started.
     for run in 1..=2 {
         let found = search_cli(&e, &fake);
-        assert!(!found["nodes"].as_array().unwrap().is_empty(), "keyword search still answers: {found}");
+        assert!(!found["hits"].as_array().unwrap().is_empty(), "keyword search still answers: {found}");
         assert!(fake.count() <= run, "run {run}: {} embedding requests, more than one per query", fake.count());
     }
     std::thread::sleep(Duration::from_millis(1500));
