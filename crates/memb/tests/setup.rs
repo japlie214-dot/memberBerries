@@ -983,20 +983,24 @@ fn four_parallel_first_runs_give_one_bootstrap_and_one_notice() {
 /// and leave one byte-identical program and no temporary files.
 #[test]
 fn four_parallel_installs_of_the_stable_program_leave_one_identical_copy() {
-    let p = Profile::new("parinstall", false);
-    let bin = p.root.join("stablebin");
-    let envs = [("MEMB_BIN_DIR", bin.to_str().unwrap())];
-    let name = if cfg!(windows) { "memb.exe" } else { "memb" };
-    let codes: Vec<(Option<i32>, String)> = std::thread::scope(|s| {
-        let handles: Vec<_> = (0..4).map(|_| s.spawn(|| { let o = p.run_with(&["daemon", "install-exe"], "", &envs, None, None); (o.status.code(), format!("{:?}", text(&o))) })).collect();
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
-    });
-    for (code, out) in &codes {
-        assert_eq!(*code, Some(0), "{out}");
+    // Several rounds: the race (one installer moving the program aside while another looks at
+    // it) shows up in a minority of rounds, so one round hid it (T063).
+    for round in 0..5 {
+        let p = Profile::new(&format!("parinstall{round}"), false);
+        let bin = p.root.join("stablebin");
+        let envs = [("MEMB_BIN_DIR", bin.to_str().unwrap())];
+        let name = if cfg!(windows) { "memb.exe" } else { "memb" };
+        let codes: Vec<(Option<i32>, String)> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..4).map(|_| s.spawn(|| { let o = p.run_with(&["daemon", "install-exe"], "", &envs, None, None); (o.status.code(), format!("{:?}", text(&o))) })).collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for (code, out) in &codes {
+            assert_eq!(*code, Some(0), "round {round}: {out}");
+        }
+        assert_eq!(std::fs::read(bin.join(name)).unwrap(), std::fs::read(env!("CARGO_BIN_EXE_memb")).unwrap(), "the installed program is byte-identical to the source");
+        let names: Vec<String> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, vec![name.to_string()], "round {round}: no temporary file left: {names:?}");
     }
-    assert_eq!(std::fs::read(bin.join(name)).unwrap(), std::fs::read(env!("CARGO_BIN_EXE_memb")).unwrap(), "the installed program is byte-identical to the source");
-    let names: Vec<String> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    assert_eq!(names, vec![name.to_string()], "no temporary file left: {names:?}");
 }
 
 /// With the real Task Scheduler (throwaway name): four first runs at once register the task
@@ -1033,11 +1037,19 @@ fn a_future_dated_lock_is_taken_over_at_once() {
     let lock = std::fs::File::create(p.data().join(".first-run-lock")).unwrap();
     lock.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).unwrap();
     drop(lock);
+    // The same first run without a lock, timed on this machine right now: the take-over must
+    // cost about the same, never the 20 s wait for a live lock. (A fixed 15 s bound failed on a
+    // loaded machine where one debug doctor alone took that long; T063.)
+    let control = Profile::new("futurelockctl", false);
+    let began = std::time::Instant::now();
+    assert_eq!(control.run(&["doctor"], "").status.code(), Some(0));
+    let baseline = began.elapsed();
     let began = std::time::Instant::now();
     let out = p.run(&["doctor"], "");
     let (_, stderr) = text(&out);
     assert_eq!(out.status.code(), Some(0), "{stderr}");
-    assert!(began.elapsed() < std::time::Duration::from_secs(15), "no 20 second wait: {:?}", began.elapsed());
+    assert!(!stderr.contains("another memb process has been setting up"), "it did not wait for the lock: {stderr}");
+    assert!(began.elapsed() < baseline + std::time::Duration::from_secs(10), "no 20 second wait: {:?} (a first run without a lock took {baseline:?})", began.elapsed());
     assert!(stderr.contains("memb first run: set up"), "{stderr}");
     assert!(p.data().join(".first-run-done").is_file() && !p.data().join(".first-run-lock").exists());
 }

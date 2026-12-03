@@ -301,6 +301,12 @@ fn describe(hw: &memb_win::Hardware) -> String {
 
 /// `memb models status|install|remove`. Returns the exit code.
 pub fn run(root: &Path, args: &[String]) -> i32 {
+    run_with(root, args, &mut confirm)
+}
+
+/// `run` with the yes/no question passed in, so tests never read stdin: a test whose stdin is a
+/// console (or an msys terminal) would otherwise wait for an answer nobody types (T072).
+fn run_with(root: &Path, args: &[String], confirm: &mut dyn FnMut(&str) -> bool) -> i32 {
     let usage = "Usage: memb models status [--verify] | install [--variant q4|int8] [--yes] | disable | enable | remove [--yes]";
     let mut yes = false;
     let mut verify = false;
@@ -332,10 +338,16 @@ pub fn run(root: &Path, args: &[String]) -> i32 {
         "status" => {
             println!("EmbeddingGemma 2 (ONNX), revision {REVISION}");
             println!("this machine: {}", describe(&hw));
+            // Each file is read (and with --verify hashed) once; the verdict below reuses it.
+            let mut corrupt: Vec<Variant> = Vec::new();
             for variant in Variant::ALL {
                 let (dir, manifest) = (variant_dir(root, variant), variant.manifest());
                 println!("{} ({:.0} MB, {}-wide vectors): {}", variant.name(), manifest.total_bytes() as f64 / 1e6, variant.mrl_dim(), dir.display());
-                for (path, state) in inspect(&dir, &manifest, verify) {
+                let states = inspect(&dir, &manifest, verify);
+                if states.iter().any(|(_, s)| *s == FileState::Corrupt) {
+                    corrupt.push(variant);
+                }
+                for (path, state) in states {
                     let text = match state {
                         FileState::Missing => "missing".to_string(),
                         FileState::WrongSize(n) => format!("wrong size ({n} bytes)"),
@@ -356,7 +368,7 @@ pub fn run(root: &Path, args: &[String]) -> i32 {
                 }
                 Some((v, dir)) => {
                     // The loader does not hash files, so a corrupt file must not be called ready.
-                    if inspect(&dir, &v.manifest(), verify).iter().any(|(_, s)| *s == FileState::Corrupt) {
+                    if corrupt.contains(&v) {
                         println!("NOT ready: the {} build in {} has a corrupt file; run `memb models remove` and `memb models install`", v.name(), dir.display());
                         return 1;
                     }
@@ -465,6 +477,35 @@ mod tests {
     use std::io::Read;
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
+
+    /// Every test drives the command through this: the question is answered "no" without
+    /// touching stdin, so a test never waits on a terminal (T072).
+    fn run(root: &Path, args: &[String]) -> i32 {
+        run_with(root, args, &mut |_| false)
+    }
+
+    /// T072: `remove` and `install` ask through the function they are given, once, and never
+    /// with --yes; the answer decides.
+    #[test]
+    fn the_question_goes_through_the_given_function_and_yes_skips_it() {
+        let root = temp("ask");
+        let dir = variant_dir(&root, Variant::Q4);
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut asked = Vec::new();
+        assert_eq!(run_with(&root, &args(&["remove"]), &mut |q| { asked.push(q.to_string()); false }), 1);
+        assert_eq!(asked.len(), 1, "asked once");
+        assert!(asked[0].starts_with("Type yes to delete"), "{asked:?}");
+        assert!(dir.exists(), "a no keeps the files");
+        let mut asked = 0;
+        assert_eq!(run_with(&root, &args(&["remove", "--yes"]), &mut |_| { asked += 1; false }), 0);
+        assert_eq!(asked, 0, "--yes never asks");
+        assert!(!dir.exists());
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(run_with(&root, &args(&["remove"]), &mut |_| true), 0, "a yes removes");
+        assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("memb-models-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
