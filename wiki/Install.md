@@ -45,7 +45,22 @@ To uninstall, remove only the `memb` extension/plugin or configuration entry and
 
 ### Verification matrix
 
-v0.29.0: `scripts/smoke-packages.py` runs the three packaged binaries as separate stdio processes against one data directory (remember, search, update, retract, inspect) and asserts the exact ten-tool list, so `open_inspector` and the old project tools cannot ship unnoticed. Real-host installs of the v0.4 packages (Claude Desktop, Codex, AGY) are not yet verified; earlier checks covered v0.1.0 only (Cowork import and a native `search` call, Codex CLI 0.156.0 manual registration in an isolated profile, AGY 1.5.14 CLI syntax). The MCP App panel was dropped because Claude Desktop strips the UI metadata; use `memb.exe web` instead.
+v0.29.0 (tool list updated for pockets and forms): `scripts/smoke-packages.py` runs the three packaged binaries as separate stdio processes against one data directory (remember, search, update, retract, inspect) and asserts the exact eighteen-tool list (the ten node and curation tools plus the eight pocket and form tools), so `open_inspector` and the old project tools cannot ship unnoticed. Real-host installs of the v0.4 packages (Claude Desktop, Codex, AGY) are not yet verified; earlier checks covered v0.1.0 only (Cowork import and a native `search` call, Codex CLI 0.156.0 manual registration in an isolated profile, AGY 1.5.14 CLI syntax). The MCP App panel was dropped because Claude Desktop strips the UI metadata; use `memb.exe web` instead.
+
+### Older programs and pockets (compatibility matrix)
+
+Rehearsed with real older builds (`scripts/pocket-compat-rehearsal.py`, and the older-program rehearsals for nodes, forms, edges and search) against this build. Install the new program over the old one and keep the data folder; to go back, put the old program back.
+
+| older program | reads and writes the Memory Pocket the new program wrote | `config.toml` with a `[pockets]` table | `config.toml` the new program writes | a node of a custom form (pocket folder opened by hand) |
+|---|---|---|---|---|
+| 0.21.0, 0.22.0, 0.23.0 | yes (search, inspect, remember; the new program reads what the old one wrote) | refused | refused: `storage.max_nodes` (0.24.0 on) and `retrieval.edge_*` (0.26.0 on) are unknown to it | refused, node unchanged |
+| 0.24.0, 0.25.0 | yes (edges and the search rehearsal) | refused | refused: `retrieval.edge_*` | refused, node unchanged |
+| 0.29.0 (0.26.0 to 0.28.0 share its config keys and were not run) | yes | refused | read | refused, node unchanged |
+
+- The Memory Pocket file and its records are unchanged by pockets and forms. Pockets are separate folders (`pockets\<id>\`) that an older program never opens.
+- That is why the generated `config.toml` and `config.example.toml` keep `[pockets]` as comments. Owner commands that write the table say so; remove the table before going back to an older program.
+- A config written by 0.24.0 or later is refused by 0.21.0 to 0.23.0 (renamed `storage.max_nodes`), and by anything before 0.26.0 for the `retrieval.edge_*` keys. These are older findings, not caused by pockets: delete those keys to go back that far.
+- Nodes of a custom form cannot be read by any older program. They live only in custom pockets, so the Memory Pocket stays readable.
 
 ### Cross-client smoke test
 

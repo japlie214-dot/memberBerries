@@ -40,7 +40,7 @@ fn docs_skills_config_and_scripts_never_advertise_the_old_kind_name() {
     for f in &files {
         let Ok(text) = fs::read_to_string(f) else { continue };
         // These rehearsal scripts drive OLD binaries, whose input really is `kind`.
-        if f.file_name().is_some_and(|n| n == "migration-rehearsal.py" || n == "form-compat-rehearsal.py") {
+        if f.file_name().is_some_and(|n| n == "migration-rehearsal.py" || n == "form-compat-rehearsal.py" || n == "pocket-compat-rehearsal.py") {
             continue;
         }
         for line in stray_kind(&text) {
