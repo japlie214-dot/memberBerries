@@ -39,7 +39,11 @@ const FORM_RETIRED: &str = "that form is retired: no new nodes of it can be writ
 const NOT_ATTACHED: &str = "that form is not attached to this pocket";
 const REGISTRY_DAMAGED: &str =
     "the form registry is damaged or unreadable; see memb.log in the data folder";
-const DEFINITION_SHAPE: &str = "the form definition is not valid: it must be a JSON object of the documented shape (describe_form shows the built-in forms as examples)";
+/// The opening of a refusal of a definition that is not the closed shape; the reason (the place
+/// and the key) follows, then `DEFINITION_NEXT`.
+const DEFINITION_INVALID: &str = "the form definition is not valid:";
+const DEFINITION_NEXT: &str =
+    "describe_form on topic, fact or claim shows complete definitions as examples";
 /// Marks an error text already written for the caller (a form check), as opposed to a store failure.
 const CHECK_PREFIX: &str = "form check: ";
 
@@ -177,8 +181,13 @@ fn form_err(tool: &str, root: &Path, e: String) -> Cow<'static, str> {
         crate::errlog::record(root, tool, "damaged", m);
         return fixed(REGISTRY_DAMAGED);
     }
-    if m.starts_with("form definition is not valid:") {
-        return fixed(DEFINITION_SHAPE);
+    if let Some(reason) = m.strip_prefix(memb_forms::def::PARSE_PREFIX) {
+        // The reason names the place and the key and is built from plain names only (see
+        // `memb_forms::def::locate_parse_error`); `scrub` is a second guard.
+        return Cow::Owned(format!(
+            "{DEFINITION_INVALID} {}. {DEFINITION_NEXT}",
+            scrub(reason)
+        ));
     }
     if m == "built-in forms cannot be changed" {
         return fixed(BUILTIN_FORM);
@@ -213,6 +222,20 @@ fn form_err(tool: &str, root: &Path, e: String) -> Cow<'static, str> {
 
 /// The text a form check gives for a node (never quotes node text; see `scrub`).
 fn check_text(e: &str) -> String {
+    // A custom form may set its own, lower limit: the sentence carries the form's number.
+    for (field, advice) in [
+        ("title", "shorten it"),
+        ("desc", "shorten it or split the node"),
+    ] {
+        let limit = e
+            .strip_prefix(field)
+            .and_then(|r| r.strip_prefix(" exceeds "))
+            .and_then(|r| r.strip_suffix(" UTF-8 bytes"))
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if let Some(n) = limit {
+            return format!("{field} is too long: {n} UTF-8 bytes at most; {advice}");
+        }
+    }
     if let Some(hint) = crate::validation_hint(e) {
         return hint.to_owned();
     }

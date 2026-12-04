@@ -708,6 +708,53 @@ mod tests {
         );
     }
 
+    /// T074: a search that finds nothing still tells a caller whether it is complete: the flags
+    /// come first in the text, and the JSON always has `partial` and `degraded`.
+    #[test]
+    fn an_empty_result_still_carries_the_completeness_contract() {
+        let all = graph();
+        let clean = View::build(&[], Signals::default(), &Trace::new(), &all);
+        assert!(!clean.text().contains("PARTIAL"), "{}", clean.text());
+        let parsed: Value = serde_json::from_str(&clean.json()).unwrap();
+        assert_eq!(parsed["partial"], false);
+        assert_eq!(parsed["degraded"], json!([]));
+        assert_eq!(parsed["notices"], json!([]));
+        assert_eq!(parsed["hits"], json!([]));
+
+        let flagged = View::build(
+            &[],
+            Signals {
+                embed_offline: true,
+                ..Default::default()
+            },
+            &Trace::new(),
+            &all,
+        );
+        let text = flagged.text();
+        assert_eq!(
+            text,
+            format!(
+                "PARTIAL · {}\n0 nodes match in pocket memory. The pocket holds 7 active nodes.",
+                notice("embed_offline")
+            )
+        );
+        let parsed: Value = serde_json::from_str(&flagged.json()).unwrap();
+        assert_eq!(parsed["partial"], true);
+        assert_eq!(parsed["degraded"], json!(["embed_offline"]));
+        assert_eq!(parsed["notices"][0], notice("embed_offline"));
+        assert_eq!(
+            parsed["summary"],
+            "partial · 0 nodes match. The pocket holds 7 active nodes."
+        );
+        // An empty pocket is complete too, and says what fills it.
+        let none = View::build(&[], Signals::default(), &Trace::new(), &BTreeMap::new());
+        let parsed: Value = serde_json::from_str(&none.json()).unwrap();
+        assert_eq!(
+            (parsed["partial"].clone(), parsed["degraded"].clone()),
+            (json!(false), json!([]))
+        );
+    }
+
     #[test]
     fn edges_are_capped_at_four_with_a_count_and_text_stays_on_one_line() {
         let mut all = graph();

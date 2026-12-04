@@ -300,11 +300,260 @@ fn check_plain_text(
     reject_secrets(text)
 }
 
+/// What `FormDef::parse` puts in front of its reason when the JSON is not the closed shape; the
+/// tool layer recognises it and passes the reason on.
+pub const PARSE_PREFIX: &str = "form definition is not valid: ";
+
+/// The value types of the closed definition shape, as `locate_parse_error` walks them.
+#[derive(Clone, Copy)]
+enum Ty {
+    Str,
+    UInt,
+    Num,
+    Bool,
+    Any,
+    Words(&'static [&'static str]),
+    StrList,
+    Title,
+    Desc,
+    Hygiene,
+    Label,
+    Fields,
+    Slots,
+}
+
+struct Key(&'static str, Ty);
+
+const TOP_KEYS: &[Key] = &[
+    Key("schema", Ty::UInt),
+    Key("name", Ty::Str),
+    Key("instruction", Ty::Str),
+    Key("title", Ty::Title),
+    Key("desc", Ty::Desc),
+    Key("fields", Ty::Fields),
+    Key("extra_properties", Ty::Words(&["allow", "deny"])),
+    Key("edges", Ty::Slots),
+    Key("hygiene", Ty::Hygiene),
+    Key("supersedable", Ty::Bool),
+    Key("retract", Ty::Words(&["no_dependents", "builtin"])),
+];
+const FIELD_KEYS: &[Key] = &[
+    Key("name", Ty::Str),
+    Key(
+        "type",
+        Ty::Words(&[
+            "string", "text", "integer", "number", "boolean", "enum", "list",
+        ]),
+    ),
+    Key("required", Ty::Bool),
+    Key("default", Ty::Any),
+    Key("description", Ty::Str),
+    Key("max_bytes", Ty::UInt),
+    Key("min", Ty::Num),
+    Key("max", Ty::Num),
+    Key("values", Ty::StrList),
+    Key("items", Ty::Words(&["string", "integer"])),
+    Key("max_items", Ty::UInt),
+];
+const SLOT_KEYS: &[Key] = &[
+    Key("name", Ty::Str),
+    Key("label", Ty::Label),
+    Key("direction", Ty::Words(&["out", "in", "both"])),
+    Key("targets", Ty::StrList),
+    Key("min", Ty::UInt),
+    Key("max", Ty::UInt),
+    Key("multi_label", Ty::Bool),
+    Key("description", Ty::Str),
+];
+const TITLE_KEYS: &[Key] = &[Key("max_bytes", Ty::UInt)];
+const DESC_KEYS: &[Key] = &[
+    Key("mode", Ty::Words(&["required", "optional"])),
+    Key("max_bytes", Ty::UInt),
+];
+const HYGIENE_KEYS: &[Key] = &[
+    Key("warn_desc_bytes", Ty::UInt),
+    Key("dump_heuristics", Ty::Bool),
+];
+const LABEL_EXACT_KEYS: &[Key] = &[
+    Key("mode", Ty::Words(&["exact", "free"])),
+    Key("value", Ty::Str),
+];
+const LABEL_FREE_KEYS: &[Key] = &[
+    Key("mode", Ty::Words(&["exact", "free"])),
+    Key("default", Ty::Str),
+];
+
+/// A name the caller wrote that is safe to show back (a plain name); anything else is `?`. The
+/// reply never echoes free text.
+fn shown(s: &str) -> String {
+    let plain = !s.is_empty()
+        && s.len() <= 32
+        && s.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.')
+        });
+    if plain {
+        s.to_owned()
+    } else {
+        "?".to_owned()
+    }
+}
+
+fn kind_of(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
+    }
+}
+
+fn expects(key: &str, what: &str, v: &Value) -> String {
+    format!("`{key}` must be {what}, found {}", kind_of(v))
+}
+
+fn check_value(place: &str, key: &str, ty: Ty, v: &Value) -> Option<(String, String)> {
+    let here = || place.to_owned();
+    match ty {
+        Ty::Str => (!v.is_string()).then(|| (here(), expects(key, "a string", v))),
+        Ty::UInt => (!v.is_u64()).then(|| (here(), expects(key, "a non-negative whole number", v))),
+        Ty::Num => (!v.is_number()).then(|| (here(), expects(key, "a number", v))),
+        Ty::Bool => (!v.is_boolean()).then(|| (here(), expects(key, "true or false", v))),
+        Ty::Any => None,
+        Ty::Words(words) => match v.as_str() {
+            Some(s) if words.contains(&s) => None,
+            Some(s) => Some((
+                here(),
+                format!(
+                    "`{key}` is `{}`; it must be one of: {}",
+                    shown(s),
+                    words.join(", ")
+                ),
+            )),
+            None => Some((
+                here(),
+                format!(
+                    "`{key}` must be one of: {}, found {}",
+                    words.join(", "),
+                    kind_of(v)
+                ),
+            )),
+        },
+        Ty::StrList => match v.as_array() {
+            Some(items) if items.iter().all(Value::is_string) => None,
+            Some(_) => Some((here(), format!("`{key}` must be a list of strings"))),
+            None => Some((here(), expects(key, "a list of strings", v))),
+        },
+        Ty::Title => check_object(&format!("{place} `{key}`"), v, TITLE_KEYS, &[]),
+        Ty::Desc => check_object(&format!("{place} `{key}`"), v, DESC_KEYS, &[]),
+        Ty::Hygiene => check_object(&format!("{place} `{key}`"), v, HYGIENE_KEYS, &[]),
+        Ty::Label => {
+            let at = format!("{place} `{key}`");
+            let keys = match v.get("mode").and_then(Value::as_str) {
+                Some("free") => LABEL_FREE_KEYS,
+                _ => LABEL_EXACT_KEYS,
+            };
+            let required: &[&str] = match v.get("mode").and_then(Value::as_str) {
+                Some("free") => &["mode", "default"],
+                _ => &["mode", "value"],
+            };
+            check_object(&at, v, keys, required)
+        }
+        Ty::Fields | Ty::Slots => {
+            let (keys, required, what): (&[Key], &[&str], &str) = if matches!(ty, Ty::Fields) {
+                (FIELD_KEYS, &["name", "type"], "an object per field")
+            } else {
+                (
+                    SLOT_KEYS,
+                    &["name", "label", "direction", "targets", "max"],
+                    "an object per edge slot",
+                )
+            };
+            let Some(items) = v.as_array() else {
+                return Some((here(), expects(key, &format!("a list ({what})"), v)));
+            };
+            for (i, item) in items.iter().enumerate() {
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(|n| format!(" \"{}\"", shown(n)))
+                    .unwrap_or_default();
+                let at = format!("{key}[{i}]{name}");
+                if let Some(found) = check_object(&at, item, keys, required) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+    }
+}
+
+fn check_object(
+    place: &str,
+    v: &Value,
+    keys: &[Key],
+    required: &[&str],
+) -> Option<(String, String)> {
+    let Some(obj) = v.as_object() else {
+        return Some((
+            place.to_owned(),
+            format!("must be an object, found {}", kind_of(v)),
+        ));
+    };
+    let allowed = || keys.iter().map(|k| k.0).collect::<Vec<_>>().join(", ");
+    if let Some(k) = obj.keys().find(|k| !keys.iter().any(|d| d.0 == k.as_str())) {
+        return Some((
+            place.to_owned(),
+            format!("unknown key `{}`; allowed keys: {}", shown(k), allowed()),
+        ));
+    }
+    if let Some(r) = required.iter().find(|r| !obj.contains_key(**r)) {
+        return Some((place.to_owned(), format!("missing key `{r}`")));
+    }
+    for Key(name, ty) in keys {
+        if let Some(value) = obj.get(*name) {
+            if let Some(found) = check_value(place, name, *ty, value) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// Where a definition breaks the closed shape and what rule it breaks: a place (`the definition`,
+/// `fields[2] "price"`, ...) and a finding that names the key. Walks the same shape the parser
+/// accepts, so a failure it cannot place falls back to the parser's own words with every quoted
+/// value hidden. Nothing the caller wrote is echoed except plain names.
+fn locate_parse_error(json: &Value, e: &serde_json::Error) -> (String, String) {
+    if let Some(found) = check_object("the definition", json, TOP_KEYS, &["schema", "name"]) {
+        return found;
+    }
+    let mut hidden = String::new();
+    let text = e.to_string();
+    let text = text.split(" at line ").next().unwrap_or("");
+    for (i, part) in text.split(['`', '"']).enumerate() {
+        if i % 2 == 0 {
+            hidden.push_str(part);
+        } else {
+            hidden.push('`');
+            hidden.push_str(&shown(part));
+            hidden.push('`');
+        }
+    }
+    (
+        "the definition".to_owned(),
+        hidden.chars().take(160).collect(),
+    )
+}
+
 impl FormDef {
     /// Parses a definition from JSON and checks it as a custom form (built-in names are refused).
     pub fn parse(json: &Value) -> Result<FormDef, ValidationError> {
-        let def: FormDef = serde_json::from_value(json.clone())
-            .map_err(|e| bad(format!("form definition is not valid: {e}")))?;
+        let def: FormDef = serde_json::from_value(json.clone()).map_err(|e| {
+            let (place, what) = locate_parse_error(json, &e);
+            bad(format!("{PARSE_PREFIX}{place}: {what}"))
+        })?;
         def.check()?;
         Ok(def)
     }
@@ -322,7 +571,7 @@ impl FormDef {
         }
         if self.retract == RetractRule::Builtin {
             return Err(bad(
-                "retract \"builtin\" is reserved for the built-in forms",
+                "retract \"builtin\" is reserved for the built-in forms: use \"no_dependents\" or leave retract out",
             ));
         }
         self.check_shape()
@@ -762,6 +1011,94 @@ mod tests {
         assert!(
             refused(decision(), |v| v["instruction"] = json!("line\nbreak")).contains("control")
         );
+    }
+
+    /// What a caller reads when the JSON is not the closed shape: the place, the key and the rule.
+    #[test]
+    fn a_definition_that_breaks_the_shape_is_refused_with_the_place_and_the_key() {
+        let say = |edit: &dyn Fn(&mut Value)| {
+            let mut v = decision();
+            edit(&mut v);
+            refused(v, |_| {})
+        };
+        let p = PARSE_PREFIX;
+        assert_eq!(
+            say(&|v| v["colour"] = json!("red")),
+            format!("{p}the definition: unknown key `colour`; allowed keys: schema, name, instruction, title, desc, fields, extra_properties, edges, hygiene, supersedable, retract")
+        );
+        assert_eq!(
+            say(&|v| v["edges"][0]["label"]["extra"] = json!(1)),
+            format!(
+                "{p}edges[0] \"basis\" `label`: unknown key `extra`; allowed keys: mode, default"
+            )
+        );
+        assert_eq!(
+            say(&|v| v["fields"][0]["type"] = json!("blob")),
+            format!("{p}fields[0] \"rationale\": `type` is `blob`; it must be one of: string, text, integer, number, boolean, enum, list")
+        );
+        assert_eq!(
+            say(&|v| {
+                v.as_object_mut().unwrap().remove("name");
+            }),
+            format!("{p}the definition: missing key `name`")
+        );
+        assert_eq!(
+            say(&|v| v["schema"] = json!("1")),
+            format!(
+                "{p}the definition: `schema` must be a non-negative whole number, found a string"
+            )
+        );
+        assert_eq!(
+            say(&|v| v["fields"][1]["max_bytes"] = json!("big")),
+            format!("{p}fields[1] \"status\": `max_bytes` must be a non-negative whole number, found a string")
+        );
+        assert_eq!(
+            say(&|v| v["edges"][0]["targets"] = json!("decision")),
+            format!("{p}edges[0] \"basis\": `targets` must be a list of strings, found a string")
+        );
+        assert_eq!(
+            say(&|v| {
+                v["edges"][1].as_object_mut().unwrap().remove("max");
+            }),
+            format!("{p}edges[1] \"blockers\": missing key `max`")
+        );
+        assert_eq!(
+            say(&|v| v["title"] = json!(5)),
+            format!("{p}the definition `title`: must be an object, found a number")
+        );
+        assert_eq!(
+            say(&|v| v["retract"] = json!("never")),
+            format!("{p}the definition: `retract` is `never`; it must be one of: no_dependents, builtin")
+        );
+        assert_eq!(
+            FormDef::parse(&json!([1])).unwrap_err().0,
+            format!("{p}the definition: must be an object, found a list")
+        );
+        // A value out of range for its Rust type is not placed by the walk: the parser's words
+        // stay, with every quoted value hidden unless it is a plain name or number.
+        let big = say(&|v| v["schema"] = json!(5_000_000_000u64));
+        assert!(big.starts_with(p) && big.contains("expected u32"), "{big}");
+    }
+
+    /// The reply never echoes what the caller wrote, except plain names.
+    #[test]
+    fn a_refusal_of_the_shape_never_echoes_free_text() {
+        let secret = "SECRET sk-ant-0123456789abcdef /home/user\nline";
+        for edit in [
+            (|v: &mut Value, s: &str| v[s] = json!(1)) as fn(&mut Value, &str),
+            |v, s| v["fields"][0]["type"] = json!(s),
+            |v, s| v["retract"] = json!(s),
+            |v, s| v["edges"][0]["label"][s] = json!(1),
+        ] {
+            let mut v = decision();
+            edit(&mut v, secret);
+            let said = FormDef::parse(&v).unwrap_err().0;
+            assert!(said.starts_with(PARSE_PREFIX), "{said}");
+            for leak in ["SECRET", "sk-ant", "/home", "line"] {
+                assert!(!said.contains(leak), "{leak} leaked: {said}");
+            }
+            assert!(said.contains("`?`"), "{said}");
+        }
     }
 
     #[test]

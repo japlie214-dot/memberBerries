@@ -880,3 +880,115 @@ fn the_tool_list_has_eighteen_tools_with_the_right_annotations() {
     }
     let _ = fs::remove_dir_all(&root);
 }
+
+/// T074: a refusal names the place and the key (a definition), the allowed values (retract) and
+/// the number (a limit), on the real binary, and never echoes what the caller wrote.
+#[test]
+fn refusals_name_the_key_the_allowed_values_and_the_limit() {
+    let root = temp_root("wording");
+    let mut c = Client::start(&root);
+    let mut seen: Vec<String> = Vec::new();
+    let next = "describe_form on topic, fact or claim shows complete definitions as examples";
+
+    let mut bad = decision(1);
+    bad["colour"] = json!("red");
+    let text = c.refused("define_form", json!({"definition": bad, "confirmed": true}));
+    assert!(
+        text.starts_with("the form definition is not valid: the definition: unknown key `colour`; allowed keys: schema, name, instruction,"),
+        "{text}"
+    );
+    assert!(text.ends_with(next), "{text}");
+    seen.push(text);
+
+    let mut bad = decision(1);
+    bad["fields"][0]["type"] = json!("blob");
+    let text = c.refused("define_form", json!({"definition": bad, "confirmed": true}));
+    assert!(
+        text.contains(
+            "fields[0] \"rationale\": `type` is `blob`; it must be one of: string, text, integer"
+        ),
+        "{text}"
+    );
+    seen.push(text);
+
+    let mut bad = decision(1);
+    bad["edges"][0]["max"] = json!("four");
+    let text = c.refused("define_form", json!({"definition": bad, "confirmed": true}));
+    assert!(
+        text.contains(
+            "edges[0] \"basis\": `max` must be a non-negative whole number, found a string"
+        ),
+        "{text}"
+    );
+    seen.push(text);
+
+    let mut bad = decision(1);
+    bad["retract"] = json!("builtin");
+    let text = c.refused("define_form", json!({"definition": bad, "confirmed": true}));
+    assert_eq!(
+        text,
+        "retract \"builtin\" is reserved for the built-in forms: use \"no_dependents\" or leave retract out"
+    );
+    seen.push(text);
+
+    // A caller's free text in a key or a value is shown as `?`.
+    let mut bad = decision(1);
+    bad["SECRET-NODE-TEXT zzz-query-marker"] = json!(1);
+    let text = c.refused("define_form", json!({"definition": bad, "confirmed": true}));
+    assert!(text.contains("unknown key `?`;"), "{text}");
+    seen.push(text);
+    assert!(!c
+        .ok("describe_form", json!({}))
+        .to_string()
+        .contains("decision"));
+
+    // The limits: the field and the number, the form's own number in a custom pocket.
+    let text = c.refused(
+        "remember",
+        json!({"title":"  ","desc":"d","form":"topic","confirmed":true}),
+    );
+    assert_eq!(
+        text,
+        "title is empty: it must be 1 to 160 UTF-8 bytes on a single line"
+    );
+    seen.push(text);
+    let text = c.refused(
+        "remember",
+        json!({"title":"t","desc":" ","form":"topic","confirmed":true}),
+    );
+    assert_eq!(text, "desc is empty: it must be 1 to 4096 UTF-8 bytes");
+    seen.push(text);
+    let text = c.refused(
+        "remember",
+        json!({"title":"x".repeat(161),"desc":"d","form":"topic","confirmed":true}),
+    );
+    assert_eq!(
+        text,
+        "title is too long: 160 UTF-8 bytes at most; shorten it"
+    );
+    seen.push(text);
+
+    setup_project(&mut c);
+    let rationale = json!({"rationale":"why"});
+    let text = c.refused(
+        "remember",
+        json!({"pocket":"project-x","form":"decision","title":"x".repeat(121),"desc":"d","properties":rationale,"confirmed":true}),
+    );
+    assert_eq!(
+        text,
+        "title is too long: 120 UTF-8 bytes at most; shorten it"
+    );
+    seen.push(text);
+    let text = c.refused(
+        "remember",
+        json!({"pocket":"project-x","form":"decision","title":"ok","desc":"y".repeat(2001),"properties":rationale,"confirmed":true}),
+    );
+    assert_eq!(
+        text,
+        "desc is too long: 2000 UTF-8 bytes at most; shorten it or split the node"
+    );
+    seen.push(text);
+    assert_private(&seen, &root);
+    drop(c);
+    let _ = fs::remove_dir_all(&root);
+}
