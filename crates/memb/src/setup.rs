@@ -2051,6 +2051,27 @@ mod tests {
     }
 
     #[test]
+    fn the_generated_config_names_no_key_an_older_memb_refuses() {
+        // storage.max_nodes (0.24.0) and retrieval.edge_* (0.26.0) are unknown to older programs, which reject the file.
+        for text in [EXAMPLE.to_owned(), generated_config()] {
+            for key in ["max_nodes", "edge_boost", "edge_fill", "edge_text"] {
+                assert!(
+                    !text.lines().any(|l| assignment_of(l, key).is_some()),
+                    "{key} must stay commented out in the generated config and the example"
+                );
+                assert!(text.contains(&format!("# {key} = ")), "{key} stays documented");
+            }
+        }
+        // Commented out, the defaults still apply; an owner command that sets one writes it as an active key and unset removes it.
+        let cfg = Config::parse(&generated_config()).unwrap();
+        assert_eq!((cfg.storage.max_nodes, cfg.retrieval.edge_boost, cfg.retrieval.edge_fill, cfg.retrieval.edge_text), (50_000, 0.3, 0.5, true));
+        let with = set_key(&generated_config(), "retrieval.edge_boost", "0.1").unwrap();
+        assert!(with.lines().any(|l| assignment_of(l, "edge_boost").is_some()));
+        assert_eq!(Config::parse(&with).unwrap().retrieval.edge_boost, 0.1);
+        assert_eq!(unset_key(&with, "retrieval.edge_boost").unwrap(), generated_config());
+    }
+
+    #[test]
     fn an_empty_table_is_dropped_and_one_with_a_setting_or_none_is_left_alone() {
         // Only blank and comment lines under the header: dropped, with the blank line before a last table.
         assert_eq!(drop_empty_table("[storage]

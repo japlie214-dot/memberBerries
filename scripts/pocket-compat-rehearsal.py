@@ -154,35 +154,36 @@ for old in OLDS:
     config_row = "refuses `[pockets]`" if refused else "ignores `[pockets]`"
     print(f"   config with [pockets]: older program {'refused it' if refused else 'did not refuse it'} (config list: {'refused' if cfg_refused else 'ok'}); commented out: read again")
 
-    # 3b. positive controls: the config the NEW program writes (`memb setup config`) and the shipped example. Both carry active keys
-    #     that older programs refuse (`storage.max_nodes` since 0.24.0; `retrieval.edge_boost`, `edge_fill`, `edge_text`
-    #     since 0.26.0); that is not a pocket matter, so it is reported and the controls strip those lines.
-    #     A table the older program knows is accepted (the refusal above is about [pockets], nothing else).
+    # 3b. the config the NEW program writes (`memb setup config`) and the shipped example must be read by every older program: the
+    #     keys they refuse (`storage.max_nodes` since 0.24.0; `retrieval.edge_boost`, `edge_fill`, `edge_text` since 0.26.0) are
+    #     commented out. Negative controls: the same text with one such key made active is refused by the programs that predate it,
+    #     which proves the check can fail. A table the older program knows is accepted.
     gen = S / f"genconfig-{tag}"
     gen.mkdir()
     made = subprocess.run([str(NEW), "setup", "config"], capture_output=True, text=True, encoding="utf-8", timeout=60, env=env_for(gen))
     assert made.returncode == 0 and (gen / "config.toml").is_file(), (made.stdout, made.stderr)
-    edge_keys = ("edge_boost", "edge_fill", "edge_text", "max_nodes")
     minor = int(ver.split(".")[1])
-    findings = []
-    for label, text in (("generated", (gen / "config.toml").read_text(encoding="utf-8")),
-                        ("example", (Path(__file__).resolve().parents[1] / "config.example.toml").read_text(encoding="utf-8")),
-                        ("known table", "[retrieval]\ntop_k = 5\n")):
-        stripped = "".join(l for l in text.splitlines(True) if not l.lstrip().startswith(edge_keys))
-        for variant, body in (("whole", text), ("without edge_*", stripped)):
-            ctl = S / f"ctl-{tag}-{label.replace(' ', '')}-{variant.split()[0]}"
-            ctl.mkdir()
-            (ctl / "config.toml").write_text(body, encoding="utf-8")
-            listed = subprocess.run([str(old), "config", "list"], capture_output=True, text=True, encoding="utf-8", timeout=60, env=env_for(ctl))
-            if variant == "whole" and label != "known table":
-                if minor >= 26:
-                    assert listed.returncode == 0, (label, listed.stderr[-300:])
-                else:
-                    assert listed.returncode != 0 and "unknown field" in listed.stderr, (label, listed.stdout[-200:], listed.stderr[-300:])
-                    findings.append(f"{label} config refused: unknown field (renamed or added keys since 0.24.0 and 0.26.0, not a pocket matter)")
-            else:
-                assert listed.returncode == 0, (label, variant, listed.stdout[-300:], listed.stderr[-300:])
-    print("   config written by the new program, the shipped example and a known table: read by the older program" + (" (whole files refused before 0.26.0: unknown keys max_nodes / edge_*)" if minor < 26 else ""))
+
+    def listed(label, body):
+        ctl = S / f"ctl-{tag}-{label}"
+        ctl.mkdir()
+        (ctl / "config.toml").write_text(body, encoding="utf-8")
+        return subprocess.run([str(old), "config", "list"], capture_output=True, text=True, encoding="utf-8", timeout=60, env=env_for(ctl))
+
+    generated = (gen / "config.toml").read_text(encoding="utf-8")
+    example = (Path(__file__).resolve().parents[1] / "config.example.toml").read_text(encoding="utf-8")
+    for label, body in (("generated", generated), ("example", example), ("known", "[retrieval]\ntop_k = 5\n")):
+        out = listed(label, body)
+        assert out.returncode == 0, ("the older program refused the", label, "config", out.stderr[-300:])
+    for key, since, line in (("max_nodes", 24, "max_nodes = 50000"), ("edge_boost", 26, "edge_boost = 0.3"), ("edge_fill", 26, "edge_fill = 0.5"), ("edge_text", 26, "edge_text = true")):
+        assert f"# {line}" in generated, (key, "is not commented out in the generated config")
+        active = generated.replace(f"# {line}", line, 1)
+        out = listed("active-" + key, active)
+        if minor < since:
+            assert out.returncode != 0 and "unknown field" in out.stderr, ("negative control: an active", key, "should be refused", out.stdout[-200:], out.stderr[-300:])
+        else:
+            assert out.returncode == 0, (key, out.stderr[-300:])
+    print("   generated config and shipped example: read by the older program; negative control: an active max_nodes / edge_* key is refused where it predates the key")
 
     # 4. the older program on the custom pocket's folder (inside a copy of the whole data folder)
     full = S / f"pocket-{tag}"
@@ -197,7 +198,7 @@ for old in OLDS:
     after = ok(NEW, full, [("inspect", {"pocket": "project-x", "id": 1})])[0]
     assert after == expected, ("the custom-form node changed under the older program", expected, after)
     print("   custom-form node: refused by the older program, no echo, node unchanged (read back by the new program)")
-    rows.append((ver, reads, config_row, "reads it" if minor >= 26 else "refuses it (keys added since: max_nodes 0.24.0, edge_* 0.26.0)", "refuses (error reply, no echo, node unchanged)"))
+    rows.append((ver, reads, config_row, "reads it", "refuses (error reply, no echo, node unchanged)"))
 
 print()
 print("| older program | Memory Pocket nodes written by the new program | config.toml with `[pockets]` | config.toml the new program writes | node of a custom form (pocket folder opened as a data folder) |")

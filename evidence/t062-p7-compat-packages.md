@@ -61,3 +61,13 @@ Real builds from git, in temp worktrees (`C:\tmp\p7\src-<version>`, separate tar
 - `memb graph check` on the real store (agents never open it).
 - The kb-qa audit of P1 to P7 (none of it is certified), the version bump and CHANGELOG entry, the push.
 - The workspace run after the last small fix (only the two scan tests were re-run).
+
+## Follow-up: generated config no longer names keys older programs refuse
+
+The P7 finding (older programs refuse `storage.max_nodes` before 0.24.0 and `retrieval.edge_boost`, `edge_fill`, `edge_text` before 0.26.0) is fixed the same way as `[pockets]`: `config.example.toml`, and so the file memb writes on first run, carries those four keys as comments (their values are the defaults, so nothing changes for the new program).
+
+| check | result |
+|---|---|
+| `cargo test -p memb --bin memb setup::` (new `the_generated_config_names_no_key_an_older_memb_refuses`: no active key, still documented, defaults unchanged, `config set` writes it active, `unset` returns the exact text) | 24 passed |
+| `scripts/pocket-compat-rehearsal.py` with 0.21.0, 0.23.0, 0.25.0, 0.29.0 (generated config and example are read by each; every older program that predates a key refuses the same text with that key made active) | PASS, config column now "reads it" for all rows |
+| negative control: `config.example.toml` with `max_nodes` made active, run against 0.21.0 | fails: `unknown field max_nodes` on the example |

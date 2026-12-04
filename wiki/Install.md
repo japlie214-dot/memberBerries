@@ -53,13 +53,13 @@ Rehearsed with real older builds (`scripts/pocket-compat-rehearsal.py`, and the 
 
 | older program | reads and writes the Memory Pocket the new program wrote | `config.toml` with a `[pockets]` table | `config.toml` the new program writes | a node of a custom form (pocket folder opened by hand) |
 |---|---|---|---|---|
-| 0.21.0, 0.22.0, 0.23.0 | yes (search, inspect, remember; the new program reads what the old one wrote) | refused | refused: `storage.max_nodes` (0.24.0 on) and `retrieval.edge_*` (0.26.0 on) are unknown to it | refused, node unchanged |
-| 0.24.0, 0.25.0 | yes (edges and the search rehearsal) | refused | refused: `retrieval.edge_*` | refused, node unchanged |
+| 0.21.0, 0.22.0, 0.23.0 | yes (search, inspect, remember; the new program reads what the old one wrote) | refused | read (`storage.max_nodes` and `retrieval.edge_*` are commented out) | refused, node unchanged |
+| 0.24.0, 0.25.0 | yes (edges and the search rehearsal) | refused | read (`retrieval.edge_*` is commented out) | refused, node unchanged |
 | 0.29.0 (0.26.0 to 0.28.0 share its config keys and were not run) | yes | refused | read | refused, node unchanged |
 
 - The Memory Pocket file and its records are unchanged by pockets and forms. Pockets are separate folders (`pockets\<id>\`) that an older program never opens.
 - That is why the generated `config.toml` and `config.example.toml` keep `[pockets]` as comments. Owner commands that write the table say so; remove the table before going back to an older program.
-- A config written by 0.24.0 or later is refused by 0.21.0 to 0.23.0 (renamed `storage.max_nodes`), and by anything before 0.26.0 for the `retrieval.edge_*` keys. These are older findings, not caused by pockets: delete those keys to go back that far.
+- `storage.max_nodes` (0.24.0 on) and `retrieval.edge_boost`, `edge_fill`, `edge_text` (0.26.0 on) are unknown to older programs, which refuse a config.toml that names them. The generated file and the example keep them as comments (their values are the defaults), so the file memb writes is read all the way back to 0.21.0. `memb config set` on one of them writes it as an active key; remove it again (`memb config unset`) before going back to a program from before that version.
 - Nodes of a custom form cannot be read by any older program. They live only in custom pockets, so the Memory Pocket stays readable.
 
 ### Cross-client smoke test
