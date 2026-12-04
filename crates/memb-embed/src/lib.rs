@@ -203,6 +203,24 @@ pub fn index_status(db: &Database) -> Result<IndexStatus, String> {
     Ok(status)
 }
 
+/// Drops every saved hot set (the derived index) and returns how many there were. The document
+/// vectors stay: they are keyed by content, so a rebuild embeds nothing that is already saved.
+pub fn clear_hot_sets(db: &Database) -> Result<usize, String> {
+    use redb::{ReadableTable, ReadableTableMetadata};
+    let write = db.begin_write().map_err(|e| e.to_string())?;
+    let n = {
+        let mut table = write.open_table(HOT_SET).map_err(|e| e.to_string())?;
+        let n = table.len().map_err(|e| e.to_string())? as usize;
+        let tags: Vec<String> = table.iter().map_err(|e| e.to_string())?.filter_map(|r| r.ok().map(|(k, _)| k.value().to_owned())).collect();
+        for tag in &tags {
+            table.remove(tag.as_str()).map_err(|e| e.to_string())?;
+        }
+        n
+    };
+    write.commit().map_err(|e| e.to_string())?;
+    Ok(n)
+}
+
 /// The persisted working set for `tag` and the `project_kb_version` it was built at.
 /// A missing or malformed row is `None` (the caller rebuilds it).
 #[allow(clippy::type_complexity)]

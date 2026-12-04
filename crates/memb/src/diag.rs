@@ -51,14 +51,18 @@ pub enum Status {
 }
 
 pub struct Check {
-    pub name: &'static str,
+    pub name: std::borrow::Cow<'static, str>,
     pub status: Status,
     pub detail: String,
 }
 
 impl Check {
     fn new(name: &'static str, status: Status, detail: impl Into<String>) -> Self {
-        Self { name, status, detail: detail.into() }
+        Self { name: std::borrow::Cow::Borrowed(name), status, detail: detail.into() }
+    }
+    /// A check whose name carries an id (one line per pocket).
+    fn named(name: String, status: Status, detail: impl Into<String>) -> Self {
+        Self { name: std::borrow::Cow::Owned(name), status, detail: detail.into() }
     }
     pub fn line(&self) -> String {
         let tag = match self.status {
@@ -212,25 +216,46 @@ fn memb_embed_hint() -> String {
 /// build is already saved (a search never waits for it; the MCP server builds it in the
 /// background and resumes from what is saved).
 fn vector_index_check(store: &Store) -> Check {
-    let (Ok(version), Ok(status), Ok(nodes)) = (
-        store.kb_version(),
-        store.with_db(memb_embed::index_status),
-        store.load_all_nodes(),
-    ) else {
-        return Check::new("vector index", Status::Info, "could not be read");
-    };
-    let active = nodes.values().filter(|n| n.status == memb_core::NodeStatus::Active).count();
-    if status.hot_sets.is_empty() && status.cached_vectors == 0 {
-        return Check::new("vector index", Status::Info, format!("not built yet ({active} active nodes); searches use lexical search until the MCP server has built it in the background"));
+    match memb_rag::index_health(store) {
+        Ok(h) => {
+            let (status, detail) = index_state(&h, MEMORY_INDEX_FIX);
+            Check::new("vector index", status, detail)
+        }
+        Err(_) => Check::new("vector index", Status::Info, "could not be read"),
     }
-    let current = status.hot_sets.iter().filter(|(_, built, _)| *built == version).count();
-    if current > 0 {
-        Check::new("vector index", Status::Ok, format!("up to date for {active} active nodes ({} saved document vectors)", status.cached_vectors))
+}
+
+/// What to do about a saved index that disagrees with its store: the Memory Pocket cannot be
+/// reindexed by any command (like everything else about it), so its index is built again by the
+/// next change; a custom pocket has `memb pocket reindex`.
+const MEMORY_INDEX_FIX: &str = "the index is built again at the next change to the Memory Pocket";
+const POCKET_INDEX_FIX: &str = "memb pocket reindex <id> drops the saved index so the next search builds it again";
+
+/// One fixed sentence for the state of a vector index against its store (T070): not built, in
+/// sync, behind (older than the store, which is what every write causes until the next build), or
+/// disagreeing (a set built for the current store that holds a vector for a node that is not
+/// active, or lacks one for an active node). Only a disagreement is a warning.
+fn index_state(h: &memb_rag::IndexHealth, fix: &str) -> (Status, String) {
+    if h.rows.is_empty() && h.cached_vectors == 0 {
+        return (Status::Info, format!("not built yet ({} active nodes); searches use lexical search until a running memb mcp has built it in the background", h.active));
+    }
+    if h.disagrees() {
+        let (orphans, missing) = h.rows.iter().filter(|r| r.current).fold((0, 0), |a, r| (a.0 + r.orphans, a.1 + r.missing));
+        return (
+            Status::Warn,
+            format!("the saved index and the store disagree: {orphans} saved vector(s) belong to no active node and {missing} active node(s) have none; {fix}"),
+        );
+    }
+    if h.rows.iter().any(|r| r.current) {
+        (Status::Ok, format!("in sync with the store: {} active nodes, {} saved document vectors", h.active, h.cached_vectors))
     } else {
-        Check::new(
-            "vector index",
+        (
             Status::Info,
-            format!("out of date or unfinished: {} document vectors saved for {active} active nodes; the MCP server completes it in the background, searches meanwhile use the saved vectors plus lexical search", status.cached_vectors),
+            format!(
+                "behind the store (built at an older version): {} of {} active nodes have no saved vector yet; a running memb mcp builds them in the background, searches meanwhile use the saved vectors plus lexical search",
+                h.pending(),
+                h.active
+            ),
         )
     }
 }
@@ -352,6 +377,8 @@ pub fn data_dir_advice(root: &Path, source: crate::setup::Source) -> Option<Stri
 
 /// How long doctor keeps trying a store that another memb process is using.
 const STORE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long the per-pocket doctor lines wait for a busy pocket (up to 16 of them).
+const POCKET_PATIENCE: std::time::Duration = std::time::Duration::from_secs(3);
 
 const BUSY_SENTENCE: &str = "memory.redb is busy: another memb process kept it for over 30 s; nothing was found wrong with it. Run `memb doctor` again when that process is done";
 
@@ -471,9 +498,10 @@ fn tree_size(path: &Path, depth: u32) -> u64 {
     std::fs::read_dir(path).map_or(0, |entries| entries.flatten().map(|e| tree_size(&e.path(), depth - 1)).sum())
 }
 
-/// The switches, the custom pockets and forms, and the trash (T062 P4). Counts come from folder
-/// names and the form registry; no pocket is opened and no node is read, so a switched-off or
-/// busy pocket costs nothing. (The per-pocket lines and the index check are P5.)
+/// The switches, the custom pockets and forms, and the trash (T062 P4), and one line per custom
+/// pocket with its state, mode, node counts, forms, size and index (P5). A pocket the owner or
+/// its own record switched off is not read or counted. The counts above the lines come from
+/// folder names and the form registry, so they cost nothing.
 pub fn pocket_checks(root: &Path, cfg: &Config, now_ms: u64) -> Vec<Check> {
     let sw = crate::switches::Switches::from_config(cfg);
     let mut out = Vec::new();
@@ -497,6 +525,9 @@ pub fn pocket_checks(root: &Path, cfg: &Config, now_ms: u64) -> Vec<Check> {
             memb_forms::MAX_CUSTOM_FORMS
         ),
     ));
+    for id in pockets {
+        out.push(pocket_line(root, &sw, id));
+    }
     if trash.is_empty() {
         out.push(Check::new("pocket trash", Status::Info, "empty"));
     } else {
@@ -510,6 +541,45 @@ pub fn pocket_checks(root: &Path, cfg: &Config, now_ms: u64) -> Vec<Check> {
         out.push(Check::new("pocket trash", if expired > 0 { Status::Warn } else { Status::Info }, line));
     }
     out
+}
+
+/// The `pocket <id>` line: state, mode, nodes, forms, size on disk and the index state.
+fn pocket_line(root: &Path, sw: &crate::switches::Switches, id: &str) -> Check {
+    let name = format!("pocket {id}");
+    if let Some(why) = sw.pocket_off_reason(id) {
+        return Check::named(name, Status::Info, format!("off: {why}; not opened"));
+    }
+    let (store, meta) = match Store::open_pocket(root, id) {
+        Ok(opened) => opened,
+        Err(e) if is_busy(&e) => return Check::named(name, Status::Warn, "busy: another memb has it open right now"),
+        Err(_) => return Check::named(name, Status::Fail, "cannot be opened (damaged or not a pocket); memb.log may say more"),
+    };
+    if !meta.enabled {
+        return Check::named(name, Status::Info, "off: the pocket's own setting (enabled is false); not read");
+    }
+    let mode = if sw.pocket_read_only_reason(id).is_some() {
+        "read-only (owner)"
+    } else if meta.mode == memb_store::PocketMode::ReadOnly {
+        "read-only"
+    } else {
+        "read-write"
+    };
+    let size = std::fs::metadata(root.join("pockets").join(id).join("memory.redb")).map(|m| m.len()).unwrap_or(0);
+    let usage = match while_busy(POCKET_PATIENCE, || store.usage()) {
+        Ok(u) => u,
+        Err(e) if is_busy(&e) => return Check::named(name, Status::Warn, "busy: another memb has it open right now"),
+        Err(_) => return Check::named(name, Status::Fail, "its nodes cannot be read (damaged); memb.log may say more"),
+    };
+    let forms = if meta.attached.is_empty() { "none".to_owned() } else { meta.attached.join(", ") };
+    let (status, index) = match memb_rag::index_health(&store) {
+        Ok(h) => index_state(&h, POCKET_INDEX_FIX),
+        Err(_) => (Status::Info, "the index could not be read".to_owned()),
+    };
+    Check::named(
+        name,
+        status,
+        format!("{mode}, {} active of {} nodes, forms: {forms}, {} KiB; index {index}", usage.active, usage.total, size / 1024),
+    )
 }
 
 #[cfg(test)]

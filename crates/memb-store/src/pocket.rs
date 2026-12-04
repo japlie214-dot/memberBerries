@@ -397,6 +397,12 @@ pub struct PocketUsage {
     pub active: usize,
     /// Nodes per form name, all statuses.
     pub by_form: BTreeMap<String, usize>,
+    /// Nodes per status (`active`, `superseded`, `retracted`; all three always present).
+    pub by_status: BTreeMap<String, usize>,
+    /// Edges declared by active nodes (an edge to a node that is not active counts too).
+    pub edges: usize,
+    /// The latest update time of any node, in milliseconds since the Unix epoch (0 when empty).
+    pub last_write_ms: u64,
 }
 
 /// An entry of the trash: the folder name (`<id>-<UTC timestamp>`) and the id it had.
@@ -520,13 +526,31 @@ impl Store {
     fn usage_locked(db: &Database) -> Result<PocketUsage, String> {
         let all = Self::load_all_nodes_locked(db)?;
         let mut usage = PocketUsage { total: all.len(), ..PocketUsage::default() };
+        for status in ["active", "superseded", "retracted"] {
+            usage.by_status.insert(status.to_owned(), 0);
+        }
         for node in all.values() {
+            let word = match node.status {
+                NodeStatus::Active => "active",
+                NodeStatus::Superseded => "superseded",
+                NodeStatus::Retracted => "retracted",
+            };
+            *usage.by_status.entry(word.to_owned()).or_insert(0) += 1;
             if node.status == NodeStatus::Active {
                 usage.active += 1;
+                usage.edges += node.edges.len();
             }
+            usage.last_write_ms = usage.last_write_ms.max(node.updated_at_ms);
             *usage.by_form.entry(node.form.name().to_owned()).or_insert(0) += 1;
         }
         Ok(usage)
+    }
+
+    /// The shape of this pocket's nodes (T070): see `shape_of`. Read-only, under the pocket's lock.
+    pub fn shape(&self) -> Result<crate::PocketShape, String> {
+        let _lock = super::acquire_os_lock(&self.root)?;
+        let db = self.open_db()?;
+        Ok(crate::shape_of(&Self::load_all_nodes_locked(&db)?))
     }
 
     /// Changes a custom pocket's record with a look at what it holds, all under the pocket's lock

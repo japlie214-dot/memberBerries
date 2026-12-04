@@ -1,7 +1,9 @@
 mod custom;
 mod kind;
 mod pocket;
+mod shape;
 pub use custom::{CustomParts, TargetLookup};
+pub use shape::{shape_of, Anchor, FormCount, PocketShape, PropertyKey, Transition, ANCHORS_MAX, SHAPE_LIST_MAX};
 pub use kind::{classify, ErrorKind};
 pub use pocket::{
     check_pocket_id, pocket_ids, trash_entries, FormUse, PocketMeta, PocketMode, PocketUsage, TrashEntry, MAX_POCKETS,

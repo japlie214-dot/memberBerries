@@ -739,6 +739,83 @@ pub fn hot_set_batch_with(
     Ok(Some((hot, HotSource::Rebuilt { embedded })))
 }
 
+/// One saved vector index (hot set) of a pocket set against the nodes the store holds (T070).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexRow {
+    /// The tag the set is stored under (the model tag, plus the text recipe when it is not plain).
+    pub tag: String,
+    /// The knowledge-base version the set was built at.
+    pub built_version: u64,
+    /// Whether `built_version` is the store's current version.
+    pub current: bool,
+    /// Vectors in the set.
+    pub entries: usize,
+    /// Vectors in the set whose node is not an active node of the store.
+    pub orphans: usize,
+    /// Active nodes the set has no vector for.
+    pub missing: usize,
+    /// Active nodes with no saved document vector under this set's text recipe (what a build
+    /// still has to embed).
+    pub pending: usize,
+}
+
+/// Whether the vector index and the store agree: the saved sets, one row each, and the saved
+/// document vectors. Reads only; it never embeds and never needs a backend.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct IndexHealth {
+    pub kb_version: u64,
+    pub active: usize,
+    pub cached_vectors: usize,
+    pub rows: Vec<IndexRow>,
+}
+
+impl IndexHealth {
+    /// A saved set built for the current store that disagrees with it: it holds a vector for a
+    /// node that is not active, or lacks one for an active node. (A set built at an older
+    /// version is only behind: any write makes every set older until the next build.)
+    pub fn disagrees(&self) -> bool {
+        self.rows.iter().any(|r| r.current && (r.orphans > 0 || r.missing > 0))
+    }
+
+    /// Active nodes that still need a vector, by the most complete row (0 when a current set
+    /// covers them all).
+    pub fn pending(&self) -> usize {
+        self.rows.iter().map(|r| r.pending).min().unwrap_or(self.active)
+    }
+}
+
+/// Reads the vector index of `store` and compares it with the store's nodes (T070).
+pub fn index_health(store: &Store) -> Result<IndexHealth, String> {
+    let kb_version = store.kb_version()?;
+    let status = store.with_db(memb_embed::index_status)?;
+    let nodes = store.load_all_nodes()?;
+    let active: std::collections::BTreeSet<u64> = nodes.values().filter(|n| n.status == memb_core::NodeStatus::Active).map(|n| n.id).collect();
+    let mut health = IndexHealth { kb_version, active: active.len(), cached_vectors: status.cached_vectors, rows: Vec::new() };
+    for (tag, built_version, entries) in &status.hot_sets {
+        let (recipe, model_tag) = match tag.strip_suffix(&format!("|{}", edges::TEXT_RECIPE)) {
+            Some(base) => (TextRecipe::Edges, base),
+            None => (TextRecipe::Plain, tag.as_str()),
+        };
+        let ids: std::collections::BTreeSet<u64> = match store.with_db(|db| memb_embed::read_hot_set(db, tag))? {
+            Some((_, vectors)) => vectors.iter().map(|(id, _)| *id).collect(),
+            None => std::collections::BTreeSet::new(),
+        };
+        let indexed = indexed_nodes(&nodes, recipe);
+        let keys: Vec<[u8; 32]> = indexed.iter().map(|n| memb_embed::document_key(model_tag, &n.title, &n.desc)).collect();
+        let cached = store.with_db(|db| memb_embed::get_document_vectors(db, &keys)).unwrap_or_default();
+        health.rows.push(IndexRow {
+            tag: tag.clone(),
+            built_version: *built_version,
+            current: *built_version == kb_version,
+            entries: *entries,
+            orphans: ids.iter().filter(|id| !active.contains(id)).count(),
+            missing: active.iter().filter(|id| !ids.contains(id)).count(),
+            pending: keys.iter().filter(|k| !cached.contains_key(*k)).count(),
+        });
+    }
+    Ok(health)
+}
+
 /// How many nodes are embedded (and saved) at a time while a hot set is built.
 pub const HOT_CHUNK: usize = 16;
 
@@ -1431,6 +1508,50 @@ mod tests {
             }
             Some(out)
         })
+    }
+
+    #[test]
+    fn index_health_compares_the_saved_sets_with_the_nodes_and_never_embeds() {
+        let store = store_with_nodes("health", 3); // topic 1, facts 2 to 4
+        let none = index_health(&store).unwrap();
+        assert_eq!((none.active, none.cached_vectors, none.rows.len()), (4, 0, 0));
+        assert!(!none.disagrees() && none.pending() == 4, "nothing built: everything is pending, nothing disagrees");
+
+        let version = store.kb_version().unwrap();
+        let v = QuantizedVec::from_f32(&[1.0, 0.0]);
+        // A set at the current version that lists the topic and two facts, and a node that is not active.
+        let entries = vec![(1, v.clone()), (2, v.clone()), (3, v.clone()), (99, v.clone())];
+        store.with_db(|db| memb_embed::write_hot_set(db, "m|2", version, &entries)).unwrap();
+        // Document vectors for two of the four nodes (plain text recipe).
+        let nodes = store.load_all_nodes().unwrap();
+        let keys: Vec<([u8; 32], QuantizedVec)> = [1u64, 2].iter().map(|id| (memb_embed::document_key("m|2", &nodes[id].title, &nodes[id].desc), v.clone())).collect();
+        store.with_db(|db| memb_embed::put_document_vectors(db, &keys)).unwrap();
+        let h = index_health(&store).unwrap();
+        assert_eq!(h.rows.len(), 1);
+        let row = &h.rows[0];
+        assert_eq!((row.tag.as_str(), row.current, row.entries), ("m|2", true, 4));
+        assert_eq!((row.orphans, row.missing, row.pending), (1, 1, 2), "99 is no active node, node 4 has no vector, two nodes have no saved document vector");
+        assert!(h.disagrees());
+        assert_eq!((h.cached_vectors, h.pending()), (2, 2));
+
+        // The same set one version behind is only behind: it never counts as a disagreement.
+        store.with_db(|db| memb_embed::write_hot_set(db, "m|2", version - 1, &entries)).unwrap();
+        let h = index_health(&store).unwrap();
+        assert!(!h.rows[0].current && !h.disagrees());
+
+        // A set under the edge recipe is read with that recipe's text: the tag suffix says which.
+        store.with_db(|db| memb_embed::write_hot_set(db, &TextRecipe::Edges.row_tag("m|2"), version, &entries[..3])).unwrap();
+        let h = index_health(&store).unwrap();
+        let edge_row = h.rows.iter().find(|r| r.tag.ends_with("|etext1")).unwrap();
+        assert_eq!((edge_row.current, edge_row.orphans, edge_row.missing), (true, 0, 1));
+        // The edge words change the facts' indexed text, so the plain vectors saved above do not count for them.
+        assert!(edge_row.pending >= row.pending, "{} vs {}", edge_row.pending, row.pending);
+
+        // Dropping the saved sets leaves the document vectors.
+        assert_eq!(store.with_db(memb_embed::clear_hot_sets).unwrap(), 2);
+        let h = index_health(&store).unwrap();
+        assert_eq!((h.rows.len(), h.cached_vectors), (0, 2));
+        assert_eq!(store.with_db(memb_embed::clear_hot_sets).unwrap(), 0, "nothing left to drop");
     }
 
     #[test]

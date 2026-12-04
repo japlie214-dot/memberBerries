@@ -1200,3 +1200,132 @@ fn a_resumed_first_run_checks_the_config_it_finds() {
 
 #[allow(dead_code)]
 fn unused(_: &Path) {}
+
+// ---- T062 P5: pockets and forms in the config, the plan and the removal ----------------------
+
+/// An active `[pockets]` table header (a commented one does not count).
+fn has_active_pockets_table(config: &str) -> bool {
+    config.lines().any(|l| l.trim_start().starts_with("[pockets]"))
+}
+
+fn essay_file(dir: &Path) -> String {
+    let path = dir.join("essay.json");
+    std::fs::write(&path, r#"{"schema":1,"name":"essay","title":{"max_bytes":80},"desc":{"mode":"optional","max_bytes":400},"fields":[{"name":"stance","type":"string","required":false,"max_bytes":80}]}"#).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+#[test]
+fn the_first_run_config_keeps_the_pockets_table_commented_out_so_an_older_memb_still_reads_it() {
+    let p = Profile::new("pktcfg", false);
+    assert_eq!(p.run(&["doctor"], "").status.code(), Some(0));
+    let config = std::fs::read_to_string(p.data().join("config.toml")).unwrap();
+    assert!(!has_active_pockets_table(&config), "an older memb refuses a config.toml with a [pockets] table:\n{config}");
+    assert!(config.contains("# [pockets]") && config.contains("# trash_days = 30"), "the keys are documented, commented out:\n{config}");
+    // The example file the generated one comes from says the same.
+    assert!(!has_active_pockets_table(&example_config()));
+    // Reading it still gives every default: memb config list shows the pockets keys at their defaults.
+    let listed = text(&p.run(&["config", "list"], "")).0;
+    assert!(listed.contains("pockets.enabled = true") && listed.contains("pockets.trash_days = 30"), "{listed}");
+}
+
+#[test]
+fn uninstall_lists_the_pockets_forms_and_trash_that_go_with_the_data_folder_and_follows_no_link() {
+    let p = Profile::new("pktgone", false);
+    assert_eq!(p.run(&["doctor"], "").status.code(), Some(0));
+    for args in [&["pocket", "create", "lab"][..], &["pocket", "create", "old"][..]] {
+        assert_eq!(p.run(args, "").status.code(), Some(0), "{args:?}");
+    }
+    assert_eq!(p.run(&["pocket", "delete", "old", "--yes"], "").status.code(), Some(0));
+    assert_eq!(p.run(&["form", "define", &essay_file(&p.root)], "").status.code(), Some(0));
+    // A link inside the pockets folder that leads out of the memb folders.
+    let v = victim(&p);
+    junction(&p.data().join("pockets").join("linked-out"), &v);
+    let before = snapshot(&p.data());
+    let dry = p.run(&["uninstall"], "");
+    let (stdout, stderr) = text(&dry);
+    assert_eq!(dry.status.code(), Some(0), "{stdout}\n{stderr}");
+    assert!(stdout.contains("with the data folder: 1 custom pocket, 1 in the pocket trash, 1 custom form"), "{stdout}");
+    assert!(!stdout.contains("lab") && !stdout.contains("essay"), "the plan gives counts, not names: {stdout}");
+    assert_eq!(snapshot(&p.data()), before, "the dry run changes nothing");
+    let before_victim = snapshot(&v);
+
+    let out = p.run(&["uninstall", "--yes"], "DELETE\n");
+    assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
+    assert!(!p.home().exists(), "the pockets, the trash and the form registry went with the data folder");
+    assert_eq!(snapshot(&v), before_victim, "the link was removed as a link; what it pointed to is untouched");
+    assert!(v.join("other.txt").is_file() && v.join("secrets").join("k.p8").is_file());
+}
+
+#[test]
+fn a_data_folder_outside_memb_folders_loses_its_pockets_and_forms_with_the_flag_and_keeps_other_files() {
+    let p = Profile::new("pktcustom", false);
+    let custom = p.root.join("custom");
+    std::fs::create_dir_all(&custom).unwrap();
+    std::fs::write(custom.join("other.txt"), "mine").unwrap();
+    std::fs::create_dir_all(custom.join("mine")).unwrap();
+    std::fs::write(custom.join("mine").join("keep.txt"), "mine").unwrap();
+    let env = [("MEMB_DATA_DIR", custom.to_str().unwrap())];
+    for args in [&["pocket", "create", "lab"][..], &["pocket", "create", "old"][..]] {
+        assert_eq!(p.run_with(args, "", &env, None, None).status.code(), Some(0), "{args:?}");
+    }
+    assert_eq!(p.run_with(&["pocket", "delete", "old", "--yes"], "", &env, None, None).status.code(), Some(0));
+    assert_eq!(p.run_with(&["form", "define", &essay_file(&p.root)], "", &env, None, None).status.code(), Some(0));
+    assert!(custom.join("pockets").is_dir() && custom.join("forms").is_dir());
+    // Without the flag nothing is listed as removed and nothing goes.
+    let dry = text(&p.run_with(&["uninstall"], "", &env, None, None)).0;
+    assert!(!dry.contains("with the data folder"), "not removed without --data-dir-too: {dry}");
+    // With the flag the plan says what goes with it.
+    let dry = text(&p.run_with(&["uninstall", "--data-dir-too"], "", &env, None, None)).0;
+    assert!(dry.contains("with the data folder: 1 custom pocket, 1 in the pocket trash, 1 custom form"), "{dry}");
+    assert!(custom.join("pockets").is_dir());
+    let out = p.run_with(&["uninstall", "--yes", "--data-dir-too"], "DELETE\n", &env, None, None);
+    assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
+    for gone in ["pockets", "forms", "memory.redb"] {
+        assert!(!custom.join(gone).exists(), "{gone} should be gone");
+    }
+    assert!(custom.join("other.txt").is_file() && custom.join("mine").join("keep.txt").is_file(), "what memb did not create stays");
+}
+
+#[test]
+fn also_env_removes_the_switch_variables_memb_reads_and_the_plan_names_all_five() {
+    let p = Profile::new("pktenv", false);
+    std::fs::write(p.fake_env(), "MEMB_OFF=1\nMEMB_POCKETS=0\nMEMB_POCKET_OFF=lab\nMEMB_NO_MEMORY=1\nMEMB_SCROLL_CAPTURE=1\nUNRELATED=keep\nMEMB_OTHER=keep\n").unwrap();
+    let dry = text(&p.run(&["uninstall"], "")).0;
+    for needle in [
+        "Found, not set by memb, not removed: MEMB_OFF=1",
+        "Found, not set by memb, not removed: MEMB_POCKETS=0",
+        "Found, not set by memb, not removed: MEMB_POCKET_OFF=lab",
+        "MEMB_SCROLL_CAPTURE, MEMB_NO_MEMORY, MEMB_OFF, MEMB_POCKETS and MEMB_POCKET_OFF only",
+    ] {
+        assert!(dry.contains(needle), "{needle}: {dry}");
+    }
+    let kept = std::fs::read_to_string(p.fake_env()).unwrap();
+    assert_eq!(p.run(&["uninstall", "--yes"], "DELETE\n").status.code(), Some(0));
+    assert_eq!(std::fs::read_to_string(p.fake_env()).unwrap(), kept, "without --also-env nothing changes");
+    assert_eq!(p.run(&["uninstall", "--yes", "--also-env"], "DELETE\n").status.code(), Some(0));
+    let left = std::fs::read_to_string(p.fake_env()).unwrap();
+    for gone in ["MEMB_OFF", "MEMB_POCKETS", "MEMB_POCKET_OFF", "MEMB_NO_MEMORY", "MEMB_SCROLL_CAPTURE"] {
+        assert!(!left.contains(gone), "{gone} should be removed: {left}");
+    }
+    assert!(left.contains("UNRELATED=keep") && left.contains("MEMB_OTHER=keep"), "{left}");
+}
+
+/// With `MEMB_OLD_MEMB` set to a memb.exe from before pockets, that program reads the config.toml a
+/// fresh first run of this build writes (it refuses one with a `[pockets]` table, which is why the
+/// generated file keeps the table commented out).
+#[test]
+#[ignore = "needs MEMB_OLD_MEMB: the path of a memb.exe from before pockets"]
+fn a_real_older_memb_reads_the_config_a_fresh_first_run_writes() {
+    let old = std::path::PathBuf::from(std::env::var("MEMB_OLD_MEMB").expect("set MEMB_OLD_MEMB to an older memb.exe"));
+    let p = Profile::new("pktold", false);
+    assert_eq!(p.run(&["doctor"], "").status.code(), Some(0));
+    let config = std::fs::read_to_string(p.data().join("config.toml")).unwrap();
+    assert!(!has_active_pockets_table(&config) && config.contains("auto_download = true"), "{config}");
+    let listed = p.run_with(&["config", "list"], "", &[], None, Some(&old));
+    let (stdout, stderr) = text(&listed);
+    assert_eq!(listed.status.code(), Some(0), "an older memb reads the generated config: {stdout}\n{stderr}");
+    assert!(stdout.contains("embeddings.auto_download = true"), "{stdout}");
+    // The Memory Pocket the new build created is read by the older one as well.
+    let doctor = p.run_with(&["doctor"], "", &[], None, Some(&old));
+    assert_eq!(doctor.status.code(), Some(0), "{:?}", text(&doctor));
+}

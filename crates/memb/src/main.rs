@@ -140,12 +140,15 @@ fn main() {
         }
     }
     if args.first().is_some_and(|a| a == "inspect") {
+        if args.get(1).is_some_and(|a| a == "node") {
+            std::process::exit(run_inspect_node(&args[2..]));
+        }
         let [_, what, id] = args.as_slice() else {
-            eprintln!("Usage: memb inspect session <session id>");
+            eprintln!("{INSPECT_USAGE}");
             std::process::exit(2);
         };
         if what != "session" {
-            eprintln!("Usage: memb inspect session <session id>");
+            eprintln!("{INSPECT_USAGE}");
             std::process::exit(2);
         }
         match settings_with_config().and_then(|(store, cfg)| diag::inspect_session(&store, &cfg, id)) {
@@ -715,6 +718,58 @@ fn curation_program_found(cfg: &config::Config) -> bool {
         .into_iter()
         .flatten()
         .any(|program| diag::resolve_program(&program).is_some())
+}
+
+const INSPECT_USAGE: &str = "Usage: memb inspect session <session id> | memb inspect node <node id> [--pocket <pocket id>]";
+
+/// `memb inspect node <id> [--pocket <id>]` (T062 P5): the node-level `inspect` for its owner, the
+/// same reply as the tool (`{"node": ...}`, with the form, the edges and the pocket). It reads one
+/// pocket and changes nothing. The owner is not held back by the switches, so a pocket that is
+/// switched off stays readable here.
+fn run_inspect_node(args: &[String]) -> i32 {
+    let (id, pocket) = match args {
+        [id] => (id, None),
+        [id, flag, pocket] if flag == "--pocket" => (id, Some(pocket.as_str())),
+        _ => {
+            eprintln!("{INSPECT_USAGE}");
+            return 2;
+        }
+    };
+    let Some(id) = id.parse::<u64>().ok().filter(|n| *n > 0) else {
+        eprintln!("{INSPECT_USAGE}");
+        return 2;
+    };
+    let (memory, _cfg) = match settings_with_config() {
+        Ok(opened) => opened,
+        Err(reason) => {
+            eprintln!("memb: inspect failed: {reason}");
+            return 1;
+        }
+    };
+    let store = match pocket {
+        None | Some(memb_store::MEMORY_POCKET) => memory,
+        Some(pocket) => match Store::open_pocket(memory.root(), pocket) {
+            Ok((store, _)) => store,
+            Err(e) => {
+                eprintln!("memb: {}", report("inspect", memory.root(), e));
+                return 1;
+            }
+        },
+    };
+    match store.inspect(id) {
+        Ok(Some(node)) => {
+            println!("{}", serde_json::to_string_pretty(&json!({"node": node})).unwrap_or_default());
+            0
+        }
+        Ok(None) => {
+            eprintln!("memb: no such node in this pocket");
+            1
+        }
+        Err(e) => {
+            eprintln!("memb: {}", report("inspect", store.root(), e));
+            1
+        }
+    }
 }
 
 /// `memb doctor`: prints one line per check; exit code 1 if any check failed.
@@ -2443,7 +2498,7 @@ fn tool_list() -> Vec<Value> {
         ),
         (
             "list_pockets",
-            "List the pockets: the Memory Pocket first, then every custom pocket with its state (on, off, busy or damaged), mode, node counts and attached forms, and how many pockets are in the trash. A pocket the owner switched off shows state `off`, the reason and no counts. With `id`, describe one pocket: nodes per form and its limits.",
+            "List the pockets: the Memory Pocket first, then every custom pocket with its state (on, off, busy or damaged), mode, node counts and attached forms, and how many pockets are in the trash. Each row counts its nodes by status and by form and its edges, and gives the time of the last write and a size class. A pocket the owner switched off shows state `off`, the reason and no counts. With `id`, describe one pocket the way its nodes already use it, before you write another: the edge labels and the form-to-form arrows in use, the property keys and their value types, the roots (where arrows end) and the hubs (most arrows), how far the vector index covers the active nodes, and the limits.",
             json!({"id":{"type":"string","description":"memory, or the id of a custom pocket."}}),
             json!([]),
             true,

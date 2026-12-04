@@ -21,7 +21,7 @@ use serde_json::{json, Map, Value};
 use std::io::BufRead;
 use std::path::Path;
 
-const POCKET_USAGE: &str = "Usage: memb pocket list | show <id> | create <id> [--title <text>] [--description <text>] [--attach <form,form>] | update <id> [--title <text>] [--description <text>] [--attach <form,form>] [--detach <form,form>] | enable <id> | disable <id> | read-only <id> | read-write <id> | delete <id> [--yes] | trash | restore <entry or id> | purge <entry> [--yes] | purge --expired [--yes]";
+const POCKET_USAGE: &str = "Usage: memb pocket list | show <id> | create <id> [--title <text>] [--description <text>] [--attach <form,form>] | update <id> [--title <text>] [--description <text>] [--attach <form,form>] [--detach <form,form>] | enable <id> | disable <id> | read-only <id> | read-write <id> | delete <id> [--yes] | reindex <id> | trash | restore <entry or id> | purge <entry> [--yes] | purge --expired [--yes]";
 const FORM_USAGE: &str = "Usage: memb form list | show <name> | define <file.json or -> | update <file.json or -> | retire <name> | unretire <name> | delete <name> [--yes]";
 const BUILTIN_POCKET: &str = "the Memory Pocket is built in and cannot be changed";
 const NOTHING_CHANGED: &str = "nothing was changed";
@@ -188,6 +188,16 @@ fn pocket(root: &Path, memory: &Store, cfg: &Config, args: &[String], stdin: &mu
             Ok(())
         }
         (which @ ("enable" | "disable" | "read-only" | "read-write"), [id]) => switch_pocket(root, which, id),
+        ("reindex", [id]) => {
+            // Derived data only: the saved vector index of a custom pocket. Its nodes, its record and
+            // its saved document vectors are not touched. The Memory Pocket is refused like every
+            // other owner command.
+            custom_id(id)?;
+            let (store, _) = Store::open_pocket(root, id).map_err(|e| pocket_open_error(&e))?;
+            let dropped = store.with_db(memb_embed::clear_hot_sets).map_err(|_| "that pocket cannot be written right now (busy or damaged); memb doctor and memb.log say more".to_string())?;
+            println!("Pocket {id}: dropped {dropped} saved index set(s). The next search of the pocket builds the index again from the saved vectors (a running memb mcp does this at its next change to the pocket or when it restarts).");
+            Ok(())
+        }
         ("delete", [id, rest @ ..]) => {
             let yes = match rest {
                 [] => false,
@@ -325,7 +335,7 @@ fn switch_pocket(root: &Path, which: &str, id: &str) -> Out {
         "read-only" => ("pockets.read_only", true, "is read-only (config pockets.read_only)"),
         _ => ("pockets.read_only", false, "takes writes from the owner's layer (a pocket's own mode can still say read-only)"),
     };
-    setup::edit_config_ids(root, key, |ids| {
+    let (_, table_left) = setup::edit_config_ids(root, key, |ids| {
         if add {
             ids.push(id.to_owned());
         } else {
@@ -333,6 +343,9 @@ fn switch_pocket(root: &Path, which: &str, id: &str) -> Out {
         }
     })?;
     println!("Pocket {id} {said}.");
+    if table_left {
+        println!("{}", setup::OLDER_MEMB_CONFIG);
+    }
     Ok(())
 }
 

@@ -55,6 +55,10 @@ memb runs without any configuration. To change a limit, put a `config.toml` next
 | `scheduler.idle_sweep_min_messages` | 45 | 1 to 10000, and greater than `scroll.retain_tail` | Smaller scrolls are left alone. |
 | `scheduler.obsidian_mirror_dir` | not set | absolute, existing directory | Where the daemon writes a fresh `mirror-<timestamp>` folder each run. `memb daemon --mirror-out <dir>` overrides it. |
 
+### The `[pockets]` table and older programs
+
+The generated `config.toml` and `config.example.toml` keep the `[pockets]` table commented out, with every key documented at its default, because a memb from before pockets refuses a config file that has the table. memb writes the table when something needs a value in it (`memb pocket disable`, `enable`, `read-only`, `read-write`, `memb config set pockets.<key> <value>`) and says so in one sentence; undoing the last of those removes the table again. To go back to an older memb, run `memb config unset pockets.<key>` for each key in the table or delete the table by hand.
+
 ## Switches in the environment
 
 The environment is read by each process (the MCP server reads it at start; it is not re-read while it runs). It wins over the file.

@@ -378,6 +378,52 @@ fn join(lines: &[String], nl: &str) -> String {
     out
 }
 
+/// What an owner command says after it leaves a `[pockets]` table in config.toml (T062 P5). A
+/// memb from before pockets has a strict config reader and refuses any table it does not know, so
+/// the generated file and the shipped example keep the table commented out, and only an owner
+/// command that really needs a value writes it, with this sentence.
+pub const OLDER_MEMB_CONFIG: &str =
+    "A memb from before pockets refuses a config.toml that has a [pockets] table; remove the table (memb config unset pockets.<key> for each key in it) before you go back to one.";
+
+/// Where `[table]` starts and ends (the index of its header and of the next header or the end).
+fn table_span(lines: &[String], table: &str) -> Option<(usize, usize)> {
+    let start = lines.iter().position(|l| header_of(l).as_deref() == Some(table))?;
+    let end = lines.iter().enumerate().skip(start + 1).find(|(_, l)| header_of(l).is_some()).map_or(lines.len(), |(i, _)| i);
+    Some((start, end))
+}
+
+fn split_lines(text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned()).collect();
+    if lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines
+}
+
+/// Whether the text has an active `[table]` header.
+pub fn has_table(text: &str, table: &str) -> bool {
+    table_span(&split_lines(text), table).is_some()
+}
+
+/// Removes the header of `[table]` when no setting is left under it (only blank and comment
+/// lines), so a file whose last `pockets.*` key was unset is readable by a memb from before
+/// pockets again. A table that still holds a setting, or an absent one, is left as it is.
+pub fn drop_empty_table(text: &str, table: &str) -> String {
+    let nl = newline_of(text);
+    let mut lines = split_lines(text);
+    if let Some((start, end)) = table_span(&lines, table) {
+        if lines[start + 1..end].iter().all(|l| l.trim().is_empty() || l.trim_start().starts_with('#')) {
+            lines.remove(start);
+            // The blank line that separated a last table from the one before it goes with it.
+            if end == lines.len() + 1 && start > 0 && lines[start - 1].trim().is_empty() {
+                lines.remove(start - 1);
+            }
+            return join(&lines, nl);
+        }
+    }
+    text.to_owned()
+}
+
 /// The complete commented file memb writes on first run: the shipped example, with the
 /// embedding model download switched on (the daily routine fetches it when none is installed).
 pub fn generated_config() -> String {
@@ -434,7 +480,11 @@ pub const CONFIG_USAGE: &str = "Usage: memb config list | memb config get <secti
 /// Changes a list of pocket ids in config.toml (`pockets.off` or `pockets.read_only`) the way
 /// `memb config set` does: the comments stay, the whole file must still be valid, and nothing is
 /// written when it is not. `memb pocket disable`, `enable`, `read-only` and `read-write` use it.
-pub fn edit_config_ids(root: &Path, key: &str, change: impl FnOnce(&mut Vec<String>)) -> Result<Vec<String>, String> {
+///
+/// The second value says whether config.toml has a `[pockets]` table afterwards (an empty list is
+/// removed rather than written, and a table that is left with nothing in it goes with it, so the
+/// file an older memb can read comes back when the last switch is undone).
+pub fn edit_config_ids(root: &Path, key: &str, change: impl FnOnce(&mut Vec<String>)) -> Result<(Vec<String>, bool), String> {
     let path = root.join("config.toml");
     let text = match std::fs::read(&path) {
         Ok(bytes) => String::from_utf8(bytes).map_err(|_| "config.toml is not UTF-8".to_string())?,
@@ -450,11 +500,11 @@ pub fn edit_config_ids(root: &Path, key: &str, change: impl FnOnce(&mut Vec<Stri
     change(&mut ids);
     ids.sort();
     ids.dedup();
-    let edited = set_key(&text, key, &ids_literal(&ids))?;
+    let edited = if ids.is_empty() { drop_empty_table(&unset_key(&text, key)?, "pockets") } else { set_key(&text, key, &ids_literal(&ids))? };
     Config::parse(&edited).map_err(|e| format!("{key} not changed: {e}"))?;
     std::fs::create_dir_all(root).map_err(|_| "cannot create the data folder".to_string())?;
     write_atomically(&path, &edited)?;
-    Ok(ids)
+    Ok((ids, has_table(&edited, "pockets")))
 }
 
 pub fn run_config(root: &Path, args: &[String]) -> i32 {
@@ -506,6 +556,9 @@ pub fn run_config(root: &Path, args: &[String]) -> i32 {
             let cfg = Config::parse(&edited)?;
             let (_, get) = KEYS.iter().find(|(k, _)| *k == key).expect("checked");
             println!("{key} = {}", get(&cfg));
+            if has_table(&edited, "pockets") && key.starts_with("pockets.") {
+                println!("{OLDER_MEMB_CONFIG}");
+            }
             Ok(())
         }
         [cmd, key] if cmd == "unset" => {
@@ -521,9 +574,16 @@ pub fn run_config(root: &Path, args: &[String]) -> i32 {
                     edited = unset_key(&edited, old)?;
                 }
             }
+            if key.starts_with("pockets.") {
+                // The last `pockets.*` key gone takes the table with it: an older memb reads the file again.
+                edited = drop_empty_table(&edited, "pockets");
+            }
             Config::parse(&edited).map_err(|e| format!("{key} not changed: {e}"))?;
             write_atomically(&path, &edited)?;
             println!("{key}: back to the default");
+            if key.starts_with("pockets.") && has_table(&edited, "pockets") {
+                println!("{OLDER_MEMB_CONFIG}");
+            }
             Ok(())
         }
         _ => Err(CONFIG_USAGE.to_string()),
@@ -1022,8 +1082,9 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
 //    inside a memb folder is removed as a link (what it points to is left alone); a link on the
 //    way to a path it is about to delete makes it refuse that path;
 //  * it removes a user environment variable only when `MEMB_DATA_DIR` points into the folders
-//    being deleted (both forms agree), or with `--also-env` for `MEMB_SCROLL_CAPTURE` and
-//    `MEMB_NO_MEMORY` (which memb never writes, so otherwise they are only listed);
+//    being deleted (both forms agree), or with `--also-env` for the variables in `ALSO_ENV`
+//    (`MEMB_SCROLL_CAPTURE`, `MEMB_NO_MEMORY`, `MEMB_OFF`, `MEMB_POCKETS`, `MEMB_POCKET_OFF`;
+//    memb never writes them, so otherwise they are only listed);
 //  * a data folder outside memb's own folders is left unless it is a plain folder (not a link,
 //    no link on the way), holds memb's own files and `--data-dir-too` is given; then only memb's
 //    own files in it are removed.
@@ -1031,7 +1092,7 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
 pub const UNINSTALL_USAGE: &str = "Usage: memb uninstall [--yes] [--also-env] [--data-dir-too]   (without --yes it only lists what would be removed)";
 
 /// The files and folders memb itself creates in a data folder.
-const OWN_ENTRIES: [&str; 10] = [
+const OWN_ENTRIES: [&str; 12] = [
     "memory.redb",
     "config.toml",
     "config.toml.tmp",
@@ -1042,7 +1103,62 @@ const OWN_ENTRIES: [&str; 10] = [
     LOCK,
     "models",
     "curator-sandbox",
+    // T062: the custom pockets (each a folder with its own store, and `.trash`) and the form registry.
+    "pockets",
+    "forms",
 ];
+
+/// The variables `--also-env` removes from the user environment: the ones memb reads and never
+/// writes. `MEMB_DATA_DIR` is handled on its own (removed when it points into a removed folder).
+const ALSO_ENV: [&str; 5] = ["MEMB_SCROLL_CAPTURE", "MEMB_NO_MEMORY", "MEMB_OFF", "MEMB_POCKETS", "MEMB_POCKET_OFF"];
+
+/// What the data folder holds besides the Memory Pocket, counted from folder names and the form
+/// registry (no pocket is opened, no node is read), so the plan can say what goes with it.
+#[derive(Debug, Default, PartialEq, Eq, Clone)]
+pub struct PocketCounts {
+    pub pockets: usize,
+    pub trash: usize,
+    pub forms: usize,
+    /// The pockets folder, the trash or the registry could not be read as plain folders (a link
+    /// is removed as a link, never followed).
+    pub unreadable: bool,
+}
+
+impl PocketCounts {
+    pub fn is_empty(&self) -> bool {
+        self.pockets == 0 && self.trash == 0 && self.forms == 0 && !self.unreadable
+    }
+
+    fn line(&self) -> String {
+        let mut parts = vec![
+            format!("{} custom pocket{}", self.pockets, if self.pockets == 1 { "" } else { "s" }),
+            format!("{} in the pocket trash", self.trash),
+            format!("{} custom form{}", self.forms, if self.forms == 1 { "" } else { "s" }),
+        ];
+        if self.unreadable {
+            parts.push("a pockets or forms folder that is not a plain folder (a link there is removed as a link, never followed)".into());
+        }
+        parts.join(", ")
+    }
+}
+
+/// Counts the custom pockets, the trash entries and the custom forms of the data folder `root`.
+pub fn count_pockets(root: &Path) -> PocketCounts {
+    let mut c = PocketCounts::default();
+    match memb_store::pocket_ids(root) {
+        Ok(ids) => c.pockets = ids.len(),
+        Err(_) => c.unreadable = true,
+    }
+    match memb_store::trash_entries(root) {
+        Ok(entries) => c.trash = entries.len(),
+        Err(_) => c.unreadable = true,
+    }
+    match memb_forms::Registry::at(root).and_then(|r| r.list()) {
+        Ok(forms) => c.forms = forms.iter().filter(|f| !f.builtin).count(),
+        Err(_) => c.unreadable = true,
+    }
+    c
+}
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Plan {
@@ -1065,6 +1181,11 @@ pub struct Plan {
     /// " (MEMB_DATA_DIR)" when the custom folder came from that variable, else empty (for example
     /// when the default per-user data folder is itself a link).
     pub custom_label: String,
+    /// The custom pockets, trash entries and forms in the data folder that goes with the folders
+    /// (or, for a data folder outside them, with `--data-dir-too`).
+    pub counts: PocketCounts,
+    /// The data folder is inside the folders above, so `counts` go with them.
+    pub counts_inside: bool,
 }
 
 // ---- the path-safety layer ------------------------------------------------------------------
@@ -1470,7 +1591,7 @@ fn custom_refusal(folder: &Path) -> Option<String> {
 }
 
 /// Work out what an uninstall would remove, from the profile and environment of this process.
-/// `also_env` adds `MEMB_SCROLL_CAPTURE` and `MEMB_NO_MEMORY` to the variables removed.
+/// `also_env` adds the variables memb reads and never writes (`ALSO_ENV`) to those removed.
 pub fn plan_uninstall(resolved: &Resolved, also_env: bool) -> Plan {
     let mut plan = Plan::default();
     // Only memb's own task name is ever unregistered (see `valid_task_name`).
@@ -1494,7 +1615,7 @@ pub fn plan_uninstall(resolved: &Resolved, also_env: bool) -> Plan {
             plan.foreign_vars.push(("MEMB_DATA_DIR".into(), value));
         }
     }
-    for name in ["MEMB_SCROLL_CAPTURE", "MEMB_NO_MEMORY"] {
+    for name in ALSO_ENV {
         if let Some(value) = user_env_get(name) {
             if also_env {
                 plan.vars.push((name.into(), value));
@@ -1533,6 +1654,10 @@ pub fn plan_uninstall(resolved: &Resolved, also_env: bool) -> Plan {
             }
         }
     }
+    if std::fs::symlink_metadata(root).is_ok() {
+        plan.counts = count_pockets(root);
+        plan.counts_inside = covered(root);
+    }
     plan.home = home;
     plan.legacy = legacy;
     plan
@@ -1551,7 +1676,7 @@ fn print_plan(plan: &Plan, header: &str, data_dir_too: bool) {
             if is_link(f) {
                 println!("  {label}{} (a link: only the link is removed, never what it points to)", f.display());
             } else if label.is_empty() {
-                println!("  folder {} (data, bin, models, config.toml: everything in it; links inside are removed as links)", f.display());
+                println!("  folder {} (data, bin, models, pockets, forms, config.toml: everything in it; links inside are removed as links)", f.display());
             } else {
                 println!("  folder {} ({label}everything in it; links inside are removed as links)", f.display());
             }
@@ -1559,8 +1684,12 @@ fn print_plan(plan: &Plan, header: &str, data_dir_too: bool) {
     }
     if let Some((folder, true)) = &plan.custom {
         if data_dir_too {
-            println!("  memb's own files in {} (memory.redb, config.toml, models and the like; nothing else in it)", folder.display());
+            println!("  memb's own files in {} (memory.redb, config.toml, models, pockets, forms and the like; nothing else in it)", folder.display());
         }
+    }
+    let counts_go = (plan.counts_inside && (plan.home.is_some() || plan.legacy.is_some())) || (data_dir_too && matches!(plan.custom, Some((_, true))));
+    if counts_go && !plan.counts.is_empty() {
+        println!("  with the data folder: {}", plan.counts.line());
     }
     if plan.task.is_none() && plan.vars.is_empty() && plan.home.is_none() && plan.legacy.is_none() && !(data_dir_too && matches!(plan.custom, Some((_, true)))) {
         println!("  nothing: no memb task, variable or folder was found");
@@ -1572,7 +1701,7 @@ fn print_plan(plan: &Plan, header: &str, data_dir_too: bool) {
         }
     }
     for (name, value) in &plan.foreign_vars {
-        println!("Found, not set by memb, not removed: {name}={value}; remove it yourself or pass --also-env (that removes MEMB_SCROLL_CAPTURE and MEMB_NO_MEMORY only){}", if name == "MEMB_DATA_DIR" { "; this one points outside memb's folders" } else { "" });
+        println!("Found, not set by memb, not removed: {name}={value}; remove it yourself or pass --also-env (that removes MEMB_SCROLL_CAPTURE, MEMB_NO_MEMORY, MEMB_OFF, MEMB_POCKETS and MEMB_POCKET_OFF only){}", if name == "MEMB_DATA_DIR" { "; this one points outside memb's folders" } else { "" });
     }
     match &plan.custom {
         Some((folder, true)) if !data_dir_too => println!("Not removed: the data folder {} is outside memb's folders{} but holds memb's own files; pass --data-dir-too to remove those files (only them).", folder.display(), plan.custom_label),
@@ -1907,6 +2036,69 @@ mod tests {
         assert_eq!(cfg, expected);
         assert!(cfg.scroll.capture && cfg.curator.daemon_enabled && !cfg.curator.auto_apply);
         assert!(generated.contains("# memb config.toml"), "the comments stay");
+    }
+
+    #[test]
+    fn the_generated_config_and_the_example_have_no_active_pockets_table() {
+        assert!(!has_table(EXAMPLE, "pockets"), "an older memb refuses a [pockets] table");
+        assert!(!has_table(&generated_config(), "pockets"));
+        assert!(EXAMPLE.contains("# [pockets]") && EXAMPLE.contains("# trash_days = 30"), "documented, commented out");
+        // Writing a key adds the table; removing the last key removes it again, back to the same text.
+        let with = set_key(&generated_config(), "pockets.trash_days", "7").unwrap();
+        assert!(has_table(&with, "pockets"));
+        let back = drop_empty_table(&unset_key(&with, "pockets.trash_days").unwrap(), "pockets");
+        assert_eq!(back, generated_config());
+    }
+
+    #[test]
+    fn an_empty_table_is_dropped_and_one_with_a_setting_or_none_is_left_alone() {
+        // Only blank and comment lines under the header: dropped, with the blank line before a last table.
+        assert_eq!(drop_empty_table("[storage]
+max_nodes = 5
+
+[pockets]
+# nothing
+", "pockets"), "[storage]
+max_nodes = 5
+# nothing
+");
+        // A table in the middle keeps the separators around it.
+        assert_eq!(drop_empty_table("[a]
+x = 1
+
+[pockets]
+
+[b]
+y = 2
+", "pockets"), "[a]
+x = 1
+
+
+[b]
+y = 2
+");
+        // A setting under it: untouched. No such table: untouched.
+        let kept = "[pockets]
+off = [\"lab\"]
+";
+        assert_eq!(drop_empty_table(kept, "pockets"), kept);
+        assert_eq!(drop_empty_table("[storage]
+max_nodes = 5
+", "pockets"), "[storage]
+max_nodes = 5
+");
+        // A commented header is not a table, and a dotted sub-table is another table.
+        assert!(!has_table("# [pockets]
+", "pockets") && has_table("[pockets]
+", "pockets") && !has_table("[pockets.lab]
+", "pockets"));
+        // CRLF files keep their line endings.
+        assert_eq!(drop_empty_table("[a]
+x = 1
+[pockets]
+", "pockets"), "[a]
+x = 1
+");
     }
 
     #[test]

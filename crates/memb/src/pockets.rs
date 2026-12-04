@@ -205,6 +205,76 @@ struct Row {
     /// Why it is off or read-only when the owner's layer says so.
     off_by: Option<&'static str>,
     read_only_by: Option<&'static str>,
+    /// Size of the pocket's store file in bytes (0 when it was not opened).
+    size: u64,
+}
+
+/// The size of a store file as a class, never the path or an exact size: the listing tells an
+/// agent roughly how big a pocket is, nothing about where it lives.
+fn size_class(bytes: u64) -> &'static str {
+    const MIB: u64 = 1024 * 1024;
+    match bytes {
+        0 => "empty or not read",
+        b if b < MIB => "under 1 MiB",
+        b if b < 10 * MIB => "1 to 10 MiB",
+        b if b < 100 * MIB => "10 to 100 MiB",
+        _ => "over 100 MiB",
+    }
+}
+
+fn file_size(root: &Path, id: &str) -> u64 {
+    std::fs::metadata(root.join("pockets").join(id).join("memory.redb")).map_or(0, |m| m.len())
+}
+
+/// The counts every pocket row carries (an overview; the detail view adds the shape).
+fn add_usage(v: &mut Value, u: &PocketUsage, size: u64) {
+    v["nodes"] = json!(u.total);
+    v["active"] = json!(u.active);
+    v["by_status"] = json!(u.by_status);
+    v["by_form"] = json!(u.by_form);
+    v["edges"] = json!(u.edges);
+    v["last_write_ms"] = json!(u.last_write_ms);
+    v["size"] = json!(size_class(size));
+}
+
+/// The detail view's extra sections for one opened pocket: the shape of its nodes (the edge labels
+/// and arrows, the property keys and types, the roots and hubs in use) and how far its vector
+/// index covers the active nodes. Nothing here names a path.
+fn introspection(store: &Store) -> Map<String, Value> {
+    let mut out = Map::new();
+    if let Ok(shape) = store.shape() {
+        out.insert(
+            "shape".into(),
+            json!({
+                "labels": shape.labels.iter().map(|(label, count)| json!({"label": label, "count": count})).collect::<Vec<_>>(),
+                "arrows": shape.transitions.iter().map(|t| json!({"from": t.from, "label": t.label, "to": t.to, "count": t.count})).collect::<Vec<_>>(),
+                "properties": shape.properties.iter().map(|p| json!({"key": p.key, "nodes": p.nodes, "types": p.types})).collect::<Vec<_>>(),
+                "roots": shape.roots.iter().map(anchor_json).collect::<Vec<_>>(),
+                "hubs": shape.hubs.iter().map(anchor_json).collect::<Vec<_>>(),
+            }),
+        );
+    }
+    if let Ok(h) = memb_rag::index_health(store) {
+        let state = if h.rows.is_empty() && h.cached_vectors == 0 {
+            "not built yet"
+        } else if h.disagrees() {
+            "disagrees with the store"
+        } else if h.rows.iter().any(|r| r.current) {
+            "in sync"
+        } else {
+            "behind the store"
+        };
+        let mut v = json!({"index": state, "active": h.active, "saved": h.cached_vectors});
+        if !h.rows.is_empty() {
+            v["with_vector"] = json!(h.active.saturating_sub(h.pending()));
+        }
+        out.insert("vectors".into(), v);
+    }
+    out
+}
+
+fn anchor_json(a: &memb_store::Anchor) -> Value {
+    json!({"id": a.id, "form": a.form, "title": a.title, "in": a.edges_in, "out": a.edges_out})
 }
 
 /// The pockets and their state. A pocket the owner switched off is opened for its record only:
@@ -216,19 +286,22 @@ fn rows(root: &Path, sw: &Switches) -> Result<Vec<Row>, String> {
         let read_only_by = sw.pocket_read_only_reason(&id);
         if off_by.is_some() {
             let meta = Store::open_pocket(root, &id).ok().map(|(_, m)| m);
-            out.push(Row { id, meta, usage: None, state: "off", off_by, read_only_by });
+            out.push(Row { id, meta, usage: None, state: "off", off_by, read_only_by, size: 0 });
             continue;
         }
         let row = match Store::open_pocket(root, &id) {
-            Err(e) => Row { id, meta: None, usage: None, state: if classify(&e) == ErrorKind::Busy { "busy" } else { "damaged" }, off_by, read_only_by },
+            Err(e) => Row { id, meta: None, usage: None, state: if classify(&e) == ErrorKind::Busy { "busy" } else { "damaged" }, off_by, read_only_by, size: 0 },
             Ok((store, meta)) if !meta.enabled => {
                 let _ = store;
-                Row { id, meta: Some(meta), usage: None, state: "off", off_by, read_only_by }
+                Row { id, meta: Some(meta), usage: None, state: "off", off_by, read_only_by, size: 0 }
             }
-            Ok((store, meta)) => match store.usage() {
-                Ok(usage) => Row { id, meta: Some(meta), usage: Some(usage), state: "on", off_by, read_only_by },
-                Err(e) => Row { id, meta: Some(meta), usage: None, state: if classify(&e) == ErrorKind::Busy { "busy" } else { "damaged" }, off_by, read_only_by },
-            },
+            Ok((store, meta)) => {
+                let size = file_size(root, &id);
+                match store.usage() {
+                    Ok(usage) => Row { id, meta: Some(meta), usage: Some(usage), state: "on", off_by, read_only_by, size },
+                    Err(e) => Row { id, meta: Some(meta), usage: None, state: if classify(&e) == ErrorKind::Busy { "busy" } else { "damaged" }, off_by, read_only_by, size: 0 },
+                }
+            }
         };
         out.push(row);
     }
@@ -251,8 +324,7 @@ fn row_json(r: &Row) -> Value {
         v["attached"] = json!(meta.attached);
     }
     if let Some(u) = &r.usage {
-        v["nodes"] = json!(u.total);
-        v["active"] = json!(u.active);
+        add_usage(&mut v, u, r.size);
     }
     if let Some(why) = r.off_by {
         v["off_reason"] = json!(why);
@@ -276,8 +348,7 @@ fn memory_json(memory: &Store) -> Value {
         "attached": ["topic", "fact", "claim"],
     });
     if let Ok(u) = memory.usage() {
-        v["nodes"] = json!(u.total);
-        v["active"] = json!(u.active);
+        add_usage(&mut v, &u, std::fs::metadata(memory.root().join("memory.redb")).map_or(0, |m| m.len()));
     }
     v
 }
@@ -394,6 +465,7 @@ fn list_pockets(root: &Path, memory: &Store, args: &mut Map<String, Value>, sw: 
             v["forms"] = json!(u.by_form.iter().map(|(f, n)| json!({"form": f, "nodes": n})).collect::<Vec<_>>());
         }
         v["limits"] = json!({"nodes": memb_store::MAX_NODES});
+        v.as_object_mut().expect("an object").extend(introspection(memory));
         return Ok(json!({"pocket": v}));
     }
     check_pocket_id(&id).map_err(|e| store_err("list_pockets", root, e))?;
@@ -413,6 +485,11 @@ fn list_pockets(root: &Path, memory: &Store, args: &mut Map<String, Value>, sw: 
         v["updated_ms"] = json!(meta.updated_ms);
     }
     v["limits"] = json!({"nodes": MAX_POCKET_NODES, "pockets": MAX_POCKETS, "forms_attached": 32});
+    if row.usage.is_some() {
+        if let Ok((store, _)) = Store::open_pocket(root, &id) {
+            v.as_object_mut().expect("an object").extend(introspection(&store));
+        }
+    }
     Ok(json!({"pocket": v}))
 }
 
