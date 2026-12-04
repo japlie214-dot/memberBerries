@@ -74,3 +74,7 @@ The kanban gates refused the first moves: a ticket in backlog must go through bu
 ## Final-build re-run (0.30.0), after the kb-qa rejection (Case C089)
 
 The A1 clause on the 0.21.0, 0.22.0 and 0.23.0 programs reading and writing a Memory Pocket store written by the final build is now proven on the 0.30.0 release binary: `scripts/pocket-compat-rehearsal.py` passes for 0.21.0, 0.22.0, 0.23.0, 0.24.0, 0.25.0 and 0.29.0; the node, form, edge and search (real model) rehearsals pass; smoke-packages passes on the 0.30.0 packages; the workspace run is 490 passed, 0 failed, 33 ignored. Command table: `evidence/t062-p7-compat-packages.md`, section "Final-build re-run (0.30.0)". The kb-qa certification of every B item still has to follow.
+
+## Re-submission after kb-qa C089 (2026-12-04)
+
+kb-qa rejected the first submission because the 0.21.0 to 0.23.0 reads of a 0.30.0-written store were only proven on earlier builds. The final-build re-run (commit 2f95c35) closes that. B5 and B6 are re-submitted for certification with it.
