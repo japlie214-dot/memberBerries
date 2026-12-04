@@ -401,6 +401,45 @@ fn a_pocket_the_owner_switched_off_shows_no_counts_and_no_shape() {
     }
     let detail = c.ok("list_pockets", json!({"id": "lab"}));
     assert!(detail["pocket"].get("shape").is_none() && detail["pocket"].get("vectors").is_none(), "{detail}");
+    // no title of a node of the switched-off pocket is in either reply
+    for reply in [&all, &detail] {
+        let text = reply.to_string();
+        assert!(!text.contains("Use redb") && !text.contains("Compact weekly") && !text.contains("Overturn weekly") && !text.contains("\"roots\"") && !text.contains("\"hubs\""), "{text}");
+    }
+}
+
+/// Root and hub titles are node text: the detail view cuts each at 60 characters (a word boundary,
+/// then `…`) and carries at most 5 roots and 5 hubs, however many the pocket has.
+#[test]
+fn root_and_hub_titles_are_cut_at_sixty_characters_and_at_most_five_of_each_are_listed() {
+    let root = temp_root("anchors");
+    let mut c = Client::start(&root);
+    c.ok("define_form", json!({"definition": decision(), "confirmed": true}));
+    c.ok("create_pocket", json!({"id": "lab", "attach": ["decision"], "confirmed": true}));
+    let long = |i: u32| format!("Root {i} {}", "wordy ".repeat(15).trim_end());
+    assert!(long(1).chars().count() > 60);
+    // eight nodes that arrows end at, then two nodes whose arrows point at four of them each
+    for i in 1..=8u32 {
+        c.ok("remember", json!({"pocket": "lab", "form": "decision", "title": long(i), "desc": "d", "properties": {"rationale": "r"}, "confirmed": true}));
+    }
+    for targets in [[1, 2, 3, 4], [5, 6, 7, 8]] {
+        let edges: Vec<Value> = targets.iter().map(|t| json!({"to": t})).collect();
+        c.ok("remember", json!({"pocket": "lab", "form": "decision", "title": "Pointer", "desc": "d", "properties": {"rationale": "r"}, "edges": edges, "confirmed": true}));
+    }
+    let detail = c.ok("list_pockets", json!({"id": "lab"}));
+    let shape = &detail["pocket"]["shape"];
+    for list in ["roots", "hubs"] {
+        let items = shape[list].as_array().unwrap();
+        assert!(!items.is_empty() && items.len() <= 5, "{list}: {} listed, at most 5: {detail}", items.len());
+        for a in items {
+            let t = a["title"].as_str().unwrap();
+            assert!(t.chars().count() <= 61, "{list}: a title is at most 60 characters and the mark: {t}");
+        }
+    }
+    assert_eq!(shape["roots"].as_array().unwrap().len(), 5, "eight roots exist, five are listed: {detail}");
+    let cut = shape["roots"][0]["title"].as_str().unwrap();
+    assert!(cut.starts_with("Root ") && cut.ends_with('…'), "a title over 60 characters ends with the mark: {cut}");
+    assert!(!cut.contains('\n'), "{cut}");
 }
 
 // ---- node-level inspect for custom forms and pockets -------------------------------------------

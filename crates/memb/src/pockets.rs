@@ -273,8 +273,12 @@ fn introspection(store: &Store) -> Map<String, Value> {
     out
 }
 
+/// A root or hub as the detail view shows it. The title is node text, so it is bounded: at most
+/// `PEER_TITLE_CHARS` (60) characters on one line, cut like a peer title in a search outline, and
+/// `memb_store::ANCHORS_MAX` (5) roots and 5 hubs per pocket.
 fn anchor_json(a: &memb_store::Anchor) -> Value {
-    json!({"id": a.id, "form": a.form, "title": a.title, "in": a.edges_in, "out": a.edges_out})
+    let title = crate::search_view::excerpt(&a.title, crate::search_view::PEER_TITLE_CHARS);
+    json!({"id": a.id, "form": a.form, "title": title, "in": a.edges_in, "out": a.edges_out})
 }
 
 /// The pockets and their state. A pocket the owner switched off is opened for its record only:

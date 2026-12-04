@@ -2498,7 +2498,7 @@ fn tool_list() -> Vec<Value> {
         ),
         (
             "list_pockets",
-            "List the pockets: the Memory Pocket first, then every custom pocket with its state (on, off, busy or damaged), mode, node counts and attached forms, and how many pockets are in the trash. Each row counts its nodes by status and by form and its edges, and gives the time of the last write and a size class. A pocket the owner switched off shows state `off`, the reason and no counts. With `id`, describe one pocket the way its nodes already use it, before you write another: the edge labels and the form-to-form arrows in use, the property keys and their value types, the roots (where arrows end) and the hubs (most arrows), how far the vector index covers the active nodes, and the limits.",
+            "List the pockets: the Memory Pocket first, then every custom pocket with its state (on, off, busy or damaged), mode, node counts and attached forms, and how many pockets are in the trash. Each row counts its nodes by status and by form and its edges, and gives the time of the last write and a size class. A pocket the owner switched off shows state `off`, the reason and no counts. With `id`, describe one pocket the way its nodes already use it, before you write another: the edge labels and the form-to-form arrows in use, the property keys and their value types, the roots (where arrows end) and the hubs (most arrows; at most 5 of each, titles cut to 60 characters), how far the vector index covers the active nodes, and the limits.",
             json!({"id":{"type":"string","description":"memory, or the id of a custom pocket."}}),
             json!([]),
             true,

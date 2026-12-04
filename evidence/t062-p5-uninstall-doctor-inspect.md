@@ -88,3 +88,28 @@ The overview and detail sections and the doctor check are built and tested as li
 - Host checks, package rebuild, `scripts/smoke-packages.py`.
 - The 24 h and 48 h daemon runs and the real logon start (T014).
 - No kb-qa audit: it is at the end of T062.
+
+## Follow-up after kb-qa C088: anchor titles are bounded (2026-12-04)
+
+kb-qa flagged the root and hub titles in the `list_pockets` detail view as node text. Decision (the owner): keep them, bounded.
+
+| Change | Where |
+|---|---|
+| A root or hub title is cut to 60 characters on one line, `…` when cut (the cut of a peer title in a search outline, `search_view::excerpt`) | `crates/memb/src/pockets.rs` `anchor_json` |
+| At most 5 roots and 5 hubs (`ANCHORS_MAX`, already 5 in the store) | `crates/memb-store/src/shape.rs` |
+| A switched-off pocket shows no shape, no titles | unchanged, now asserted |
+| Docs: Memory.md, Operations.md, the tool description, CHANGELOG 0.30.0 | wiki, `main.rs`, CHANGELOG |
+
+| Command | Result |
+|---|---|
+| `cargo test -p memb --test pocket_health` | 9 passed, 1 ignored (needs `MEMB_OLD_MEMB`) |
+| `cargo test -p memb-store --lib -- shape::` | 6 passed |
+| `cargo test -p memb --test stdio --test pocket_tools --test pocket_health` | 12, 7, 9 passed |
+| node_rename and form_rename scans | 2 and 3 passed |
+| `cargo test --workspace --locked --offline --no-fail-fast` | exit 0, 491 passed, 0 failed, 33 ignored, no flaky test |
+
+New test `root_and_hub_titles_are_cut_at_sixty_characters_and_at_most_five_of_each_are_listed` (eight 100-character root titles, two pointer nodes), and the switched-off test now asserts that no title or `roots`/`hubs` key is in either reply.
+
+Negative controls (mutate a copy in place, see it fail, restore, hash checked):
+1. `anchor_json` emits the whole title: the new test fails (assert at the 60-character check).
+2. `ANCHORS_MAX` 5 to 50: the new test fails (assert on the number of roots).
