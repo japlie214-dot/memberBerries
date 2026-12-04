@@ -43,8 +43,8 @@ fn vector(chunk: &ScrollChunk, model: &str) -> Option<QuantizedVec> {
 /// Recomputes and stores the links of `staged` chunks that have a vector tagged `model`:
 /// chunk to chunk at cosine >= 0.72 (both chunks staged, same model) and chunk to node at
 /// >= 0.70 (`nodes` are the active knowledge and claim nodes, embedded with the same
-/// model). Earlier links of these chunks are replaced, so a link never outlives its
-/// evidence. Returns (chunk links, node links) now stored.
+/// > model). Earlier links of these chunks are replaced, so a link never outlives its
+/// > evidence. Returns (chunk links, node links) now stored.
 pub fn refresh_links(
     db: &Database,
     staged: &[ScrollChunk],
@@ -116,12 +116,21 @@ pub fn read_links(db: &Database, chunk_ids: &[String]) -> Result<LinkSet, String
             .map_err(|_| "stored link is unreadable".to_string())?;
         match parts.as_slice() {
             ["c", a, b] if wanted.contains(a) && wanted.contains(b) => {
-                set.chunk_links.entry((*a).into()).or_default().insert((*b).into());
-                set.chunk_links.entry((*b).into()).or_default().insert((*a).into());
+                set.chunk_links
+                    .entry((*a).into())
+                    .or_default()
+                    .insert((*b).into());
+                set.chunk_links
+                    .entry((*b).into())
+                    .or_default()
+                    .insert((*a).into());
             }
             ["n", chunk, node] if wanted.contains(chunk) => {
                 if let Ok(node) = node.parse::<u64>() {
-                    set.node_links.entry((*chunk).into()).or_default().push((node, score));
+                    set.node_links
+                        .entry((*chunk).into())
+                        .or_default()
+                        .push((node, score));
                 }
             }
             _ => {}
@@ -148,7 +157,12 @@ pub fn hash_seen(db: &Database, hash: &str, now_ms: u64, ttl_ms: u64) -> Result<
 
 /// Records that these packets were judged by the model at `now_ms`, and drops entries
 /// older than `ttl_ms`.
-pub fn record_hashes(db: &Database, hashes: &[String], now_ms: u64, ttl_ms: u64) -> Result<(), String> {
+pub fn record_hashes(
+    db: &Database,
+    hashes: &[String],
+    now_ms: u64,
+    ttl_ms: u64,
+) -> Result<(), String> {
     let w = db.begin_write().map_err(|e| e.to_string())?;
     {
         let mut table = w.open_table(HASH_CACHE_TABLE).map_err(|e| e.to_string())?;
@@ -210,7 +224,9 @@ pub fn quota_backoff(db: &Database, slot: usize) -> Result<(u64, u32), String> {
         Err(redb::TableError::TableDoesNotExist(_)) => return Ok((0, 0)),
         Err(e) => return Err(e.to_string()),
     };
-    let found = table.get(format!("quota_backoff_{slot}").as_str()).map_err(|e| e.to_string())?;
+    let found = table
+        .get(format!("quota_backoff_{slot}").as_str())
+        .map_err(|e| e.to_string())?;
     Ok(found
         .and_then(|v| {
             let b = v.value();
@@ -221,7 +237,12 @@ pub fn quota_backoff(db: &Database, slot: usize) -> Result<(u64, u32), String> {
         .unwrap_or((0, 0)))
 }
 
-pub fn set_quota_backoff(db: &Database, slot: usize, until_ms: u64, strikes: u32) -> Result<(), String> {
+pub fn set_quota_backoff(
+    db: &Database,
+    slot: usize,
+    until_ms: u64,
+    strikes: u32,
+) -> Result<(), String> {
     let w = db.begin_write().map_err(|e| e.to_string())?;
     {
         let mut table = w.open_table(STATE_TABLE).map_err(|e| e.to_string())?;
@@ -251,7 +272,14 @@ pub fn set_auto_apply_paused(db: &Database, paused: bool) -> Result<(), String> 
     {
         let mut table = w.open_table(STATE_TABLE).map_err(|e| e.to_string())?;
         table
-            .insert("auto_apply_paused", if paused { b"1".as_slice() } else { b"0".as_slice() })
+            .insert(
+                "auto_apply_paused",
+                if paused {
+                    b"1".as_slice()
+                } else {
+                    b"0".as_slice()
+                },
+            )
             .map_err(|e| e.to_string())?;
     }
     w.commit().map_err(|e| e.to_string())
@@ -273,7 +301,11 @@ mod tests {
             created_at_ms: 1,
             curated: false,
             explicit_signal: None,
-            summary_vec: Some(ChunkVec { model: model.into(), scale: q.scale, data: q.data }),
+            summary_vec: Some(ChunkVec {
+                model: model.into(),
+                scale: q.scale,
+                data: q.data,
+            }),
         }
     }
 
@@ -281,7 +313,10 @@ mod tests {
         let p = std::env::temp_dir().join(format!(
             "memb_links_{}_{}.redb",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         (Database::create(&p).unwrap(), p)
     }
@@ -293,17 +328,33 @@ mod tests {
         let b = chunk("chk_s2_0000", &[0.9, 0.1, 0.0], "m"); // close to a
         let c = chunk("chk_s3_0000", &[0.0, 1.0, 0.0], "m"); // orthogonal
         let d = chunk("chk_s4_0000", &[1.0, 0.0, 0.0], "other-model"); // same vector, other model
-        let nodes = vec![(7u64, QuantizedVec::from_f32(&[0.95, 0.05, 0.0])), (8u64, QuantizedVec::from_f32(&[0.0, 0.0, 1.0]))];
+        let nodes = vec![
+            (7u64, QuantizedVec::from_f32(&[0.95, 0.05, 0.0])),
+            (8u64, QuantizedVec::from_f32(&[0.0, 0.0, 1.0])),
+        ];
         let staged = vec![a.clone(), b.clone(), c.clone(), d.clone()];
         let (cc, nn) = refresh_links(&db, &staged, &nodes, "m").unwrap();
-        assert_eq!((cc, nn), (1, 2), "a-b are linked; a and b touch node 7 only");
+        assert_eq!(
+            (cc, nn),
+            (1, 2),
+            "a-b are linked; a and b touch node 7 only"
+        );
         let ids: Vec<String> = staged.iter().map(|c| c.chunk_id.clone()).collect();
         let links = read_links(&db, &ids).unwrap();
         assert!(links.chunk_links["chk_s1_0000"].contains("chk_s2_0000"));
         assert!(links.chunk_links["chk_s2_0000"].contains("chk_s1_0000"));
         assert!(!links.chunk_links.contains_key("chk_s3_0000"));
-        assert!(!links.chunk_links.contains_key("chk_s4_0000"), "a vector from another model is never compared");
-        assert_eq!(links.node_links["chk_s1_0000"].iter().map(|n| n.0).collect::<Vec<_>>(), vec![7]);
+        assert!(
+            !links.chunk_links.contains_key("chk_s4_0000"),
+            "a vector from another model is never compared"
+        );
+        assert_eq!(
+            links.node_links["chk_s1_0000"]
+                .iter()
+                .map(|n| n.0)
+                .collect::<Vec<_>>(),
+            vec![7]
+        );
         assert!(!links.node_links.contains_key("chk_s3_0000"));
         // Refresh with the nodes gone: the old node links disappear, the chunk link stays.
         let (cc, nn) = refresh_links(&db, &staged, &[], "m").unwrap();
@@ -324,10 +375,16 @@ mod tests {
         assert!(!hash_seen(&db, "h1", 10, day).unwrap());
         record_hashes(&db, &["h1".into(), "h2".into()], 1_000, day).unwrap();
         assert!(hash_seen(&db, "h1", 1_000 + day, day).unwrap());
-        assert!(!hash_seen(&db, "h1", 1_001 + day, day).unwrap(), "an old judgement expires");
+        assert!(
+            !hash_seen(&db, "h1", 1_001 + day, day).unwrap(),
+            "an old judgement expires"
+        );
         assert!(!hash_seen(&db, "h3", 1_000, day).unwrap());
         record_hashes(&db, &["h3".into()], 2 * day + 5_000, day).unwrap();
-        assert!(!hash_seen(&db, "h2", 2 * day + 5_000, day).unwrap(), "expired entries are dropped");
+        assert!(
+            !hash_seen(&db, "h2", 2 * day + 5_000, day).unwrap(),
+            "expired entries are dropped"
+        );
         assert_eq!(last_curation_ms(&db).unwrap(), 0);
         set_last_curation_ms(&db, 42).unwrap();
         assert_eq!(last_curation_ms(&db).unwrap(), 42);

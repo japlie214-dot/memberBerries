@@ -59,7 +59,11 @@ impl Drop for Env {
 }
 
 fn text(out: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
 }
 
 #[test]
@@ -71,18 +75,28 @@ fn install_exe_copies_replaces_an_older_copy_and_is_idempotent() {
     let first = env.run(&running, &["daemon", "install-exe"], &[]);
     assert!(first.status.success(), "{}", text(&first));
     assert!(text(&first).contains("Installed"), "{}", text(&first));
-    assert_eq!(std::fs::read(&stable).unwrap(), std::fs::read(&running).unwrap());
+    assert_eq!(
+        std::fs::read(&stable).unwrap(),
+        std::fs::read(&running).unwrap()
+    );
 
     // An older (here: different) copy is replaced by the running one.
     std::fs::write(&stable, b"an older build").unwrap();
     let second = env.run(&running, &["daemon", "install-exe"], &[]);
     assert!(second.status.success(), "{}", text(&second));
-    assert_eq!(std::fs::read(&stable).unwrap(), std::fs::read(&running).unwrap());
+    assert_eq!(
+        std::fs::read(&stable).unwrap(),
+        std::fs::read(&running).unwrap()
+    );
 
     // Running the stable copy itself changes nothing.
     let third = env.run(&stable, &["daemon", "install-exe"], &[]);
     assert!(third.status.success(), "{}", text(&third));
-    assert!(text(&third).contains("Already in place"), "{}", text(&third));
+    assert!(
+        text(&third).contains("Already in place"),
+        "{}",
+        text(&third)
+    );
 
     // No staging or backup file is left behind.
     let leftovers: Vec<String> = std::fs::read_dir(&env.bin)
@@ -116,7 +130,8 @@ impl Drop for TaskGuard {
 
 #[cfg(windows)]
 fn ps(env: &Env, args: &[&str]) -> Output {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install-daemon-task.ps1");
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install-daemon-task.ps1");
     Command::new("powershell")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(script)
@@ -140,7 +155,10 @@ fn the_task_can_be_repointed_at_a_replaced_executable() {
     let doctor_env = [("MEMB_DAEMON_TASK_NAME", name.as_str())];
 
     let first = env.copy_of_memb("first");
-    let reg = ps(&env, &["-ExePath", first.to_str().unwrap(), "-TaskName", &name]);
+    let reg = ps(
+        &env,
+        &["-ExePath", first.to_str().unwrap(), "-TaskName", &name],
+    );
     assert!(reg.status.success(), "{}", text(&reg));
     let doctor = text(&env.run(&first, &["doctor"], &doctor_env));
     assert!(doctor.contains("ok   scheduled task:"), "{doctor}");
@@ -149,8 +167,14 @@ fn the_task_can_be_repointed_at_a_replaced_executable() {
     std::fs::remove_file(&first).unwrap();
     let probe = env.copy_of_memb("probe");
     let doctor = text(&env.run(&probe, &["doctor"], &doctor_env));
-    assert!(doctor.contains("warn scheduled task:") && doctor.contains("does not exist"), "{doctor}");
-    assert!(doctor.contains("daemon install-exe") && doctor.contains("-Repoint"), "the warning names the fix: {doctor}");
+    assert!(
+        doctor.contains("warn scheduled task:") && doctor.contains("does not exist"),
+        "{doctor}"
+    );
+    assert!(
+        doctor.contains("daemon install-exe") && doctor.contains("-Repoint"),
+        "the warning names the fix: {doctor}"
+    );
 
     // Fix: stable copy, then re-point (the default -ExePath is the stable copy).
     let installed = env.run(&probe, &["daemon", "install-exe"], &[]);
@@ -160,7 +184,12 @@ fn the_task_can_be_repointed_at_a_replaced_executable() {
     assert!(repoint.status.success(), "{}", text(&repoint));
     let doctor = text(&env.run(&stable, &["doctor"], &doctor_env));
     assert!(doctor.contains("ok   scheduled task:"), "{doctor}");
-    assert!(doctor.to_lowercase().contains(&stable.to_string_lossy().to_lowercase()), "{doctor}");
+    assert!(
+        doctor
+            .to_lowercase()
+            .contains(&stable.to_string_lossy().to_lowercase()),
+        "{doctor}"
+    );
 
     // -Repoint refuses a task that does not exist.
     let none = ps(&env, &["-Repoint", "-TaskName", &format!("{name}Missing")]);

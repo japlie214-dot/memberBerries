@@ -54,38 +54,155 @@ impl Rng {
 
 /// (keyword, title, description)
 const TOPICS: [(&str, &str, &str); 24] = [
-    ("billing", "Billing service", "Invoicing, payments and ledger entries for customers"),
-    ("search", "Search platform", "Indexing, ranking and query handling for the product catalogue"),
-    ("identity", "Identity management", "Sign-in, sessions and access control for staff and customers"),
-    ("notify", "Notification hub", "Email, text message and push delivery to users"),
-    ("ingest", "Data ingestion", "Collecting events and files from partner systems"),
-    ("reporting", "Reporting suite", "Dashboards, scheduled exports and analytics"),
-    ("inventory", "Inventory tracking", "Stock levels, warehouses and replenishment"),
-    ("shipping", "Shipping logistics", "Carriers, labels and delivery tracking"),
-    ("checkout", "Checkout flow", "Cart, promotions and order placement"),
-    ("catalog", "Product catalogue", "Listings, pricing and images"),
-    ("mobile", "Mobile app", "iOS and Android clients and release trains"),
-    ("frontend", "Web frontend", "Browser application, rendering and static assets"),
-    ("edge", "Content delivery", "Edge caching, certificates and routing"),
-    ("database", "Database operations", "Replication, migrations and tuning"),
-    ("pipeline", "Build pipeline", "Continuous integration, artifacts and releases"),
+    (
+        "billing",
+        "Billing service",
+        "Invoicing, payments and ledger entries for customers",
+    ),
+    (
+        "search",
+        "Search platform",
+        "Indexing, ranking and query handling for the product catalogue",
+    ),
+    (
+        "identity",
+        "Identity management",
+        "Sign-in, sessions and access control for staff and customers",
+    ),
+    (
+        "notify",
+        "Notification hub",
+        "Email, text message and push delivery to users",
+    ),
+    (
+        "ingest",
+        "Data ingestion",
+        "Collecting events and files from partner systems",
+    ),
+    (
+        "reporting",
+        "Reporting suite",
+        "Dashboards, scheduled exports and analytics",
+    ),
+    (
+        "inventory",
+        "Inventory tracking",
+        "Stock levels, warehouses and replenishment",
+    ),
+    (
+        "shipping",
+        "Shipping logistics",
+        "Carriers, labels and delivery tracking",
+    ),
+    (
+        "checkout",
+        "Checkout flow",
+        "Cart, promotions and order placement",
+    ),
+    (
+        "catalog",
+        "Product catalogue",
+        "Listings, pricing and images",
+    ),
+    (
+        "mobile",
+        "Mobile app",
+        "iOS and Android clients and release trains",
+    ),
+    (
+        "frontend",
+        "Web frontend",
+        "Browser application, rendering and static assets",
+    ),
+    (
+        "edge",
+        "Content delivery",
+        "Edge caching, certificates and routing",
+    ),
+    (
+        "database",
+        "Database operations",
+        "Replication, migrations and tuning",
+    ),
+    (
+        "pipeline",
+        "Build pipeline",
+        "Continuous integration, artifacts and releases",
+    ),
     ("observe", "Observability", "Metrics, tracing and alerting"),
-    ("secrets", "Secrets handling", "Keys, rotation and vault access"),
-    ("payroll", "Payroll processing", "Salaries, deductions and tax filing"),
-    ("hiring", "Recruiting process", "Candidates, interviews and offers"),
-    ("support", "Customer support", "Tickets, chat and escalation"),
-    ("ranking", "Recommendation engine", "Models, features and ranking experiments"),
-    ("fraud", "Fraud detection", "Risk scores, rules and manual review"),
-    ("compliance", "Compliance reviews", "Policies, audits and data protection"),
+    (
+        "secrets",
+        "Secrets handling",
+        "Keys, rotation and vault access",
+    ),
+    (
+        "payroll",
+        "Payroll processing",
+        "Salaries, deductions and tax filing",
+    ),
+    (
+        "hiring",
+        "Recruiting process",
+        "Candidates, interviews and offers",
+    ),
+    (
+        "support",
+        "Customer support",
+        "Tickets, chat and escalation",
+    ),
+    (
+        "ranking",
+        "Recommendation engine",
+        "Models, features and ranking experiments",
+    ),
+    (
+        "fraud",
+        "Fraud detection",
+        "Risk scores, rules and manual review",
+    ),
+    (
+        "compliance",
+        "Compliance reviews",
+        "Policies, audits and data protection",
+    ),
     ("fleet", "Vehicle fleet", "Trucks, maintenance and routes"),
 ];
 
 const PARTS: [&str; 24] = [
-    "router", "indexer", "assembler", "dispatcher", "aggregator", "translator", "resolver", "collector", "planner", "tracker", "renderer",
-    "synchroniser", "broker", "scanner", "mapper", "loader", "splitter", "balancer", "recorder", "analyser", "importer", "composer", "monitor", "allocator",
+    "router",
+    "indexer",
+    "assembler",
+    "dispatcher",
+    "aggregator",
+    "translator",
+    "resolver",
+    "collector",
+    "planner",
+    "tracker",
+    "renderer",
+    "synchroniser",
+    "broker",
+    "scanner",
+    "mapper",
+    "loader",
+    "splitter",
+    "balancer",
+    "recorder",
+    "analyser",
+    "importer",
+    "composer",
+    "monitor",
+    "allocator",
 ];
 
-const GENERIC: [&str; 6] = ["the queue", "the cache", "the scheduler", "the exporter", "the validator", "the gateway"];
+const GENERIC: [&str; 6] = [
+    "the queue",
+    "the cache",
+    "the scheduler",
+    "the exporter",
+    "the validator",
+    "the gateway",
+];
 
 /// (name, fact form, claim form, question form); `{c}` is the component.
 const CONCEPTS: [(&str, &str, &str, &str); 20] = [
@@ -113,12 +230,30 @@ const CONCEPTS: [(&str, &str, &str, &str); 20] = [
 
 /// (claim prefix, question prefix)
 const CIRCUMSTANCES: [(&str, &str); 6] = [
-    ("During the March incident review", "what did the March incident review show about"),
-    ("In last quarter's load test", "what did last quarter's load test show about"),
-    ("After the database migration", "what did the database migration reveal about"),
-    ("In the security audit", "what did the security audit find about"),
-    ("During the holiday sale", "what happened during the holiday sale regarding"),
-    ("In the disaster recovery drill", "what did the disaster recovery drill show about"),
+    (
+        "During the March incident review",
+        "what did the March incident review show about",
+    ),
+    (
+        "In last quarter's load test",
+        "what did last quarter's load test show about",
+    ),
+    (
+        "After the database migration",
+        "what did the database migration reveal about",
+    ),
+    (
+        "In the security audit",
+        "what did the security audit find about",
+    ),
+    (
+        "During the holiday sale",
+        "what happened during the holiday sale regarding",
+    ),
+    (
+        "In the disaster recovery drill",
+        "what did the disaster recovery drill show about",
+    ),
 ];
 
 const OFF_TOPIC: [&str; 20] = [
@@ -146,11 +281,15 @@ const OFF_TOPIC: [&str; 20] = [
 
 fn cap_first(s: &str) -> String {
     let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
 }
 fn lc_first(s: &str) -> String {
     let mut c = s.chars();
-    c.next().map(|f| f.to_lowercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    c.next()
+        .map(|f| f.to_lowercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -189,8 +328,16 @@ struct Graph {
 
 impl Graph {
     fn edge(&mut self, from: usize, to: usize, label: &'static str, both: bool) {
-        self.adj[from].push(Edge { peer: to, dir: if both { Dir::Both } else { Dir::Out }, label });
-        self.adj[to].push(Edge { peer: from, dir: if both { Dir::Both } else { Dir::In }, label });
+        self.adj[from].push(Edge {
+            peer: to,
+            dir: if both { Dir::Both } else { Dir::Out },
+            label,
+        });
+        self.adj[to].push(Edge {
+            peer: from,
+            dir: if both { Dir::Both } else { Dir::In },
+            label,
+        });
     }
 }
 
@@ -202,17 +349,40 @@ struct Query {
     oracle: (Vec<&'static str>, usize),
 }
 
-const CLASSES: [&str; 8] = ["fact", "claim", "claimlike", "topic", "hint", "hint2", "needs", "related"];
+const CLASSES: [&str; 8] = [
+    "fact",
+    "claim",
+    "claimlike",
+    "topic",
+    "hint",
+    "hint2",
+    "needs",
+    "related",
+];
 
 fn build_graph(rng: &mut Rng) -> (Graph, Vec<Query>) {
-    let mut g = Graph { nodes: vec![], adj: vec![], topics: vec![], facts_of: vec![] };
+    let mut g = Graph {
+        nodes: vec![],
+        adj: vec![],
+        topics: vec![],
+        facts_of: vec![],
+    };
     let push = |g: &mut Graph, n: Node| -> usize {
         g.nodes.push(n);
         g.adj.push(vec![]);
         g.nodes.len() - 1
     };
     for (i, (_, title, desc)) in TOPICS.iter().enumerate() {
-        let ix = push(&mut g, Node { form: Form::Topic, title: (*title).into(), desc: (*desc).into(), parents: vec![], topic: i });
+        let ix = push(
+            &mut g,
+            Node {
+                form: Form::Topic,
+                title: (*title).into(),
+                desc: (*desc).into(),
+                parents: vec![],
+                topic: i,
+            },
+        );
         g.topics.push(ix);
         g.facts_of.push(vec![]);
     }
@@ -238,7 +408,16 @@ fn build_graph(rng: &mut Rng) -> (Graph, Vec<Query>) {
             for c in cs.iter().take(2) {
                 let (name, fact, _, _) = CONCEPTS[*c];
                 let tix = g.topics[t];
-                let ix = push(&mut g, Node { form: Form::Fact, title: format!("{comp} {name}"), desc: cap_first(&fact.replace("{c}", &comp)), parents: vec![tix], topic: t });
+                let ix = push(
+                    &mut g,
+                    Node {
+                        form: Form::Fact,
+                        title: format!("{comp} {name}"),
+                        desc: cap_first(&fact.replace("{c}", &comp)),
+                        parents: vec![tix],
+                        topic: t,
+                    },
+                );
                 fact_meta.push((ix, comp.clone(), *c, false));
             }
         }
@@ -246,7 +425,16 @@ fn build_graph(rng: &mut Rng) -> (Graph, Vec<Query>) {
             let c = pair_concepts[t / 2][gi];
             let (name, fact, _, _) = CONCEPTS[c];
             let tix = g.topics[t];
-            let ix = push(&mut g, Node { form: Form::Fact, title: format!("{} {name}", generic.trim_start_matches("the ")), desc: cap_first(&fact.replace("{c}", generic)), parents: vec![tix], topic: t });
+            let ix = push(
+                &mut g,
+                Node {
+                    form: Form::Fact,
+                    title: format!("{} {name}", generic.trim_start_matches("the ")),
+                    desc: cap_first(&fact.replace("{c}", generic)),
+                    parents: vec![tix],
+                    topic: t,
+                },
+            );
             fact_meta.push((ix, (*generic).to_string(), c, true));
         }
     }
@@ -264,7 +452,16 @@ fn build_graph(rng: &mut Rng) -> (Graph, Vec<Query>) {
             let (name, _, claim, _) = CONCEPTS[*c];
             let desc = format!("{}, {}.", CIRCUMSTANCES[*k].0, claim.replace("{c}", comp));
             let topic = g.nodes[*fix].topic;
-            let ix = push(&mut g, Node { form: Form::Claim, title: format!("{comp} {name} evidence"), desc, parents: vec![*fix], topic });
+            let ix = push(
+                &mut g,
+                Node {
+                    form: Form::Claim,
+                    title: format!("{comp} {name} evidence"),
+                    desc,
+                    parents: vec![*fix],
+                    topic,
+                },
+            );
             claim_meta.push((ix, *fix, *k));
         }
     }
@@ -280,12 +477,20 @@ fn build_graph(rng: &mut Rng) -> (Graph, Vec<Query>) {
     // fact -> fact (needs), within a topic, between specific components; some have a reverse dependant
     let mut needs: Vec<(usize, usize)> = vec![]; // (A, B): A needs B
     for t in 0..TOPICS.len() {
-        let specific: Vec<usize> = fact_meta.iter().filter(|(ix, _, _, is_generic)| !is_generic && g.nodes[*ix].topic == t).map(|(ix, ..)| *ix).collect();
+        let specific: Vec<usize> = fact_meta
+            .iter()
+            .filter(|(ix, _, _, is_generic)| !is_generic && g.nodes[*ix].topic == t)
+            .map(|(ix, ..)| *ix)
+            .collect();
         let comp_of = |ix: usize| fact_meta.iter().find(|m| m.0 == ix).unwrap().1.clone();
         let mut order = specific.clone();
         rng.shuffle(&mut order);
         for a in order.iter().take(3) {
-            let mut pool: Vec<usize> = specific.iter().copied().filter(|x| comp_of(*x) != comp_of(*a)).collect();
+            let mut pool: Vec<usize> = specific
+                .iter()
+                .copied()
+                .filter(|x| comp_of(*x) != comp_of(*a))
+                .collect();
             rng.shuffle(&mut pool);
             let b = pool[0];
             g.edge(*a, b, "needs", false);
@@ -305,22 +510,41 @@ fn build_graph(rng: &mut Rng) -> (Graph, Vec<Query>) {
 
     // queries
     let mut qs: Vec<Query> = vec![];
-    let specific_facts: Vec<&(usize, String, usize, bool)> = fact_meta.iter().filter(|m| !m.3).collect();
-    let generic_facts: Vec<&(usize, String, usize, bool)> = fact_meta.iter().filter(|m| m.3).collect();
+    let specific_facts: Vec<&(usize, String, usize, bool)> =
+        fact_meta.iter().filter(|m| !m.3).collect();
+    let generic_facts: Vec<&(usize, String, usize, bool)> =
+        fact_meta.iter().filter(|m| m.3).collect();
     let mut sf: Vec<usize> = (0..specific_facts.len()).collect();
     rng.shuffle(&mut sf);
     for i in sf.iter().take(60) {
         let (fix, comp, c, _) = specific_facts[*i];
-        qs.push(Query { class: "fact", text: CONCEPTS[*c].3.replace("{c}", comp), rel: [*fix].into(), oracle: (vec![], 1) });
+        qs.push(Query {
+            class: "fact",
+            text: CONCEPTS[*c].3.replace("{c}", comp),
+            rel: [*fix].into(),
+            oracle: (vec![], 1),
+        });
     }
     // a specific claim: the question names the circumstance
-    let specific_claims: Vec<&(usize, usize, usize)> = claim_meta.iter().filter(|(_, f, _)| !fact_meta.iter().find(|m| m.0 == *f).unwrap().3).collect();
+    let specific_claims: Vec<&(usize, usize, usize)> = claim_meta
+        .iter()
+        .filter(|(_, f, _)| !fact_meta.iter().find(|m| m.0 == *f).unwrap().3)
+        .collect();
     let mut sc: Vec<usize> = (0..specific_claims.len()).collect();
     rng.shuffle(&mut sc);
     for i in sc.iter().take(60) {
         let (cix, fix, k) = specific_claims[*i];
         let m = fact_meta.iter().find(|m| m.0 == *fix).unwrap();
-        qs.push(Query { class: "claim", text: format!("{} {}", CIRCUMSTANCES[*k].1, CONCEPTS[m.2].3.replace("{c}", &m.1)), rel: [*cix].into(), oracle: (vec![], 1) });
+        qs.push(Query {
+            class: "claim",
+            text: format!(
+                "{} {}",
+                CIRCUMSTANCES[*k].1,
+                CONCEPTS[m.2].3.replace("{c}", &m.1)
+            ),
+            rel: [*cix].into(),
+            oracle: (vec![], 1),
+        });
     }
     // a claim-like statement, the answer is the fact it backs
     rng.shuffle(&mut sc);
@@ -328,13 +552,29 @@ fn build_graph(rng: &mut Rng) -> (Graph, Vec<Query>) {
         let (_, fix, _) = specific_claims[*i];
         let m = fact_meta.iter().find(|m| m.0 == *fix).unwrap();
         let statement = CONCEPTS[m.2].2.replace("{c}", &m.1);
-        qs.push(Query { class: "claimlike", text: format!("is it true that {statement}"), rel: [*fix].into(), oracle: (vec!["backs"], 1) });
+        qs.push(Query {
+            class: "claimlike",
+            text: format!("is it true that {statement}"),
+            rel: [*fix].into(),
+            oracle: (vec!["backs"], 1),
+        });
     }
     // everything about a topic
+    #[allow(clippy::needless_range_loop)] // t indexes facts_of, topics and TOPICS alike
     for t in 0..TOPICS.len() {
         let rel: BTreeSet<usize> = g.facts_of[t].iter().copied().chain([g.topics[t]]).collect();
-        qs.push(Query { class: "topic", text: format!("what do we know about {}", lc_first(TOPICS[t].1)), rel: rel.clone(), oracle: (vec!["about"], 1) });
-        qs.push(Query { class: "topic", text: format!("tell me about {}", TOPICS[t].2.to_lowercase()), rel, oracle: (vec!["about"], 1) });
+        qs.push(Query {
+            class: "topic",
+            text: format!("what do we know about {}", lc_first(TOPICS[t].1)),
+            rel: rel.clone(),
+            oracle: (vec!["about"], 1),
+        });
+        qs.push(Query {
+            class: "topic",
+            text: format!("tell me about {}", TOPICS[t].2.to_lowercase()),
+            rel,
+            oracle: (vec!["about"], 1),
+        });
     }
     // the same behaviour in two topics: only the topic tells them apart
     let mut gf: Vec<usize> = (0..generic_facts.len()).collect();
@@ -343,31 +583,71 @@ fn build_graph(rng: &mut Rng) -> (Graph, Vec<Query>) {
         let (fix, comp, c, _) = generic_facts[*i];
         let t = g.nodes[*fix].topic;
         let place = format!("{comp} in the {}", TOPICS[t].1.to_lowercase());
-        qs.push(Query { class: "hint", text: CONCEPTS[*c].3.replace("{c}", &place), rel: [*fix].into(), oracle: (vec!["about"], 1) });
+        qs.push(Query {
+            class: "hint",
+            text: CONCEPTS[*c].3.replace("{c}", &place),
+            rel: [*fix].into(),
+            oracle: (vec!["about"], 1),
+        });
     }
     for i in gf.iter().skip(60).take(30) {
         let (fix, comp, c, _) = generic_facts[*i];
         let t = g.nodes[*fix].topic;
         let words: Vec<&str> = TOPICS[t].2.split_whitespace().take(2).collect();
-        let place = format!("{comp} in the {} area", words.join(" ").replace(',', "").to_lowercase());
-        qs.push(Query { class: "hint2", text: CONCEPTS[*c].3.replace("{c}", &place), rel: [*fix].into(), oracle: (vec!["about"], 1) });
+        let place = format!(
+            "{comp} in the {} area",
+            words.join(" ").replace(',', "").to_lowercase()
+        );
+        qs.push(Query {
+            class: "hint2",
+            text: CONCEPTS[*c].3.replace("{c}", &place),
+            rel: [*fix].into(),
+            oracle: (vec!["about"], 1),
+        });
     }
     // structure-only: what does A need (the text of B is unrelated to the question)
     let mut nq: Vec<usize> = (0..needs.len()).collect();
     rng.shuffle(&mut nq);
     for i in nq.iter().take(40) {
         let (a, b) = needs[*i];
-        qs.push(Query { class: "needs", text: format!("what does {} need first", g.nodes[a].title), rel: [b].into(), oracle: (vec!["needs"], 1) });
+        qs.push(Query {
+            class: "needs",
+            text: format!("what does {} need first", g.nodes[a].title),
+            rel: [b].into(),
+            oracle: (vec!["needs"], 1),
+        });
     }
     // related topics
+    #[allow(clippy::needless_range_loop)] // t is also the number the partners are computed from
     for t in 0..TOPICS.len() {
-        let partners = [(t + 5) % TOPICS.len(), (t + TOPICS.len() - 5) % TOPICS.len()];
-        let rel: BTreeSet<usize> = partners.iter().flat_map(|p| g.facts_of[*p].iter().copied().chain([g.topics[*p]])).collect();
-        qs.push(Query { class: "related", text: format!("what is related to {}", lc_first(TOPICS[t].1)), rel: rel.clone(), oracle: (vec!["related", "about"], 2) });
-        qs.push(Query { class: "related", text: format!("which other areas connect to {}", lc_first(TOPICS[t].1)), rel, oracle: (vec!["related", "about"], 2) });
+        let partners = [
+            (t + 5) % TOPICS.len(),
+            (t + TOPICS.len() - 5) % TOPICS.len(),
+        ];
+        let rel: BTreeSet<usize> = partners
+            .iter()
+            .flat_map(|p| g.facts_of[*p].iter().copied().chain([g.topics[*p]]))
+            .collect();
+        qs.push(Query {
+            class: "related",
+            text: format!("what is related to {}", lc_first(TOPICS[t].1)),
+            rel: rel.clone(),
+            oracle: (vec!["related", "about"], 2),
+        });
+        qs.push(Query {
+            class: "related",
+            text: format!("which other areas connect to {}", lc_first(TOPICS[t].1)),
+            rel,
+            oracle: (vec!["related", "about"], 2),
+        });
     }
     for q in OFF_TOPIC {
-        qs.push(Query { class: "offtopic", text: q.to_string(), rel: BTreeSet::new(), oracle: (vec![], 1) });
+        qs.push(Query {
+            class: "offtopic",
+            text: q.to_string(),
+            rel: BTreeSet::new(),
+            oracle: (vec![], 1),
+        });
     }
     (g, qs)
 }
@@ -425,9 +705,15 @@ fn augmented(g: &Graph, ix: usize, aug: Aug) -> String {
     }
     for e in edges {
         match (e.dir, aug) {
-            (Dir::Out | Dir::Both, Aug::OrderedNoLabel) | (Dir::In, Aug::OrderedNoLabel) => parts.push(g.nodes[e.peer].title.clone()),
-            (Dir::Out | Dir::Both, _) => parts.push(format!("{} {}", e.label, g.nodes[e.peer].title)),
-            (Dir::In, Aug::All | Aug::Ordered) => parts.push(format!("{} {} it", g.nodes[e.peer].title, e.label)),
+            (Dir::Out | Dir::Both, Aug::OrderedNoLabel) | (Dir::In, Aug::OrderedNoLabel) => {
+                parts.push(g.nodes[e.peer].title.clone())
+            }
+            (Dir::Out | Dir::Both, _) => {
+                parts.push(format!("{} {}", e.label, g.nodes[e.peer].title))
+            }
+            (Dir::In, Aug::All | Aug::Ordered) => {
+                parts.push(format!("{} {} it", g.nodes[e.peer].title, e.label))
+            }
             _ => {}
         }
     }
@@ -467,14 +753,31 @@ fn build_variant(name: &'static str, g: &Graph, aug: Aug, model: &GemmaEmbedder)
     for (ix, n) in g.nodes.iter().enumerate() {
         let desc = augmented(g, ix, aug);
         let parents: Vec<u64> = n.parents.iter().map(|p| ids[*p]).collect();
-        let id = store.remember(Draft { title: n.title.clone(), desc: desc.clone(), form: n.form, edges: edges_to(&parents), properties: BTreeMap::new() }).unwrap().id;
+        let id = store
+            .remember(Draft {
+                title: n.title.clone(),
+                desc: desc.clone(),
+                form: n.form,
+                edges: edges_to(&parents),
+                properties: BTreeMap::new(),
+            })
+            .unwrap()
+            .id;
         ids.push(id);
         ix_of.insert(id, ix);
         text_bytes += n.title.len() + desc.len();
         // every node is embedded (the T062 decision), topics included
         docs.push((id, embed_doc(model, &n.title, &desc)));
     }
-    Variant { name, store, root, ids, ix_of, docs, text_bytes }
+    Variant {
+        name,
+        store,
+        root,
+        ids,
+        ix_of,
+        docs,
+        text_bytes,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -482,8 +785,19 @@ fn build_variant(name: &'static str, g: &Graph, aug: Aug, model: &GemmaEmbedder)
 
 /// The shipped scoring: top-10 lexical and top-10 vector hits fused by `fuse_scores`.
 fn base_scores(v: &Variant, text: &str, qv: &QuantizedVec) -> BTreeMap<u64, f64> {
-    let lexical: Vec<(u64, f64)> = v.store.search_lexical_scored(text, 10).unwrap().into_iter().map(|(id, s)| (v.ix_of[&id] as u64, s)).collect();
-    let mut vs: Vec<(f32, usize)> = v.docs.iter().map(|(id, nv)| (qv.cosine(nv), v.ix_of[id])).filter(|(s, _)| *s > FLOOR).collect();
+    let lexical: Vec<(u64, f64)> = v
+        .store
+        .search_lexical_scored(text, 10)
+        .unwrap()
+        .into_iter()
+        .map(|(id, s)| (v.ix_of[&id] as u64, s))
+        .collect();
+    let mut vs: Vec<(f32, usize)> = v
+        .docs
+        .iter()
+        .map(|(id, nv)| (qv.cosine(nv), v.ix_of[id]))
+        .filter(|(s, _)| *s > FLOOR)
+        .collect();
     vs.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     vs.truncate(10);
     let vectors: Vec<(u64, f32)> = vs.into_iter().map(|(s, ix)| (ix as u64, s)).collect();
@@ -508,7 +822,17 @@ struct Prop {
 
 impl Prop {
     fn undirected(w: f64, adds: bool) -> Prop {
-        Prop { w_out: w, w_in: w, w_both: w, depth: 1, decay: 0.5, adds, fill: false, boost: false, follow: None }
+        Prop {
+            w_out: w,
+            w_in: w,
+            w_both: w,
+            depth: 1,
+            decay: 0.5,
+            adds,
+            fill: false,
+            boost: false,
+            follow: None,
+        }
     }
 }
 
@@ -531,7 +855,8 @@ fn ranked(base: &BTreeMap<u64, f64>, g: &Graph, p: Option<&Prop>) -> Vec<usize> 
                         Dir::Both => p.w_both,
                     };
                     if w > 0.0 {
-                        *next.entry(e.peer).or_default() += w * s * if hop > 1 { p.decay } else { 1.0 };
+                        *next.entry(e.peer).or_default() +=
+                            w * s * if hop > 1 { p.decay } else { 1.0 };
                     }
                 }
             }
@@ -557,7 +882,8 @@ fn ranked(base: &BTreeMap<u64, f64>, g: &Graph, p: Option<&Prop>) -> Vec<usize> 
     let cands = sort(total);
     if p.is_some_and(|p| p.fill) {
         let mut out: Vec<usize> = cands.iter().take(SEED_K).map(|(i, _)| *i).collect();
-        let mut rest: BTreeMap<usize, f64> = cands.iter().skip(SEED_K).map(|(i, s)| (*i, *s)).collect();
+        let mut rest: BTreeMap<usize, f64> =
+            cands.iter().skip(SEED_K).map(|(i, s)| (*i, *s)).collect();
         for (i, s) in extra {
             *rest.entry(i).or_default() += s;
         }
@@ -584,7 +910,12 @@ fn production_shape(list: &[usize], g: &Graph) -> Vec<usize> {
                 }
             }
             Form::Fact => {
-                let kids: Vec<usize> = g.adj[s].iter().filter(|e| e.label == "backs" && e.dir == Dir::In).map(|e| e.peer).take(CLAIMS_PER_FACT).collect();
+                let kids: Vec<usize> = g.adj[s]
+                    .iter()
+                    .filter(|e| e.label == "backs" && e.dir == Dir::In)
+                    .map(|e| e.peer)
+                    .take(CLAIMS_PER_FACT)
+                    .collect();
                 for k in kids {
                     if out.len() < PROD_MAX && !out.contains(&k) {
                         out.push(k);
@@ -604,11 +935,24 @@ fn metrics(list: &[usize], prod: &[usize], rel: &BTreeSet<usize>) -> [f64; 6] {
     let hits = |k: usize| list.iter().take(k).filter(|i| rel.contains(i)).count() as f64;
     let r5 = hits(5) / rel.len().min(5) as f64;
     let r10 = hits(10) / rel.len().min(10) as f64;
-    let mrr = list.iter().take(10).position(|i| rel.contains(i)).map_or(0.0, |p| 1.0 / (p as f64 + 1.0));
-    let dcg: f64 = list.iter().take(10).enumerate().filter(|(_, i)| rel.contains(i)).map(|(p, _)| 1.0 / (p as f64 + 2.0).log2()).sum();
-    let idcg: f64 = (0..rel.len().min(10)).map(|p| 1.0 / (p as f64 + 2.0).log2()).sum();
+    let mrr = list
+        .iter()
+        .take(10)
+        .position(|i| rel.contains(i))
+        .map_or(0.0, |p| 1.0 / (p as f64 + 1.0));
+    let dcg: f64 = list
+        .iter()
+        .take(10)
+        .enumerate()
+        .filter(|(_, i)| rel.contains(i))
+        .map(|(p, _)| 1.0 / (p as f64 + 2.0).log2())
+        .sum();
+    let idcg: f64 = (0..rel.len().min(10))
+        .map(|p| 1.0 / (p as f64 + 2.0).log2())
+        .sum();
     let r8 = hits(PROD_MAX) / rel.len().min(PROD_MAX) as f64;
-    let p8 = prod.iter().filter(|i| rel.contains(i)).count() as f64 / rel.len().min(PROD_MAX) as f64;
+    let p8 =
+        prod.iter().filter(|i| rel.contains(i)).count() as f64 / rel.len().min(PROD_MAX) as f64;
     [r5, r10, mrr, dcg / idcg, r8, p8]
 }
 
@@ -617,13 +961,24 @@ struct Prepared {
 }
 
 fn prepare(v: &Variant, qs: &[Query], qvs: &[QuantizedVec]) -> Prepared {
-    Prepared { base: qs.iter().zip(qvs).map(|(q, qv)| base_scores(v, &q.text, qv)).collect() }
+    Prepared {
+        base: qs
+            .iter()
+            .zip(qvs)
+            .map(|(q, qv)| base_scores(v, &q.text, qv))
+            .collect(),
+    }
 }
 
 type Row = BTreeMap<&'static str, [f64; 6]>; // class -> mean metrics
 
 /// `prop_for` may depend on the query (the oracle follow list).
-fn evaluate(g: &Graph, qs: &[Query], prep: &Prepared, prop_for: &dyn Fn(&Query) -> Option<Prop>) -> (Row, f64) {
+fn evaluate(
+    g: &Graph,
+    qs: &[Query],
+    prep: &Prepared,
+    prop_for: &dyn Fn(&Query) -> Option<Prop>,
+) -> (Row, f64) {
     let mut acc: BTreeMap<&'static str, ([f64; 6], f64)> = BTreeMap::new();
     let mut off_results: (f64, f64) = (0.0, 0.0);
     for (q, base) in qs.iter().zip(&prep.base) {
@@ -637,12 +992,20 @@ fn evaluate(g: &Graph, qs: &[Query], prep: &Prepared, prop_for: &dyn Fn(&Query) 
         }
         let m = metrics(&list, &prod, &q.rel);
         let e = acc.entry(q.class).or_default();
-        for i in 0..6 {
-            e.0[i] += m[i];
+        for (slot, v) in e.0.iter_mut().zip(m.iter()) {
+            *slot += *v;
         }
         e.1 += 1.0;
     }
-    let row = acc.into_iter().map(|(c, (s, n))| (c, [s[0] / n, s[1] / n, s[2] / n, s[3] / n, s[4] / n, s[5] / n])).collect();
+    let row = acc
+        .into_iter()
+        .map(|(c, (s, n))| {
+            (
+                c,
+                [s[0] / n, s[1] / n, s[2] / n, s[3] / n, s[4] / n, s[5] / n],
+            )
+        })
+        .collect();
     (row, off_results.0 / off_results.1.max(1.0))
 }
 
@@ -652,12 +1015,33 @@ fn macro_mean(row: &Row, k: usize) -> f64 {
 
 /// The bench's baseline ranker must equal the shipped search on every query, or the layers are
 /// measured against something that is not the product.
-fn assert_baseline_matches_shipped(g: &Graph, qs: &[Query], qvs: &[QuantizedVec], v0: &Variant) -> usize {
+fn assert_baseline_matches_shipped(
+    g: &Graph,
+    qs: &[Query],
+    qvs: &[QuantizedVec],
+    v0: &Variant,
+) -> usize {
     let mut same = 0;
     for (q, qv) in qs.iter().zip(qvs) {
-        let real: Vec<usize> = hybrid_search_with(&v0.store, &q.text, Some(qv), &v0.docs, 10, FLOOR, &FusionParams::default()).unwrap().into_iter().map(|n| v0.ix_of[&n.id]).collect();
+        let real: Vec<usize> = hybrid_search_with(
+            &v0.store,
+            &q.text,
+            Some(qv),
+            &v0.docs,
+            10,
+            FLOOR,
+            &FusionParams::default(),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|n| v0.ix_of[&n.id])
+        .collect();
         let mine = ranked(&base_scores(v0, &q.text, qv), g, None);
-        assert!(real.iter().take(mine.len()).eq(mine.iter()), "baseline differs from the shipped search on {:?}: {real:?} against {mine:?}", q.text);
+        assert!(
+            real.iter().take(mine.len()).eq(mine.iter()),
+            "baseline differs from the shipped search on {:?}: {real:?} against {mine:?}",
+            q.text
+        );
         same += 1;
     }
     same
@@ -673,7 +1057,10 @@ fn edge_aware_search_spike() {
     macro_rules! line {
         ($($arg:tt)*) => {{ let l = format!($($arg)*); println!("{l}"); let _ = writeln!(report, "{l}"); }};
     }
-    let seed: u64 = std::env::var("MEMB_BENCH_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0x7066_0001);
+    let seed: u64 = std::env::var("MEMB_BENCH_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0x7066_0001);
     let (g, qs) = build_graph(&mut Rng(seed));
     let (g2, qs2) = build_graph(&mut Rng(seed));
     let (hash, hash2) = (corpus_hash(&g, &qs), corpus_hash(&g2, &qs2));
@@ -690,9 +1077,18 @@ fn edge_aware_search_spike() {
         g.adj.iter().flatten().filter(|e| e.label == "backs" && e.dir == Dir::Out).count(),
         g.adj.iter().flatten().filter(|e| e.label == "needs" && e.dir == Dir::Out).count(),
         g.adj.iter().flatten().filter(|e| e.label == "related").count() / 2);
-    line!("Queries: {}.", per_class.iter().map(|(c, n)| format!("{c} {n}")).collect::<Vec<_>>().join(", "));
+    line!(
+        "Queries: {}.",
+        per_class
+            .iter()
+            .map(|(c, n)| format!("{c} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
 
-    let model = GemmaEmbedder::new(PathBuf::from(std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR")));
+    let model = GemmaEmbedder::new(PathBuf::from(
+        std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR"),
+    ));
     let t0 = Instant::now();
     let qvs: Vec<QuantizedVec> = qs.iter().map(|q| embed_query(&model, &q.text)).collect();
     let v0 = build_variant("plain", &g, Aug::None, &model);
@@ -705,7 +1101,12 @@ fn edge_aware_search_spike() {
     let same = assert_baseline_matches_shipped(&g, &qs, &qvs, &v0);
     line!("\nBaseline check (asserted): the layered ranker with no layer matches the ranked seeds of `hybrid_search_with` (compared over the length of the ranker's list; the shipped call may append expansion after fewer than ten seeds) on {same} of {} queries.", qs.len());
 
-    let (p0, p1, p2, p3) = (prepare(&v0, &qs, &qvs), prepare(&v1, &qs, &qvs), prepare(&v2, &qs, &qvs), prepare(&v3, &qs, &qvs));
+    let (p0, p1, p2, p3) = (
+        prepare(&v0, &qs, &qvs),
+        prepare(&v1, &qs, &qvs),
+        prepare(&v2, &qs, &qvs),
+        prepare(&v3, &qs, &qvs),
+    );
 
     let header = |title: &str| {
         format!("\n### {title}\n\n| class (n) | r@5 | r@10 | MRR | nDCG@10 | r@8 of the list | answer in today's 8 |\n|---|---|---|---|---|---|---|")
@@ -715,12 +1116,50 @@ fn edge_aware_search_spike() {
         for c in CLASSES {
             let r = row[c];
             let d = |k: usize| base.map_or(String::new(), |b| format!(" ({:+.2})", r[k] - b[c][k]));
-            let _ = writeln!(s, "| {c} ({}) | {:.2}{} | {:.2}{} | {:.2}{} | {:.2}{} | {:.2}{} | {:.2}{} |", per_class[c], r[0], d(0), r[1], d(1), r[2], d(2), r[3], d(3), r[4], d(4), r[5], d(5));
+            let _ = writeln!(
+                s,
+                "| {c} ({}) | {:.2}{} | {:.2}{} | {:.2}{} | {:.2}{} | {:.2}{} | {:.2}{} |",
+                per_class[c],
+                r[0],
+                d(0),
+                r[1],
+                d(1),
+                r[2],
+                d(2),
+                r[3],
+                d(3),
+                r[4],
+                d(4),
+                r[5],
+                d(5)
+            );
         }
         let m = |k: usize| macro_mean(row, k);
-        let dm = |k: usize| base.map_or(String::new(), |b| format!(" ({:+.2})", m(k) - macro_mean(b, k)));
-        let _ = writeln!(s, "| **macro mean** | {:.2}{} | {:.2}{} | {:.2}{} | {:.2}{} | {:.2}{} | {:.2}{} |", m(0), dm(0), m(1), dm(1), m(2), dm(2), m(3), dm(3), m(4), dm(4), m(5), dm(5));
-        let _ = writeln!(s, "\nOff-topic questions (20): {off:.1} nodes listed on average in today's shape.");
+        let dm = |k: usize| {
+            base.map_or(String::new(), |b| {
+                format!(" ({:+.2})", m(k) - macro_mean(b, k))
+            })
+        };
+        let _ = writeln!(
+            s,
+            "| **macro mean** | {:.2}{} | {:.2}{} | {:.2}{} | {:.2}{} | {:.2}{} | {:.2}{} |",
+            m(0),
+            dm(0),
+            m(1),
+            dm(1),
+            m(2),
+            dm(2),
+            m(3),
+            dm(3),
+            m(4),
+            dm(4),
+            m(5),
+            dm(5)
+        );
+        let _ = writeln!(
+            s,
+            "\nOff-topic questions (20): {off:.1} nodes listed on average in today's shape."
+        );
         s
     };
 
@@ -733,13 +1172,60 @@ fn edge_aware_search_spike() {
     // ---- M1 propagation
     line!("\n## M1 Neighbour score propagation (boost candidates, one hop)\n");
     let cfgs: Vec<(&str, Prop)> = vec![
-        ("M1a undirected 0.3, candidates only", Prop::undirected(0.3, false)),
-        ("M1b undirected 0.3, edges may add nodes", Prop::undirected(0.3, true)),
-        ("M1c along the arrow only (out 0.3, two-way 0.3)", Prop { w_out: 0.3, w_in: 0.0, w_both: 0.3, ..Prop::undirected(0.0, true) }),
-        ("M1d against the arrow only (in 0.3, two-way 0.3)", Prop { w_out: 0.0, w_in: 0.3, w_both: 0.3, ..Prop::undirected(0.0, true) }),
-        ("M1e along 0.3 / against 0.1 / two-way 0.3", Prop { w_out: 0.3, w_in: 0.1, w_both: 0.3, ..Prop::undirected(0.0, true) }),
-        ("M1f along 0.3, two hops (decay 0.5)", Prop { w_out: 0.3, w_in: 0.0, w_both: 0.3, depth: 2, decay: 0.5, ..Prop::undirected(0.0, true) }),
-        ("M1g undirected 0.3, two hops (decay 0.5)", Prop { depth: 2, decay: 0.5, ..Prop::undirected(0.3, true) }),
+        (
+            "M1a undirected 0.3, candidates only",
+            Prop::undirected(0.3, false),
+        ),
+        (
+            "M1b undirected 0.3, edges may add nodes",
+            Prop::undirected(0.3, true),
+        ),
+        (
+            "M1c along the arrow only (out 0.3, two-way 0.3)",
+            Prop {
+                w_out: 0.3,
+                w_in: 0.0,
+                w_both: 0.3,
+                ..Prop::undirected(0.0, true)
+            },
+        ),
+        (
+            "M1d against the arrow only (in 0.3, two-way 0.3)",
+            Prop {
+                w_out: 0.0,
+                w_in: 0.3,
+                w_both: 0.3,
+                ..Prop::undirected(0.0, true)
+            },
+        ),
+        (
+            "M1e along 0.3 / against 0.1 / two-way 0.3",
+            Prop {
+                w_out: 0.3,
+                w_in: 0.1,
+                w_both: 0.3,
+                ..Prop::undirected(0.0, true)
+            },
+        ),
+        (
+            "M1f along 0.3, two hops (decay 0.5)",
+            Prop {
+                w_out: 0.3,
+                w_in: 0.0,
+                w_both: 0.3,
+                depth: 2,
+                decay: 0.5,
+                ..Prop::undirected(0.0, true)
+            },
+        ),
+        (
+            "M1g undirected 0.3, two hops (decay 0.5)",
+            Prop {
+                depth: 2,
+                decay: 0.5,
+                ..Prop::undirected(0.3, true)
+            },
+        ),
     ];
     for (name, p) in &cfgs {
         let (row, off) = evaluate(&g, &qs, &p0, &|_| Some(p.clone()));
@@ -753,21 +1239,50 @@ fn edge_aware_search_spike() {
     line!("|---|---|---|---|---|---|---|");
     for w_out in [0.0, 0.1, 0.3, 0.5, 1.0] {
         for w_in in [0.0, 0.1, 0.3, 0.5] {
-            let p = Prop { w_out, w_in, w_both: 0.3, ..Prop::undirected(0.0, true) };
+            let p = Prop {
+                w_out,
+                w_in,
+                w_both: 0.3,
+                ..Prop::undirected(0.0, true)
+            };
             let (row, _) = evaluate(&g, &qs, &p0, &|_| Some(p.clone()));
             let deltas: Vec<f64> = CLASSES.iter().map(|c| row[c][2] - base_row[c][2]).collect();
             let worst = deltas.iter().cloned().fold(f64::MAX, f64::min);
             let best = deltas.iter().cloned().fold(f64::MIN, f64::max);
-            line!("| {w_out} | {w_in} | 0.3 | {:.3} | {worst:+.2} | {best:+.2} | {:.3} |", macro_mean(&row, 2), macro_mean(&row, 0));
+            line!(
+                "| {w_out} | {w_in} | 0.3 | {:.3} | {worst:+.2} | {best:+.2} | {:.3} |",
+                macro_mean(&row, 2),
+                macro_mean(&row, 0)
+            );
         }
     }
 
     // ---- M2 context expansion (fill)
     line!("\n## M2 Scored context expansion: the five best stay, edges only compete for the remaining slots\n");
     for (name, p) in [
-        ("M2a all edges, undirected 0.5", Prop { fill: true, ..Prop::undirected(0.5, true) }),
-        ("M2b along the arrow only (0.5)", Prop { fill: true, w_in: 0.0, ..Prop::undirected(0.5, true) }),
-        ("M2c against the arrow only (0.5)", Prop { fill: true, w_out: 0.0, ..Prop::undirected(0.5, true) }),
+        (
+            "M2a all edges, undirected 0.5",
+            Prop {
+                fill: true,
+                ..Prop::undirected(0.5, true)
+            },
+        ),
+        (
+            "M2b along the arrow only (0.5)",
+            Prop {
+                fill: true,
+                w_in: 0.0,
+                ..Prop::undirected(0.5, true)
+            },
+        ),
+        (
+            "M2c against the arrow only (0.5)",
+            Prop {
+                fill: true,
+                w_out: 0.0,
+                ..Prop::undirected(0.5, true)
+            },
+        ),
     ] {
         let (row, off) = evaluate(&g, &qs, &p0, &|_| Some(p.clone()));
         line!("{}", header(name));
@@ -780,28 +1295,59 @@ fn edge_aware_search_spike() {
     line!("Text indexed: plain {} bytes; out and two-way edges {} bytes ({:+.1}%); all edges {} bytes ({:+.1}%); all edges, own first {} bytes ({:+.1}%). Every node is re-embedded when it changes, and a node's text now also changes when a peer's title changes.", bytes(&v0), bytes(&v1), 100.0 * (bytes(&v1) as f64 / bytes(&v0) as f64 - 1.0), bytes(&v2), 100.0 * (bytes(&v2) as f64 / bytes(&v0) as f64 - 1.0), bytes(&v3), 100.0 * (bytes(&v3) as f64 / bytes(&v0) as f64 - 1.0));
     let avg_deg = g.adj.iter().map(Vec::len).sum::<usize>() as f64 / g.nodes.len() as f64;
     line!("Average degree {avg_deg:.2}; a title edit re-embeds the node and, with M3, its {avg_deg:.1} neighbours on average (topics: up to all their facts, capped at 8 mentions each).");
-    for (name, prep) in [("M3a own outgoing and two-way edges", &p1), ("M3b all edges, both ends (incoming edges listed in edge order)", &p2), ("M3d all edges, both ends, own and two-way edges first", &p3)] {
+    for (name, prep) in [
+        ("M3a own outgoing and two-way edges", &p1),
+        (
+            "M3b all edges, both ends (incoming edges listed in edge order)",
+            &p2,
+        ),
+        ("M3d all edges, both ends, own and two-way edges first", &p3),
+    ] {
         let (row, off) = evaluate(&g, &qs, prep, &|_| None);
         line!("{}", header(name));
         line!("{}", table(&row, off, Some(&base_row)));
     }
-    let along = Prop { w_out: 0.3, w_in: 0.0, w_both: 0.3, ..Prop::undirected(0.0, true) };
+    let along = Prop {
+        w_out: 0.3,
+        w_in: 0.0,
+        w_both: 0.3,
+        ..Prop::undirected(0.0, true)
+    };
     let (row, off) = evaluate(&g, &qs, &p1, &|_| Some(along.clone()));
-    line!("{}", header("M3c own-edge text plus M1c (along the arrow 0.3)"));
+    line!(
+        "{}",
+        header("M3c own-edge text plus M1c (along the arrow 0.3)")
+    );
     line!("{}", table(&row, off, Some(&base_row)));
     let (row, off) = evaluate(&g, &qs, &p3, &|_| Some(along.clone()));
-    line!("{}", header("M3e both-end text (own edges first) plus M1c (along the arrow 0.3)"));
+    line!(
+        "{}",
+        header("M3e both-end text (own edges first) plus M1c (along the arrow 0.3)")
+    );
     line!("{}", table(&row, off, Some(&base_row)));
 
     // ---- M6 combined layers on the plain text
     line!("\n## M6 Boost and fill together: candidates are boosted by neighbours, nodes reached only through an edge fill the slots after the five best\n");
-    let mk = |w_out: f64, w_in: f64, depth: usize| Prop { w_out, w_in, w_both: w_out, depth, decay: 0.5, adds: true, fill: true, boost: true, follow: None };
+    let mk = |w_out: f64, w_in: f64, depth: usize| Prop {
+        w_out,
+        w_in,
+        w_both: w_out,
+        depth,
+        decay: 0.5,
+        adds: true,
+        fill: true,
+        boost: true,
+        follow: None,
+    };
     for (name, p) in [
         ("M6a along the arrow (0.4), one hop", mk(0.4, 0.0, 1)),
         ("M6b along 0.4 / against 0.1, one hop", mk(0.4, 0.1, 1)),
         ("M6c undirected 0.4, one hop", mk(0.4, 0.4, 1)),
         ("M6d against the arrow only (0.4), one hop", mk(0.0, 0.4, 1)),
-        ("M6e along the arrow (0.4), two hops (decay 0.5)", mk(0.4, 0.0, 2)),
+        (
+            "M6e along the arrow (0.4), two hops (decay 0.5)",
+            mk(0.4, 0.0, 2),
+        ),
     ] {
         let (row, off) = evaluate(&g, &qs, &p0, &|_| Some(p.clone()));
         line!("{}", header(name));
@@ -814,13 +1360,40 @@ fn edge_aware_search_spike() {
 
     // ---- M5 follow and depth with the structure known
     line!("\n## M5 `follow` labels and `depth` given by the caller (oracle: the right labels for each class)\n");
-    let oracle = |q: &Query| Some(Prop { w_out: 0.3, w_in: 0.3, w_both: 0.3, depth: q.oracle.1, decay: 0.7, adds: true, fill: false, boost: false, follow: Some(q.oracle.0.clone()) }).filter(|_| !q.oracle.0.is_empty());
+    let oracle = |q: &Query| {
+        (!q.oracle.0.is_empty()).then(|| Prop {
+            w_out: 0.3,
+            w_in: 0.3,
+            w_both: 0.3,
+            depth: q.oracle.1,
+            decay: 0.7,
+            adds: true,
+            fill: false,
+            boost: false,
+            follow: Some(q.oracle.0.clone()),
+        })
+    };
     let (row, off) = evaluate(&g, &qs, &p0, &oracle);
     line!("{}", header("M5a boost along and against the named labels (queries with no useful label get no layer)"));
     line!("{}", table(&row, off, Some(&base_row)));
-    let oracle_fill = |q: &Query| Some(Prop { w_out: 0.5, w_in: 0.5, w_both: 0.5, depth: q.oracle.1, decay: 0.7, adds: true, fill: true, boost: false, follow: Some(q.oracle.0.clone()) }).filter(|_| !q.oracle.0.is_empty());
+    let oracle_fill = |q: &Query| {
+        (!q.oracle.0.is_empty()).then(|| Prop {
+            w_out: 0.5,
+            w_in: 0.5,
+            w_both: 0.5,
+            depth: q.oracle.1,
+            decay: 0.7,
+            adds: true,
+            fill: true,
+            boost: false,
+            follow: Some(q.oracle.0.clone()),
+        })
+    };
     let (row, off) = evaluate(&g, &qs, &p0, &oracle_fill);
-    line!("{}", header("M5b fill the slots after the five best from the named labels"));
+    line!(
+        "{}",
+        header("M5b fill the slots after the five best from the named labels")
+    );
     line!("{}", table(&row, off, Some(&base_row)));
 
     // ---- M4 grouping: each hit returned with its edges
@@ -850,7 +1423,14 @@ fn edge_aware_search_spike() {
             peer_gain += ((found - top_hits) / denom).max(0.0);
             n += 1.0;
         }
-        line!("| {c} ({}) | {:.2} | {:.2} | {:.1} | {:.2} |", per_class[c], plain / n, cover / n, size / n, peer_gain / n);
+        line!(
+            "| {c} ({}) | {:.2} | {:.2} | {:.1} | {:.2} |",
+            per_class[c],
+            plain / n,
+            cover / n,
+            size / n,
+            peer_gain / n
+        );
     }
 
     // ---- latency
@@ -901,9 +1481,14 @@ fn label_ablation() {
     macro_rules! line {
         ($($arg:tt)*) => {{ let l = format!($($arg)*); println!("{l}"); let _ = writeln!(report, "{l}"); }};
     }
-    let seed: u64 = std::env::var("MEMB_BENCH_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0x7066_0001);
+    let seed: u64 = std::env::var("MEMB_BENCH_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0x7066_0001);
     let (g, qs) = build_graph(&mut Rng(seed));
-    let model = GemmaEmbedder::new(PathBuf::from(std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR")));
+    let model = GemmaEmbedder::new(PathBuf::from(
+        std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR"),
+    ));
     let qvs: Vec<QuantizedVec> = qs.iter().map(|q| embed_query(&model, &q.text)).collect();
     let v0 = build_variant("abl-plain", &g, Aug::None, &model);
     let v3 = build_variant("abl-label", &g, Aug::Ordered, &model);
@@ -912,21 +1497,44 @@ fn label_ablation() {
     for q in &qs {
         *per_class.entry(q.class).or_default() += 1;
     }
-    let rows: Vec<(&str, Row)> = [("plain text", &v0), ("peer titles with labels", &v3), ("peer titles without labels", &v4)]
-        .into_iter()
-        .map(|(name, v)| {
-            let prep = prepare(v, &qs, &qvs);
-            (name, evaluate(&g, &qs, &prep, &|_| None).0)
-        })
-        .collect();
-    line!("# Label ablation (seed {seed:#x})
-");
+    let rows: Vec<(&str, Row)> = [
+        ("plain text", &v0),
+        ("peer titles with labels", &v3),
+        ("peer titles without labels", &v4),
+    ]
+    .into_iter()
+    .map(|(name, v)| {
+        let prep = prepare(v, &qs, &qvs);
+        (name, evaluate(&g, &qs, &prep, &|_| None).0)
+    })
+    .collect();
+    line!(
+        "# Label ablation (seed {seed:#x})
+"
+    );
     line!("| class (n) | plain MRR / r@10 | with labels MRR / r@10 | without labels MRR / r@10 |");
     line!("|---|---|---|---|");
     for c in CLASSES {
-        line!("| {c} ({}) | {:.2} / {:.2} | {:.2} / {:.2} | {:.2} / {:.2} |", per_class[c], rows[0].1[c][2], rows[0].1[c][1], rows[1].1[c][2], rows[1].1[c][1], rows[2].1[c][2], rows[2].1[c][1]);
+        line!(
+            "| {c} ({}) | {:.2} / {:.2} | {:.2} / {:.2} | {:.2} / {:.2} |",
+            per_class[c],
+            rows[0].1[c][2],
+            rows[0].1[c][1],
+            rows[1].1[c][2],
+            rows[1].1[c][1],
+            rows[2].1[c][2],
+            rows[2].1[c][1]
+        );
     }
-    line!("| **macro mean** | {:.3} / {:.3} | {:.3} / {:.3} | {:.3} / {:.3} |", macro_mean(&rows[0].1, 2), macro_mean(&rows[0].1, 1), macro_mean(&rows[1].1, 2), macro_mean(&rows[1].1, 1), macro_mean(&rows[2].1, 2), macro_mean(&rows[2].1, 1));
+    line!(
+        "| **macro mean** | {:.3} / {:.3} | {:.3} / {:.3} | {:.3} / {:.3} |",
+        macro_mean(&rows[0].1, 2),
+        macro_mean(&rows[0].1, 1),
+        macro_mean(&rows[1].1, 2),
+        macro_mean(&rows[1].1, 1),
+        macro_mean(&rows[2].1, 2),
+        macro_mean(&rows[2].1, 1)
+    );
     for v in [&v0, &v3, &v4] {
         let _ = std::fs::remove_dir_all(&v.root);
     }
@@ -945,9 +1553,14 @@ fn fill_with_expand() {
     macro_rules! line {
         ($($arg:tt)*) => {{ let l = format!($($arg)*); println!("{l}"); let _ = writeln!(report, "{l}"); }};
     }
-    let seed: u64 = std::env::var("MEMB_BENCH_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0x7066_0001);
+    let seed: u64 = std::env::var("MEMB_BENCH_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0x7066_0001);
     let (g, qs) = build_graph(&mut Rng(seed));
-    let model = GemmaEmbedder::new(PathBuf::from(std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR")));
+    let model = GemmaEmbedder::new(PathBuf::from(
+        std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR"),
+    ));
     let qvs: Vec<QuantizedVec> = qs.iter().map(|q| embed_query(&model, &q.text)).collect();
     let v0 = build_variant("fill-expand", &g, Aug::None, &model);
     let same = assert_baseline_matches_shipped(&g, &qs, &qvs, &v0);
@@ -959,8 +1572,16 @@ fn fill_with_expand() {
     line!("# Fill together with today's expansion (seed {seed:#x})\n");
     line!("Baseline check (asserted): the ranker with no layer matches the shipped search on {same} of {} queries. Every list below is at most eight nodes, five seeds first.\n", qs.len());
 
-    let fill = Prop { fill: true, ..Prop::undirected(0.5, true) };
-    let boost = Prop { w_out: 0.3, w_in: 0.0, w_both: 0.3, ..Prop::undirected(0.0, true) };
+    let fill = Prop {
+        fill: true,
+        ..Prop::undirected(0.5, true)
+    };
+    let boost = Prop {
+        w_out: 0.3,
+        w_in: 0.0,
+        w_both: 0.3,
+        ..Prop::undirected(0.0, true)
+    };
     let compose = |parts: &[Vec<usize>]| -> Vec<usize> {
         let mut out: Vec<usize> = vec![];
         for part in parts {
@@ -983,15 +1604,42 @@ fn fill_with_expand() {
         let b_seeds: Vec<usize> = boosted.iter().copied().take(SEED_K).collect();
         let b_today = production_shape(&boosted, &g);
         let b_expansion: Vec<usize> = b_today.iter().copied().skip(SEED_K).collect();
-        let parents_of = |seeds: &[usize]| -> Vec<usize> { seeds.iter().filter(|s| g.nodes[**s].form == Form::Claim).flat_map(|s| g.nodes[*s].parents.clone()).collect() };
-        let children_of = |seeds: &[usize]| -> Vec<usize> {
-            seeds.iter().filter(|s| g.nodes[**s].form == Form::Fact).flat_map(|s| g.adj[*s].iter().filter(|e| e.label == "backs" && e.dir == Dir::In).map(|e| e.peer).take(CLAIMS_PER_FACT).collect::<Vec<_>>()).collect()
+        let parents_of = |seeds: &[usize]| -> Vec<usize> {
+            seeds
+                .iter()
+                .filter(|s| g.nodes[**s].form == Form::Claim)
+                .flat_map(|s| g.nodes[*s].parents.clone())
+                .collect()
         };
-        let s7 = compose(&[seeds.clone(), parents_of(&seeds), extras.clone(), children_of(&seeds)]);
-        let s8 = compose(&[b_seeds.clone(), parents_of(&b_seeds), extras.clone(), children_of(&b_seeds)]);
+        let children_of = |seeds: &[usize]| -> Vec<usize> {
+            seeds
+                .iter()
+                .filter(|s| g.nodes[**s].form == Form::Fact)
+                .flat_map(|s| {
+                    g.adj[*s]
+                        .iter()
+                        .filter(|e| e.label == "backs" && e.dir == Dir::In)
+                        .map(|e| e.peer)
+                        .take(CLAIMS_PER_FACT)
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        let s7 = compose(&[
+            seeds.clone(),
+            parents_of(&seeds),
+            extras.clone(),
+            children_of(&seeds),
+        ]);
+        let s8 = compose(&[
+            b_seeds.clone(),
+            parents_of(&b_seeds),
+            extras.clone(),
+            children_of(&b_seeds),
+        ]);
         vec![
             ("S0: today, five seeds + expand_one_hop", today.clone()),
-            ("S1: fill alone, five seeds + scored edge fill", compose(&[filled.clone()])),
+            ("S1: fill alone, five seeds + scored edge fill", compose(std::slice::from_ref(&filled))),
             ("S2: seeds, expansion, then fill for any slots left", compose(&[seeds.clone(), expansion.clone(), extras.clone()])),
             ("S3: seeds, fill, then expansion for any slots left", compose(&[seeds.clone(), extras.clone(), expansion.clone()])),
             ("S4: boost along 0.3, then today's expansion on the new five", b_today),
@@ -1015,7 +1663,9 @@ fn fill_with_expand() {
             off_n += 1.0;
             continue;
         }
-        let e = acc.entry(q.class).or_insert_with(|| vec![([0.0; 3], 0.0); names.len()]);
+        let e = acc
+            .entry(q.class)
+            .or_insert_with(|| vec![([0.0; 3], 0.0); names.len()]);
         for (i, (_, l)) in ls.iter().enumerate() {
             let m = metrics(l, l, &q.rel);
             e[i].0[0] += m[0];
@@ -1034,17 +1684,32 @@ fn fill_with_expand() {
     line!("{head}");
     line!("{rule}");
     for c in CLASSES {
-        let cells: Vec<String> = acc[c].iter().map(|(s, n)| format!("{:.2} / {:.2} / {:.2}", s[0] / n, s[1] / n, s[2] / n)).collect();
+        let cells: Vec<String> = acc[c]
+            .iter()
+            .map(|(s, n)| format!("{:.2} / {:.2} / {:.2}", s[0] / n, s[1] / n, s[2] / n))
+            .collect();
         line!("| {c} ({}) | {} |", per_class[c], cells.join(" | "));
     }
     let macro_cells: Vec<String> = (0..names.len())
         .map(|i| {
-            let m = |k: usize| CLASSES.iter().map(|c| acc[c][i].0[k] / acc[c][i].1).sum::<f64>() / CLASSES.len() as f64;
+            let m = |k: usize| {
+                CLASSES
+                    .iter()
+                    .map(|c| acc[c][i].0[k] / acc[c][i].1)
+                    .sum::<f64>()
+                    / CLASSES.len() as f64
+            };
             format!("{:.2} / {:.2} / {:.2}", m(0), m(1), m(2))
         })
         .collect();
     line!("| **macro mean** | {} |", macro_cells.join(" | "));
-    line!("\nOff-topic questions (20): nodes listed on average: {}.", off.iter().map(|v| format!("{:.1}", v / off_n)).collect::<Vec<_>>().join(" / "));
+    line!(
+        "\nOff-topic questions (20): nodes listed on average: {}.",
+        off.iter()
+            .map(|v| format!("{:.1}", v / off_n))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    );
     line!("\nStrategies:");
     for (i, n) in names.iter().enumerate() {
         line!("- S{i}: {}", n.split_once(": ").map_or(*n, |(_, r)| r));
@@ -1090,9 +1755,22 @@ fn build_real(name: &str, g: &Graph) -> Real {
         let edges: Vec<EdgeSpec> = g.adj[ix]
             .iter()
             .filter(|e| builtin(ix, e))
-            .map(|e| EdgeSpec { to: ids[e.peer], label: Some(e.label.to_string()), dir: EdgeDir::Out })
+            .map(|e| EdgeSpec {
+                to: ids[e.peer],
+                label: Some(e.label.to_string()),
+                dir: EdgeDir::Out,
+            })
             .collect();
-        let id = store.remember(Draft { title: n.title.clone(), desc: n.desc.clone(), form: n.form, edges, properties: BTreeMap::new() }).unwrap().id;
+        let id = store
+            .remember(Draft {
+                title: n.title.clone(),
+                desc: n.desc.clone(),
+                form: n.form,
+                edges,
+                properties: BTreeMap::new(),
+            })
+            .unwrap()
+            .id;
         ids.push(id);
         ix_of.insert(id, ix);
     }
@@ -1118,14 +1796,25 @@ fn build_real(name: &str, g: &Graph) -> Real {
             }
             let bytes = table.get(ids[ix]).unwrap().unwrap().value().to_vec();
             let mut node: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            let list = node.as_object_mut().unwrap().entry("edges").or_insert_with(|| serde_json::json!([]));
+            let list = node
+                .as_object_mut()
+                .unwrap()
+                .entry("edges")
+                .or_insert_with(|| serde_json::json!([]));
             list.as_array_mut().unwrap().extend(extra);
-            table.insert(ids[ix], serde_json::to_vec(&node).unwrap().as_slice()).unwrap();
+            table
+                .insert(ids[ix], serde_json::to_vec(&node).unwrap().as_slice())
+                .unwrap();
         }
     }
     w.commit().unwrap();
     drop(db);
-    Real { store, root, ids, ix_of }
+    Real {
+        store,
+        root,
+        ids,
+        ix_of,
+    }
 }
 
 /// One vector per node: embedded under its stored description, or under the indexed one (own
@@ -1136,7 +1825,11 @@ fn real_docs(r: &Real, model: &GemmaEmbedder, text: bool) -> Vec<(u64, Quantized
         .iter()
         .map(|id| {
             let n = &all[id];
-            let desc = if text { memb_rag::edges::indexed_desc(&all, n) } else { n.desc.clone() };
+            let desc = if text {
+                memb_rag::edges::indexed_desc(&all, n)
+            } else {
+                n.desc.clone()
+            };
             (*id, embed_doc(model, &n.title, &desc))
         })
         .collect()
@@ -1150,24 +1843,78 @@ fn real_edge_search() {
     macro_rules! line {
         ($($arg:tt)*) => {{ let l = format!($($arg)*); println!("{l}"); let _ = writeln!(report, "{l}"); }};
     }
-    let seed: u64 = std::env::var("MEMB_BENCH_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0x7066_0001);
+    let seed: u64 = std::env::var("MEMB_BENCH_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0x7066_0001);
     let (g, qs) = build_graph(&mut Rng(seed));
-    let model = GemmaEmbedder::new(PathBuf::from(std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR")));
+    let model = GemmaEmbedder::new(PathBuf::from(
+        std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR"),
+    ));
     let qvs: Vec<QuantizedVec> = qs.iter().map(|q| embed_query(&model, &q.text)).collect();
     let real = build_real("a", &g);
-    let (plain, with_text) = (real_docs(&real, &model, false), real_docs(&real, &model, true));
+    let (plain, with_text) = (
+        real_docs(&real, &model, false),
+        real_docs(&real, &model, true),
+    );
     println!("embedded both document sets in {:?}", started.elapsed());
     let p = FusionParams::default();
     // (name, edge settings, documents embedded with the edge words, run today's function)
     let configs: Vec<(&str, EdgeSearch, bool, bool)> = vec![
         ("today: hybrid_search_with", EdgeSearch::off(), false, true),
-        ("boost 0.3 + fill 0.5, plain text (the spike's S8)", EdgeSearch { boost: 0.3, fill: 0.5, text: false }, false, false),
-        ("own-edge text only", EdgeSearch { boost: 0.0, fill: 0.0, text: true }, true, false),
-        ("all three, the defaults", EdgeSearch::recommended(), true, false),
-        ("boost only, plain text (S4)", EdgeSearch { boost: 0.3, fill: 0.0, text: false }, false, false),
-        ("fill only, plain text (S7)", EdgeSearch { boost: 0.0, fill: 0.5, text: false }, false, false),
+        (
+            "boost 0.3 + fill 0.5, plain text (the spike's S8)",
+            EdgeSearch {
+                boost: 0.3,
+                fill: 0.5,
+                text: false,
+            },
+            false,
+            false,
+        ),
+        (
+            "own-edge text only",
+            EdgeSearch {
+                boost: 0.0,
+                fill: 0.0,
+                text: true,
+            },
+            true,
+            false,
+        ),
+        (
+            "all three, the defaults",
+            EdgeSearch::recommended(),
+            true,
+            false,
+        ),
+        (
+            "boost only, plain text (S4)",
+            EdgeSearch {
+                boost: 0.3,
+                fill: 0.0,
+                text: false,
+            },
+            false,
+            false,
+        ),
+        (
+            "fill only, plain text (S7)",
+            EdgeSearch {
+                boost: 0.0,
+                fill: 0.5,
+                text: false,
+            },
+            false,
+            false,
+        ),
     ];
-    let run = |es: &EdgeSearch, text_docs: bool, today: bool, q: &Query, qv: &QuantizedVec| -> Vec<usize> {
+    let run = |es: &EdgeSearch,
+               text_docs: bool,
+               today: bool,
+               q: &Query,
+               qv: &QuantizedVec|
+     -> Vec<usize> {
         let docs = if text_docs { &with_text } else { &plain };
         let nodes = if today {
             hybrid_search_with(&real.store, &q.text, Some(qv), docs, 5, FLOOR, &p).unwrap()
@@ -1181,7 +1928,11 @@ fn real_edge_search() {
     for (q, qv) in qs.iter().zip(&qvs) {
         let a = run(&EdgeSearch::off(), false, true, q, qv);
         let b = run(&EdgeSearch::off(), false, false, q, qv);
-        assert_eq!(a, b, "with every layer off the search must equal hybrid_search_with: {:?}", q.text);
+        assert_eq!(
+            a, b,
+            "with every layer off the search must equal hybrid_search_with: {:?}",
+            q.text
+        );
         same += 1;
     }
     let mut per_class: BTreeMap<&str, usize> = BTreeMap::new();
@@ -1204,7 +1955,9 @@ fn real_edge_search() {
                 continue;
             }
             let m = metrics(&list, &list, &q.rel);
-            let e = acc.entry(q.class).or_insert_with(|| vec![([0.0; 3], 0.0); configs.len()]);
+            let e = acc
+                .entry(q.class)
+                .or_insert_with(|| vec![([0.0; 3], 0.0); configs.len()]);
             e[ci].0[0] += m[0];
             e[ci].0[1] += m[4];
             e[ci].0[2] += m[2];
@@ -1222,17 +1975,53 @@ fn real_edge_search() {
     line!("{head}");
     line!("{rule}");
     for c in CLASSES {
-        let cells: Vec<String> = acc[c].iter().map(|(s, n)| format!("{:.2} / {:.2} / {:.2}", s[0] / n, s[1] / n, s[2] / n)).collect();
+        let cells: Vec<String> = acc[c]
+            .iter()
+            .map(|(s, n)| format!("{:.2} / {:.2} / {:.2}", s[0] / n, s[1] / n, s[2] / n))
+            .collect();
         line!("| {c} ({}) | {} |", per_class[c], cells.join(" | "));
     }
-    let macro_of = |classes: &[&str], i: usize, k: usize| classes.iter().map(|c| acc[c][i].0[k] / acc[c][i].1).sum::<f64>() / classes.len() as f64;
-    let eight: Vec<String> = (0..configs.len()).map(|i| format!("{:.2} / {:.2} / {:.2}", macro_of(&CLASSES, i, 0), macro_of(&CLASSES, i, 1), macro_of(&CLASSES, i, 2))).collect();
+    let macro_of = |classes: &[&str], i: usize, k: usize| {
+        classes
+            .iter()
+            .map(|c| acc[c][i].0[k] / acc[c][i].1)
+            .sum::<f64>()
+            / classes.len() as f64
+    };
+    let eight: Vec<String> = (0..configs.len())
+        .map(|i| {
+            format!(
+                "{:.2} / {:.2} / {:.2}",
+                macro_of(&CLASSES, i, 0),
+                macro_of(&CLASSES, i, 1),
+                macro_of(&CLASSES, i, 2)
+            )
+        })
+        .collect();
     line!("| **macro mean, 8 classes** | {} |", eight.join(" | "));
     // the classes the built-in forms can hold without planted edges
     let six = ["fact", "claim", "claimlike", "topic", "hint", "hint2"];
-    let six_cells: Vec<String> = (0..configs.len()).map(|i| format!("{:.2} / {:.2} / {:.2}", macro_of(&six, i, 0), macro_of(&six, i, 1), macro_of(&six, i, 2))).collect();
-    line!("| macro mean, the 6 classes with built-in edges only | {} |", six_cells.join(" | "));
-    line!("\nOff-topic questions (20): nodes listed on average: {}.", off.iter().map(|(s, n)| format!("{:.1}", s / n.max(1.0))).collect::<Vec<_>>().join(" / "));
+    let six_cells: Vec<String> = (0..configs.len())
+        .map(|i| {
+            format!(
+                "{:.2} / {:.2} / {:.2}",
+                macro_of(&six, i, 0),
+                macro_of(&six, i, 1),
+                macro_of(&six, i, 2)
+            )
+        })
+        .collect();
+    line!(
+        "| macro mean, the 6 classes with built-in edges only | {} |",
+        six_cells.join(" | ")
+    );
+    line!(
+        "\nOff-topic questions (20): nodes listed on average: {}.",
+        off.iter()
+            .map(|(s, n)| format!("{:.1}", s / n.max(1.0)))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    );
     line!("\nConfigurations:");
     for (i, (n, _, _, _)) in configs.iter().enumerate() {
         line!("- C{i}: {n}");

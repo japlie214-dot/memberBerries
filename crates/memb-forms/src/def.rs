@@ -2,10 +2,13 @@
 //! stored as canonical JSON bytes (design section 4.1 and 4.2).
 
 use crate::{
-    builtin::is_reserved_form_name, FORM_SCHEMA, MAX_DEFINITION_BYTES, MAX_DESCRIPTION_BYTES, MAX_FIELDS,
-    MAX_INSTRUCTION_BYTES, MAX_SLOTS, MAX_SLOT_EDGES,
+    builtin::is_reserved_form_name, FORM_SCHEMA, MAX_DEFINITION_BYTES, MAX_DESCRIPTION_BYTES,
+    MAX_FIELDS, MAX_INSTRUCTION_BYTES, MAX_SLOTS, MAX_SLOT_EDGES,
 };
-use memb_core::{reject_secrets, validate_edge_label, EdgeDir, ValidationError, MAX_DESC_BYTES, MAX_TITLE_BYTES, WARN_DESC_BYTES};
+use memb_core::{
+    reject_secrets, validate_edge_label, EdgeDir, ValidationError, MAX_DESC_BYTES, MAX_TITLE_BYTES,
+    WARN_DESC_BYTES,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -52,7 +55,9 @@ pub struct TitleRule {
 
 impl Default for TitleRule {
     fn default() -> Self {
-        TitleRule { max_bytes: MAX_TITLE_BYTES }
+        TitleRule {
+            max_bytes: MAX_TITLE_BYTES,
+        }
     }
 }
 
@@ -79,7 +84,10 @@ fn default_desc_max() -> usize {
 
 impl Default for DescRule {
     fn default() -> Self {
-        DescRule { mode: DescMode::Required, max_bytes: MAX_DESC_BYTES }
+        DescRule {
+            mode: DescMode::Required,
+            max_bytes: MAX_DESC_BYTES,
+        }
     }
 }
 
@@ -137,7 +145,11 @@ pub struct FieldDef {
 impl FieldDef {
     /// The byte limit that applies to a `string` or `text` value.
     pub fn byte_limit(&self) -> usize {
-        let ceiling = if self.ty == FieldType::Text { MAX_TEXT_FIELD_BYTES } else { MAX_STRING_FIELD_BYTES };
+        let ceiling = if self.ty == FieldType::Text {
+            MAX_TEXT_FIELD_BYTES
+        } else {
+            MAX_STRING_FIELD_BYTES
+        };
         self.max_bytes.unwrap_or(ceiling)
     }
 
@@ -224,7 +236,10 @@ fn default_true() -> bool {
 
 impl Default for Hygiene {
     fn default() -> Self {
-        Hygiene { warn_desc_bytes: WARN_DESC_BYTES, dump_heuristics: true }
+        Hygiene {
+            warn_desc_bytes: WARN_DESC_BYTES,
+            dump_heuristics: true,
+        }
     }
 }
 
@@ -251,7 +266,10 @@ fn is_name(s: &str, rest_max: usize, extra: &[char]) -> bool {
         _ => return false,
     }
     let rest: Vec<char> = chars.collect();
-    rest.len() <= rest_max && rest.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || extra.contains(c))
+    rest.len() <= rest_max
+        && rest
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || extra.contains(c))
 }
 
 /// A form name: `[a-z][a-z0-9_-]{0,31}`.
@@ -264,11 +282,19 @@ pub fn is_member_name(s: &str) -> bool {
     is_name(s, 31, &['_'])
 }
 
-fn check_plain_text(what: &str, text: &str, max: usize, multiline: bool) -> Result<(), ValidationError> {
+fn check_plain_text(
+    what: &str,
+    text: &str,
+    max: usize,
+    multiline: bool,
+) -> Result<(), ValidationError> {
     if text.len() > max {
         return Err(bad(format!("{what} exceeds {max} bytes")));
     }
-    if text.chars().any(|c| c.is_control() && !(multiline && matches!(c, '\n' | '\r' | '\t'))) {
+    if text
+        .chars()
+        .any(|c| c.is_control() && !(multiline && matches!(c, '\n' | '\r' | '\t')))
+    {
         return Err(bad(format!("{what} contains control characters")));
     }
     reject_secrets(text)
@@ -277,7 +303,8 @@ fn check_plain_text(what: &str, text: &str, max: usize, multiline: bool) -> Resu
 impl FormDef {
     /// Parses a definition from JSON and checks it as a custom form (built-in names are refused).
     pub fn parse(json: &Value) -> Result<FormDef, ValidationError> {
-        let def: FormDef = serde_json::from_value(json.clone()).map_err(|e| bad(format!("form definition is not valid: {e}")))?;
+        let def: FormDef = serde_json::from_value(json.clone())
+            .map_err(|e| bad(format!("form definition is not valid: {e}")))?;
         def.check()?;
         Ok(def)
     }
@@ -294,7 +321,9 @@ impl FormDef {
             return Err(bad("built-in forms cannot be changed"));
         }
         if self.retract == RetractRule::Builtin {
-            return Err(bad("retract \"builtin\" is reserved for the built-in forms"));
+            return Err(bad(
+                "retract \"builtin\" is reserved for the built-in forms",
+            ));
         }
         self.check_shape()
     }
@@ -307,15 +336,24 @@ impl FormDef {
         if !is_form_name(&self.name) {
             return Err(bad("form name must match [a-z][a-z0-9_-]{0,31}"));
         }
-        check_plain_text("form instruction", &self.instruction, MAX_INSTRUCTION_BYTES, false)?;
+        check_plain_text(
+            "form instruction",
+            &self.instruction,
+            MAX_INSTRUCTION_BYTES,
+            false,
+        )?;
         if !(1..=MAX_TITLE_BYTES).contains(&self.title.max_bytes) {
-            return Err(bad(format!("title max_bytes must be 1 to {MAX_TITLE_BYTES}")));
+            return Err(bad(format!(
+                "title max_bytes must be 1 to {MAX_TITLE_BYTES}"
+            )));
         }
         if !(1..=MAX_DESC_BYTES).contains(&self.desc.max_bytes) {
             return Err(bad(format!("desc max_bytes must be 1 to {MAX_DESC_BYTES}")));
         }
         if self.hygiene.warn_desc_bytes > MAX_DESC_BYTES {
-            return Err(bad(format!("hygiene warn_desc_bytes must be at most {MAX_DESC_BYTES}")));
+            return Err(bad(format!(
+                "hygiene warn_desc_bytes must be at most {MAX_DESC_BYTES}"
+            )));
         }
         if self.fields.len() > MAX_FIELDS {
             return Err(bad(format!("a form has at most {MAX_FIELDS} fields")));
@@ -346,7 +384,9 @@ impl FormDef {
             }
         }
         if self.canonical_bytes().len() > MAX_DEFINITION_BYTES {
-            return Err(bad(format!("a form definition is at most {MAX_DEFINITION_BYTES} bytes")));
+            return Err(bad(format!(
+                "a form definition is at most {MAX_DEFINITION_BYTES} bytes"
+            )));
         }
         Ok(())
     }
@@ -396,7 +436,12 @@ impl FieldDef {
             return Err(bad("field name must match [a-z][a-z0-9_]{0,31}"));
         }
         let n = &self.name;
-        check_plain_text(&format!("description of field \"{n}\""), &self.description, MAX_DESCRIPTION_BYTES, false)?;
+        check_plain_text(
+            &format!("description of field \"{n}\""),
+            &self.description,
+            MAX_DESCRIPTION_BYTES,
+            false,
+        )?;
         let text_like = matches!(self.ty, FieldType::String | FieldType::Text);
         let numeric = matches!(self.ty, FieldType::Integer | FieldType::Number);
         let stray = (self.max_bytes.is_some() && !text_like)
@@ -404,17 +449,27 @@ impl FieldDef {
             || (self.values.is_some() && self.ty != FieldType::Enum)
             || ((self.items.is_some() || self.max_items.is_some()) && self.ty != FieldType::List);
         if stray {
-            return Err(bad(format!("field \"{n}\" has an attribute its type does not take")));
+            return Err(bad(format!(
+                "field \"{n}\" has an attribute its type does not take"
+            )));
         }
         if let Some(m) = self.max_bytes {
-            let ceiling = if self.ty == FieldType::Text { MAX_TEXT_FIELD_BYTES } else { MAX_STRING_FIELD_BYTES };
+            let ceiling = if self.ty == FieldType::Text {
+                MAX_TEXT_FIELD_BYTES
+            } else {
+                MAX_STRING_FIELD_BYTES
+            };
             if !(1..=ceiling).contains(&m) {
-                return Err(bad(format!("field \"{n}\" max_bytes must be 1 to {ceiling}")));
+                return Err(bad(format!(
+                    "field \"{n}\" max_bytes must be 1 to {ceiling}"
+                )));
             }
         }
         for bound in [self.min, self.max].into_iter().flatten() {
             if !bound.is_finite() || (self.ty == FieldType::Integer && bound.fract() != 0.0) {
-                return Err(bad(format!("field \"{n}\" bounds must be finite numbers of its type")));
+                return Err(bad(format!(
+                    "field \"{n}\" bounds must be finite numbers of its type"
+                )));
             }
         }
         if let (Some(lo), Some(hi)) = (self.min, self.max) {
@@ -425,13 +480,20 @@ impl FieldDef {
         if self.ty == FieldType::Enum {
             let values = self.values.as_deref().unwrap_or(&[]);
             if values.is_empty() || values.len() > MAX_ENUM_VALUES {
-                return Err(bad(format!("field \"{n}\" needs 1 to {MAX_ENUM_VALUES} enum values")));
+                return Err(bad(format!(
+                    "field \"{n}\" needs 1 to {MAX_ENUM_VALUES} enum values"
+                )));
             }
             for (i, v) in values.iter().enumerate() {
                 if v.is_empty() || v.len() > MAX_ENUM_VALUE_BYTES || v.trim() != v {
                     return Err(bad(format!("enum values of field \"{n}\" must be 1 to {MAX_ENUM_VALUE_BYTES} bytes, trimmed")));
                 }
-                check_plain_text(&format!("enum value of field \"{n}\""), v, MAX_ENUM_VALUE_BYTES, false)?;
+                check_plain_text(
+                    &format!("enum value of field \"{n}\""),
+                    v,
+                    MAX_ENUM_VALUE_BYTES,
+                    false,
+                )?;
                 if values[..i].contains(v) {
                     return Err(bad(format!("field \"{n}\" lists an enum value twice")));
                 }
@@ -439,16 +501,21 @@ impl FieldDef {
         }
         if self.ty == FieldType::List {
             if self.items.is_none() {
-                return Err(bad(format!("list field \"{n}\" needs items: string or integer")));
+                return Err(bad(format!(
+                    "list field \"{n}\" needs items: string or integer"
+                )));
             }
             if let Some(m) = self.max_items {
                 if !(1..=MAX_LIST_ITEMS).contains(&m) {
-                    return Err(bad(format!("field \"{n}\" max_items must be 1 to {MAX_LIST_ITEMS}")));
+                    return Err(bad(format!(
+                        "field \"{n}\" max_items must be 1 to {MAX_LIST_ITEMS}"
+                    )));
                 }
             }
         }
         if let Some(d) = &self.default {
-            self.check_value(d).map_err(|_| bad(format!("default of field \"{n}\" does not fit the field")))?;
+            self.check_value(d)
+                .map_err(|_| bad(format!("default of field \"{n}\" does not fit the field")))?;
         }
         Ok(())
     }
@@ -458,21 +525,33 @@ impl FieldDef {
         let n = &self.name;
         match self.ty {
             FieldType::String | FieldType::Text => {
-                let Some(s) = v.as_str() else { return Err(format!("property \"{n}\" must be text")) };
+                let Some(s) = v.as_str() else {
+                    return Err(format!("property \"{n}\" must be text"));
+                };
                 let limit = self.byte_limit();
                 if s.len() > limit {
                     return Err(format!("property \"{n}\" exceeds {limit} bytes"));
                 }
                 let multiline = self.ty == FieldType::Text;
-                if s.chars().any(|c| c.is_control() && !(multiline && matches!(c, '\n' | '\r' | '\t'))) {
+                if s.chars()
+                    .any(|c| c.is_control() && !(multiline && matches!(c, '\n' | '\r' | '\t')))
+                {
                     return Err(format!("property \"{n}\" contains control characters"));
                 }
                 Ok(())
             }
             FieldType::Integer | FieldType::Number => {
-                let ok_type = if self.ty == FieldType::Integer { v.is_i64() || v.is_u64() } else { v.is_number() };
+                let ok_type = if self.ty == FieldType::Integer {
+                    v.is_i64() || v.is_u64()
+                } else {
+                    v.is_number()
+                };
                 if !ok_type {
-                    let what = if self.ty == FieldType::Integer { "an integer" } else { "a number" };
+                    let what = if self.ty == FieldType::Integer {
+                        "an integer"
+                    } else {
+                        "a number"
+                    };
                     return Err(format!("property \"{n}\" must be {what}"));
                 }
                 let x = number_of(v).unwrap_or(f64::NAN);
@@ -482,29 +561,44 @@ impl FieldDef {
                 Ok(())
             }
             FieldType::Boolean => {
-                if v.is_boolean() { Ok(()) } else { Err(format!("property \"{n}\" must be true or false")) }
+                if v.is_boolean() {
+                    Ok(())
+                } else {
+                    Err(format!("property \"{n}\" must be true or false"))
+                }
             }
             FieldType::Enum => {
                 let values = self.values.as_deref().unwrap_or(&[]);
                 match v.as_str() {
                     Some(s) if values.iter().any(|x| x == s) => Ok(()),
-                    _ => Err(format!("property \"{n}\" must be one of {}", values.join(", "))),
+                    _ => Err(format!(
+                        "property \"{n}\" must be one of {}",
+                        values.join(", ")
+                    )),
                 }
             }
             FieldType::List => {
-                let Some(items) = v.as_array() else { return Err(format!("property \"{n}\" must be a list")) };
+                let Some(items) = v.as_array() else {
+                    return Err(format!("property \"{n}\" must be a list"));
+                };
                 let limit = self.item_limit();
                 if items.len() > limit {
                     return Err(format!("property \"{n}\" has more than {limit} items"));
                 }
                 let ok = match self.items {
                     Some(ListItem::String) => items.iter().all(|i| {
-                        i.as_str().is_some_and(|s| s.len() <= MAX_STRING_FIELD_BYTES && !s.chars().any(char::is_control))
+                        i.as_str().is_some_and(|s| {
+                            s.len() <= MAX_STRING_FIELD_BYTES && !s.chars().any(char::is_control)
+                        })
                     }),
                     Some(ListItem::Integer) => items.iter().all(|i| i.is_i64() || i.is_u64()),
                     None => false,
                 };
-                if ok { Ok(()) } else { Err(format!("items of property \"{n}\" do not fit the field")) }
+                if ok {
+                    Ok(())
+                } else {
+                    Err(format!("items of property \"{n}\" do not fit the field"))
+                }
             }
         }
     }
@@ -519,31 +613,46 @@ impl SlotDef {
         if n == "supersedes" {
             return Err(bad("edge slot name \"supersedes\" is reserved"));
         }
-        check_plain_text(&format!("description of edge slot \"{n}\""), &self.description, MAX_DESCRIPTION_BYTES, false)?;
+        check_plain_text(
+            &format!("description of edge slot \"{n}\""),
+            &self.description,
+            MAX_DESCRIPTION_BYTES,
+            false,
+        )?;
         let label = match &self.label {
             LabelRule::Exact { value } => value,
             LabelRule::Free { default } => default,
         };
         let trimmed = validate_edge_label(label)?;
         if &trimmed != label {
-            return Err(bad(format!("label of edge slot \"{n}\" must not start or end with a space")));
+            return Err(bad(format!(
+                "label of edge slot \"{n}\" must not start or end with a space"
+            )));
         }
         if self.targets.is_empty() {
-            return Err(bad(format!("edge slot \"{n}\" needs at least one target form")));
+            return Err(bad(format!(
+                "edge slot \"{n}\" needs at least one target form"
+            )));
         }
         for (i, t) in self.targets.iter().enumerate() {
             if !is_form_name(t) {
-                return Err(bad(format!("targets of edge slot \"{n}\" must be form names")));
+                return Err(bad(format!(
+                    "targets of edge slot \"{n}\" must be form names"
+                )));
             }
             if t == "knowledge" {
-                return Err(bad(format!("edge slot \"{n}\" must name the form fact, not its old name knowledge")));
+                return Err(bad(format!(
+                    "edge slot \"{n}\" must name the form fact, not its old name knowledge"
+                )));
             }
             if self.targets[..i].contains(t) {
                 return Err(bad(format!("edge slot \"{n}\" lists a target form twice")));
             }
         }
         if self.max == 0 || self.max > MAX_SLOT_EDGES || self.min > self.max {
-            return Err(bad(format!("edge slot \"{n}\" needs 0 <= min <= max and 1 <= max <= {MAX_SLOT_EDGES}")));
+            return Err(bad(format!(
+                "edge slot \"{n}\" needs 0 <= min <= max and 1 <= max <= {MAX_SLOT_EDGES}"
+            )));
         }
         Ok(())
     }
@@ -593,7 +702,10 @@ mod tests {
         // A minimal definition fills every default and writes them out.
         let min = FormDef::parse(&json!({"schema":1,"name":"memo"})).unwrap();
         let text = String::from_utf8(min.canonical_bytes()).unwrap();
-        assert!(text.contains("\"max_bytes\":160") && text.contains("\"retract\":\"no_dependents\""), "{text}");
+        assert!(
+            text.contains("\"max_bytes\":160") && text.contains("\"retract\":\"no_dependents\""),
+            "{text}"
+        );
     }
 
     fn refused(mut v: Value, edit: impl FnOnce(&mut Value)) -> String {
@@ -604,60 +716,139 @@ mod tests {
     #[test]
     fn unknown_keys_and_bad_shapes_are_refused() {
         assert!(refused(decision(), |v| v["colour"] = json!("red")).contains("not valid"));
-        assert!(refused(decision(), |v| v["edges"][0]["label"]["extra"] = json!(1)).contains("not valid"));
-        assert!(refused(decision(), |v| v["fields"][0]["type"] = json!("blob")).contains("not valid"));
-        assert_eq!(refused(decision(), |v| v["schema"] = json!(2)), "form definition schema must be 1");
-        assert_eq!(refused(decision(), |v| v["name"] = json!("Decision")), "form name must match [a-z][a-z0-9_-]{0,31}");
-        assert_eq!(refused(decision(), |v| v["name"] = json!("a".repeat(33))), "form name must match [a-z][a-z0-9_-]{0,31}");
+        assert!(
+            refused(decision(), |v| v["edges"][0]["label"]["extra"] = json!(1))
+                .contains("not valid")
+        );
+        assert!(
+            refused(decision(), |v| v["fields"][0]["type"] = json!("blob")).contains("not valid")
+        );
+        assert_eq!(
+            refused(decision(), |v| v["schema"] = json!(2)),
+            "form definition schema must be 1"
+        );
+        assert_eq!(
+            refused(decision(), |v| v["name"] = json!("Decision")),
+            "form name must match [a-z][a-z0-9_-]{0,31}"
+        );
+        assert_eq!(
+            refused(decision(), |v| v["name"] = json!("a".repeat(33))),
+            "form name must match [a-z][a-z0-9_-]{0,31}"
+        );
         assert!(FormDef::parse(&json!({"schema":1,"name":"a".repeat(32)})).is_ok());
         for reserved in ["topic", "fact", "claim", "knowledge"] {
-            assert_eq!(refused(decision(), |v| v["name"] = json!(reserved)), "built-in forms cannot be changed");
+            assert_eq!(
+                refused(decision(), |v| v["name"] = json!(reserved)),
+                "built-in forms cannot be changed"
+            );
         }
-        assert!(refused(decision(), |v| v["retract"] = json!("builtin")).contains("reserved for the built-in"));
-        assert!(refused(decision(), |v| v["title"]["max_bytes"] = json!(161)).starts_with("title max_bytes"));
-        assert!(refused(decision(), |v| v["desc"]["max_bytes"] = json!(4097)).starts_with("desc max_bytes"));
-        assert!(refused(decision(), |v| v["instruction"] = json!("x".repeat(401))).contains("exceeds 400"));
-        assert!(refused(decision(), |v| v["instruction"] = json!("password: hunter2hunter2")).contains("credential"));
-        assert!(refused(decision(), |v| v["instruction"] = json!("line\nbreak")).contains("control"));
+        assert!(refused(decision(), |v| v["retract"] = json!("builtin"))
+            .contains("reserved for the built-in"));
+        assert!(
+            refused(decision(), |v| v["title"]["max_bytes"] = json!(161))
+                .starts_with("title max_bytes")
+        );
+        assert!(
+            refused(decision(), |v| v["desc"]["max_bytes"] = json!(4097))
+                .starts_with("desc max_bytes")
+        );
+        assert!(
+            refused(decision(), |v| v["instruction"] = json!("x".repeat(401)))
+                .contains("exceeds 400")
+        );
+        assert!(refused(decision(), |v| v["instruction"] =
+            json!("password: hunter2hunter2"))
+        .contains("credential"));
+        assert!(
+            refused(decision(), |v| v["instruction"] = json!("line\nbreak")).contains("control")
+        );
     }
 
     #[test]
     fn field_rules() {
-        assert!(refused(decision(), |v| v["fields"][1]["name"] = json!("rationale")).contains("defined twice"));
-        assert!(refused(decision(), |v| v["fields"][0]["name"] = json!("Bad")).starts_with("field name"));
+        assert!(
+            refused(decision(), |v| v["fields"][1]["name"] = json!("rationale"))
+                .contains("defined twice")
+        );
+        assert!(
+            refused(decision(), |v| v["fields"][0]["name"] = json!("Bad"))
+                .starts_with("field name")
+        );
         assert!(refused(decision(), |v| v["fields"][0]["min"] = json!(1)).contains("does not take"));
-        assert!(refused(decision(), |v| v["fields"][0]["max_bytes"] = json!(4097)).contains("1 to 4096"));
-        assert!(refused(decision(), |v| v["fields"][1]["values"] = json!([])).contains("enum values"));
-        assert!(refused(decision(), |v| v["fields"][1]["values"] = json!(["a", "a"])).contains("twice"));
-        assert!(refused(decision(), |v| v["fields"][1]["default"] = json!("maybe")).contains("default"));
-        let too_many: Vec<Value> = (0..25).map(|i| json!({"name": format!("f{i}"), "type": "boolean"})).collect();
-        assert!(refused(decision(), |v| v["fields"] = json!(too_many)).contains("at most 24 fields"));
-        assert!(refused(decision(), |v| v["fields"] = json!([{"name":"n","type":"integer","min":1.5}])).contains("bounds"));
-        assert!(refused(decision(), |v| v["fields"] = json!([{"name":"n","type":"integer","min":3,"max":1}])).contains("above"));
-        assert!(refused(decision(), |v| v["fields"] = json!([{"name":"l","type":"list"}])).contains("needs items"));
+        assert!(
+            refused(decision(), |v| v["fields"][0]["max_bytes"] = json!(4097))
+                .contains("1 to 4096")
+        );
+        assert!(
+            refused(decision(), |v| v["fields"][1]["values"] = json!([])).contains("enum values")
+        );
+        assert!(
+            refused(decision(), |v| v["fields"][1]["values"] = json!(["a", "a"])).contains("twice")
+        );
+        assert!(
+            refused(decision(), |v| v["fields"][1]["default"] = json!("maybe")).contains("default")
+        );
+        let too_many: Vec<Value> = (0..25)
+            .map(|i| json!({"name": format!("f{i}"), "type": "boolean"}))
+            .collect();
+        assert!(
+            refused(decision(), |v| v["fields"] = json!(too_many)).contains("at most 24 fields")
+        );
+        assert!(refused(decision(), |v| v["fields"] =
+            json!([{"name":"n","type":"integer","min":1.5}]))
+        .contains("bounds"));
+        assert!(refused(decision(), |v| v["fields"] =
+            json!([{"name":"n","type":"integer","min":3,"max":1}]))
+        .contains("above"));
+        assert!(refused(decision(), |v| v["fields"] =
+            json!([{"name":"l","type":"list"}]))
+        .contains("needs items"));
         assert!(FormDef::parse(&json!({"schema":1,"name":"m","fields":[{"name":"l","type":"list","items":"integer","max_items":3,"default":[1,2]}]})).is_ok());
     }
 
     #[test]
     fn slot_rules_and_ambiguity() {
-        assert!(refused(decision(), |v| v["edges"][0]["name"] = json!("supersedes")).contains("reserved"));
-        assert!(refused(decision(), |v| v["edges"][1]["name"] = json!("basis")).contains("defined twice"));
-        assert!(refused(decision(), |v| v["edges"][0]["label"]["default"] = json!("elevenchars")).contains("1 to 10"));
-        assert!(refused(decision(), |v| v["edges"][0]["label"]["default"] = json!(" pad")).contains("space"));
-        assert!(refused(decision(), |v| v["edges"][0]["targets"] = json!([])).contains("at least one"));
+        assert!(
+            refused(decision(), |v| v["edges"][0]["name"] = json!("supersedes"))
+                .contains("reserved")
+        );
+        assert!(
+            refused(decision(), |v| v["edges"][1]["name"] = json!("basis"))
+                .contains("defined twice")
+        );
+        assert!(refused(decision(), |v| v["edges"][0]["label"]["default"] =
+            json!("elevenchars"))
+        .contains("1 to 10"));
+        assert!(refused(decision(), |v| v["edges"][0]["label"]["default"] =
+            json!(" pad"))
+        .contains("space"));
+        assert!(
+            refused(decision(), |v| v["edges"][0]["targets"] = json!([])).contains("at least one")
+        );
         assert!(refused(decision(), |v| v["edges"][0]["max"] = json!(17)).contains("max <= 16"));
         assert!(refused(decision(), |v| v["edges"][0]["max"] = json!(0)).contains("1 <= max"));
         assert!(refused(decision(), |v| v["edges"][0]["min"] = json!(5)).contains("min <= max"));
         // `basis` is free and `out`; a `both` slot to the same target overlaps it.
-        assert!(refused(decision(), |v| v["edges"][1]["direction"] = json!("both")).contains("could both match"));
+        assert!(
+            refused(decision(), |v| v["edges"][1]["direction"] = json!("both"))
+                .contains("could both match")
+        );
         // Two exact slots with different labels do not overlap; the same label does.
-        let two_exact = |a: &str, b: &str| json!({"schema":1,"name":"m","edges":[
+        let two_exact = |a: &str, b: &str| {
+            json!({"schema":1,"name":"m","edges":[
             {"name":"x","label":{"mode":"exact","value":a},"direction":"out","targets":["m"],"max":2},
-            {"name":"y","label":{"mode":"exact","value":b},"direction":"out","targets":["m"],"max":2}]});
+            {"name":"y","label":{"mode":"exact","value":b},"direction":"out","targets":["m"],"max":2}]})
+        };
         assert!(FormDef::parse(&two_exact("one", "two")).is_ok());
-        assert!(FormDef::parse(&two_exact("one", "one")).unwrap_err().0.contains("could both match"));
+        assert!(FormDef::parse(&two_exact("one", "one"))
+            .unwrap_err()
+            .0
+            .contains("could both match"));
         let nine: Vec<Value> = (0..9).map(|i| json!({"name": format!("s{i}"), "label":{"mode":"exact","value":format!("l{i}")},"direction":"out","targets":["m"],"max":1})).collect();
-        assert!(FormDef::parse(&json!({"schema":1,"name":"m","edges":nine})).unwrap_err().0.contains("at most 8 edge slots"));
+        assert!(FormDef::parse(&json!({"schema":1,"name":"m","edges":nine}))
+            .unwrap_err()
+            .0
+            .contains("at most 8 edge slots"));
     }
 
     #[test]

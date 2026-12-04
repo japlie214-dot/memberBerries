@@ -42,15 +42,25 @@ fn hook(data: &Path, model: &Path, session: &str, prompt: &str) -> (Duration, St
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(body.as_bytes())
+        .unwrap();
     let out = child.wait_with_output().unwrap();
-    (started.elapsed(), String::from_utf8_lossy(&out.stdout).into_owned())
+    (
+        started.elapsed(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
 }
 
 struct StopService(PathBuf, PathBuf);
 impl Drop for StopService {
     fn drop(&mut self) {
-        let _ = memb(&self.0, &self.1).args(["embed-service", "stop"]).output();
+        let _ = memb(&self.0, &self.1)
+            .args(["embed-service", "stop"])
+            .output();
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -58,14 +68,24 @@ impl Drop for StopService {
 #[test]
 #[ignore = "needs MEMB_BENCH_GEMMA_DIR with an installed model"]
 fn a_hook_never_waits_for_the_model_and_still_returns_lexical_hits() {
-    let model = PathBuf::from(std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR"));
+    let model =
+        PathBuf::from(std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR"));
     let data = std::env::temp_dir().join(format!("memb-hooklat-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&data);
     std::fs::create_dir_all(&data).unwrap();
     let _stop = StopService(data.clone(), model.clone());
     {
         let store = Store::open(&data).unwrap();
-        let topic = store.remember(Draft { title: "Finance".into(), desc: "Money topics".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() }).unwrap().id;
+        let topic = store
+            .remember(Draft {
+                title: "Finance".into(),
+                desc: "Money topics".into(),
+                form: Form::Topic,
+                edges: vec![],
+                properties: BTreeMap::new(),
+            })
+            .unwrap()
+            .id;
         for (title, desc) in [
             ("Quarantine ledger reconciliation", "A nightly job compares the quarantine ledger against the payments table and files the differences."),
             ("Invoice numbering", "Invoices are numbered per fiscal year and never reused."),
@@ -87,11 +107,18 @@ fn a_hook_never_waits_for_the_model_and_still_returns_lexical_hits() {
     ] {
         std::thread::sleep(Duration::from_secs(pause));
         let (took, out) = hook(&data, &model, &format!("t040-{}", rows.len()), PROMPT);
-        println!("hook {label}: {:.2} s, injected the ledger node: {}", took.as_secs_f64(), out.contains("Quarantine ledger"));
+        println!(
+            "hook {label}: {:.2} s, injected the ledger node: {}",
+            took.as_secs_f64(),
+            out.contains("Quarantine ledger")
+        );
         rows.push((label, took, out));
     }
     for (label, took, out) in &rows {
         assert!(*took < Duration::from_millis(3500), "hook {label} took {took:?}: it must never wait for a model load (about 2.5 s here) or the 2 s service deadline plus start-up");
-        assert!(out.contains("Quarantine ledger"), "hook {label} returned no lexical hit: {out}");
+        assert!(
+            out.contains("Quarantine ledger"),
+            "hook {label} returned no lexical hit: {out}"
+        );
     }
 }

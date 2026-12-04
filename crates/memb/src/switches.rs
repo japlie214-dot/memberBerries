@@ -21,7 +21,8 @@ use std::path::Path;
 /// Every tool answers this while `MEMB_OFF=1`.
 pub const ALL_OFF: &str = "memb is switched off by the environment (MEMB_OFF=1)";
 const POCKETS_OFF_ENV: &str = "custom pockets are switched off by the environment (MEMB_POCKETS=0)";
-const POCKETS_OFF_CONFIG: &str = "custom pockets are switched off by the owner (config pockets.enabled)";
+const POCKETS_OFF_CONFIG: &str =
+    "custom pockets are switched off by the owner (config pockets.enabled)";
 const POCKET_OFF_ENV: &str = "that pocket is switched off by the environment (MEMB_POCKET_OFF)";
 const POCKET_OFF_CONFIG: &str = "that pocket is switched off by the owner (config pockets.off)";
 const POCKET_READ_ONLY: &str = "that pocket is read-only by the owner (config pockets.read_only)";
@@ -124,7 +125,8 @@ impl Switches {
 
     /// The sentence for "this custom pocket is read-only by the owner", if it is.
     pub fn pocket_read_only_reason(&self, id: &str) -> Option<&'static str> {
-        (id != memb_store::MEMORY_POCKET && self.pockets_read_only_ids.iter().any(|i| i == id)).then_some(POCKET_READ_ONLY)
+        (id != memb_store::MEMORY_POCKET && self.pockets_read_only_ids.iter().any(|i| i == id))
+            .then_some(POCKET_READ_ONLY)
     }
 
     /// Whether a node tool may touch the pocket `id`: not when the owner switched it off, and a
@@ -143,31 +145,77 @@ impl Switches {
 
     /// The ids of the pockets whose nodes must not be read (off by the owner), among `ids`.
     pub fn switched_off_among(&self, ids: &[String]) -> Vec<String> {
-        ids.iter().filter(|id| self.pocket_off_reason(id).is_some()).cloned().collect()
+        ids.iter()
+            .filter(|id| self.pocket_off_reason(id).is_some())
+            .cloned()
+            .collect()
     }
 
     /// The owner's own view (`memb pocket`, `memb form`): the same switches are shown, the limits
     /// that apply to agents (`allow_agent_create`, `allow_agent_delete`) do not apply to the owner.
     pub fn owner(&self) -> Self {
-        Switches { allow_create: true, allow_delete: true, ..self.clone() }
+        Switches {
+            allow_create: true,
+            allow_delete: true,
+            ..self.clone()
+        }
     }
 
     /// What agents may create and delete.
     pub fn gate(&self) -> Gate {
-        Gate { allow_create: self.allow_create, allow_delete: self.allow_delete }
+        Gate {
+            allow_create: self.allow_create,
+            allow_delete: self.allow_delete,
+        }
     }
 
     /// The state of each switch, for `memb doctor`: (name, value, set by the environment).
     pub fn lines(&self) -> Vec<String> {
         let yn = |b: bool| if b { "on" } else { "off" };
-        let ids = |v: &[String]| if v.is_empty() { "none".to_owned() } else { v.join(", ") };
+        let ids = |v: &[String]| {
+            if v.is_empty() {
+                "none".to_owned()
+            } else {
+                v.join(", ")
+            }
+        };
         vec![
-            format!("MEMB_OFF: {}", if self.all_off { "set, everything is off" } else { "not set" }),
-            format!("MEMB_NO_MEMORY: {}", if env_is("MEMB_NO_MEMORY", "1") { "set, Memory Pocket capture and scroll access are off" } else { "not set" }),
-            format!("custom pockets: {} (MEMB_POCKETS {}, config pockets.enabled {})", yn(self.pockets_off_reason().is_none()), if self.pockets_env_off { "0" } else { "not 0" }, self.pockets_enabled),
-            format!("pockets off: environment {} / config {}", ids(&self.pockets_off_ids_env), ids(&self.pockets_off_ids)),
-            format!("pockets read-only: config {}", ids(&self.pockets_read_only_ids)),
-            format!("agents may create: {} / delete: {}", yn(self.allow_create), yn(self.allow_delete)),
+            format!(
+                "MEMB_OFF: {}",
+                if self.all_off {
+                    "set, everything is off"
+                } else {
+                    "not set"
+                }
+            ),
+            format!(
+                "MEMB_NO_MEMORY: {}",
+                if env_is("MEMB_NO_MEMORY", "1") {
+                    "set, Memory Pocket capture and scroll access are off"
+                } else {
+                    "not set"
+                }
+            ),
+            format!(
+                "custom pockets: {} (MEMB_POCKETS {}, config pockets.enabled {})",
+                yn(self.pockets_off_reason().is_none()),
+                if self.pockets_env_off { "0" } else { "not 0" },
+                self.pockets_enabled
+            ),
+            format!(
+                "pockets off: environment {} / config {}",
+                ids(&self.pockets_off_ids_env),
+                ids(&self.pockets_off_ids)
+            ),
+            format!(
+                "pockets read-only: config {}",
+                ids(&self.pockets_read_only_ids)
+            ),
+            format!(
+                "agents may create: {} / delete: {}",
+                yn(self.allow_create),
+                yn(self.allow_delete)
+            ),
         ]
     }
 }
@@ -181,7 +229,12 @@ mod tests {
 
     fn with_env<T>(vars: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
         let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let names = ["MEMB_OFF", "MEMB_POCKETS", "MEMB_POCKET_OFF", "MEMB_NO_MEMORY"];
+        let names = [
+            "MEMB_OFF",
+            "MEMB_POCKETS",
+            "MEMB_POCKET_OFF",
+            "MEMB_NO_MEMORY",
+        ];
         for n in names {
             std::env::remove_var(n);
         }
@@ -207,10 +260,19 @@ mod tests {
             assert_eq!(s.check_node_tool("lab", true), Ok(()));
             assert_eq!(s.check_node_tool("memory", true), Ok(()));
         });
-        with_env(&[("MEMB_POCKETS", "0"), ("MEMB_POCKET_OFF", "memory,lab")], || {
-            let s = Switches::from_config(&cfg("[pockets]\nenabled = false\noff = [\"lab\"]\nread_only = [\"lab\"]\n"));
-            assert_eq!(s.check_node_tool("memory", true), Ok(()), "the Memory Pocket is not a custom pocket");
-        });
+        with_env(
+            &[("MEMB_POCKETS", "0"), ("MEMB_POCKET_OFF", "memory,lab")],
+            || {
+                let s = Switches::from_config(&cfg(
+                    "[pockets]\nenabled = false\noff = [\"lab\"]\nread_only = [\"lab\"]\n",
+                ));
+                assert_eq!(
+                    s.check_node_tool("memory", true),
+                    Ok(()),
+                    "the Memory Pocket is not a custom pocket"
+                );
+            },
+        );
     }
 
     #[test]
@@ -227,12 +289,22 @@ mod tests {
             let s = Switches::from_config(&Config::default());
             assert_eq!(s.check_node_tool("lab", false), Err(POCKET_OFF_ENV));
             assert_eq!(s.check_node_tool("other", true), Err(POCKET_OFF_ENV));
-            assert_eq!(s.check_node_tool("third", true), Ok(()), "only the listed pockets");
+            assert_eq!(
+                s.check_node_tool("third", true),
+                Ok(()),
+                "only the listed pockets"
+            );
         });
         with_env(&[], || {
-            let s = Switches::from_config(&cfg("[pockets]\noff = [\"lab\"]\nread_only = [\"notes\"]\n"));
+            let s = Switches::from_config(&cfg(
+                "[pockets]\noff = [\"lab\"]\nread_only = [\"notes\"]\n",
+            ));
             assert_eq!(s.check_node_tool("lab", false), Err(POCKET_OFF_CONFIG));
-            assert_eq!(s.check_node_tool("notes", false), Ok(()), "read-only still reads");
+            assert_eq!(
+                s.check_node_tool("notes", false),
+                Ok(()),
+                "read-only still reads"
+            );
             assert_eq!(s.check_node_tool("notes", true), Err(POCKET_READ_ONLY));
             assert_eq!(s.check_node_tool("lab2", true), Ok(()));
         });
@@ -240,7 +312,9 @@ mod tests {
 
     #[test]
     fn the_environment_beats_the_config_and_memb_off_is_exactly_one() {
-        with_env(&[("MEMB_OFF", "1")], || assert!(Switches::from_config(&Config::default()).is_all_off()));
+        with_env(&[("MEMB_OFF", "1")], || {
+            assert!(Switches::from_config(&Config::default()).is_all_off())
+        });
         for not in ["0", "true", "", "yes"] {
             with_env(&[("MEMB_OFF", not)], || assert!(!all_off(), "{not:?}"));
         }
@@ -261,9 +335,17 @@ mod tests {
             assert_eq!(first.check_node_tool("lab", false), Err(POCKET_OFF_CONFIG));
             std::fs::write(dir.join("config.toml"), "[pockets\noff = broken").unwrap();
             let kept = first.refresh(&dir);
-            assert_eq!(kept.check_node_tool("lab", false), Err(POCKET_OFF_CONFIG), "a broken file does not drop a switch");
+            assert_eq!(
+                kept.check_node_tool("lab", false),
+                Err(POCKET_OFF_CONFIG),
+                "a broken file does not drop a switch"
+            );
             std::fs::write(dir.join("config.toml"), "[pockets]\noff = []\n").unwrap();
-            assert_eq!(kept.refresh(&dir).check_node_tool("lab", false), Ok(()), "a valid file is followed");
+            assert_eq!(
+                kept.refresh(&dir).check_node_tool("lab", false),
+                Ok(()),
+                "a valid file is followed"
+            );
             let _ = std::fs::remove_dir_all(&dir);
         });
     }

@@ -21,7 +21,10 @@ pub mod node;
 pub mod registry;
 
 pub use builtin::{builtin_form, builtin_forms, is_builtin, is_reserved_form_name};
-pub use def::{DescMode, DescRule, Extra, FieldDef, FieldType, FormDef, Hygiene, LabelRule, ListItem, RetractRule, SlotDef, TitleRule};
+pub use def::{
+    DescMode, DescRule, Extra, FieldDef, FieldType, FormDef, Hygiene, LabelRule, ListItem,
+    RetractRule, SlotDef, TitleRule,
+};
 pub use evolve::additive_changes;
 pub use node::{validate_node, FormNodeInput, TargetInfo, ValidNode};
 pub use registry::{FormInfo, Limits, Registry, StoredForm};

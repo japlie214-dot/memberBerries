@@ -90,18 +90,22 @@ fn excerpt(chunk: &ScrollChunk) -> String {
 
 /// Tokens that look like a file path, a source file, a flag or a Rust path.
 fn entities(text: &str) -> BTreeSet<String> {
-    text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '"' | '\'' | '`' | '[' | ']'))
-        .map(|t| t.trim_end_matches(['.', ':']))
-        .filter(|t| t.len() >= 3 && t.len() <= 80)
-        .filter(|t| {
-            t.starts_with("--")
-                || t.contains("::")
-                || t.contains('/')
-                || t.contains('\\')
-                || [".rs", ".toml", ".md", ".json", ".exe", ".ps1", ".py"].iter().any(|e| t.ends_with(e))
-        })
-        .map(str::to_owned)
-        .collect()
+    text.split(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '"' | '\'' | '`' | '[' | ']')
+    })
+    .map(|t| t.trim_end_matches(['.', ':']))
+    .filter(|t| t.len() >= 3 && t.len() <= 80)
+    .filter(|t| {
+        t.starts_with("--")
+            || t.contains("::")
+            || t.contains('/')
+            || t.contains('\\')
+            || [".rs", ".toml", ".md", ".json", ".exe", ".ps1", ".py"]
+                .iter()
+                .any(|e| t.ends_with(e))
+    })
+    .map(str::to_owned)
+    .collect()
 }
 
 /// `key=value` and `key: value` pairs with short alphanumeric keys and values.
@@ -111,8 +115,14 @@ fn pairs(text: &str) -> BTreeMap<String, String> {
         let line = line.trim().trim_start_matches('-').trim();
         for sep in ['=', ':'] {
             if let Some((k, v)) = line.split_once(sep) {
-                let (k, v) = (k.trim().to_lowercase(), v.split_whitespace().next().unwrap_or("").to_lowercase());
-                let key_ok = !k.is_empty() && k.len() <= 40 && k.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+                let (k, v) = (
+                    k.trim().to_lowercase(),
+                    v.split_whitespace().next().unwrap_or("").to_lowercase(),
+                );
+                let key_ok = !k.is_empty()
+                    && k.len() <= 40
+                    && k.chars()
+                        .all(|c| c.is_alphanumeric() || c == '_' || c == '.');
                 let val_ok = !v.is_empty() && v.len() <= 40;
                 if key_ok && val_ok {
                     map.insert(k, v);
@@ -134,7 +144,8 @@ pub fn build_linked_packets(
     links: &LinkSet,
     nodes: &BTreeMap<u64, Node>,
 ) -> Vec<LinkedPacket> {
-    let by_id: BTreeMap<&str, &ScrollChunk> = chunks.iter().map(|c| (c.chunk_id.as_str(), c)).collect();
+    let by_id: BTreeMap<&str, &ScrollChunk> =
+        chunks.iter().map(|c| (c.chunk_id.as_str(), c)).collect();
     // Connected components over chunk-to-chunk links.
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut groups: Vec<Vec<&ScrollChunk>> = Vec::new();
@@ -210,16 +221,29 @@ pub fn build_linked_packets(
                     excerpt: c.summary.is_none().then(|| excerpt(c)),
                 })
                 .collect();
-            let distinct_sessions = briefs.iter().map(|b| &b.session_id).collect::<BTreeSet<_>>().len();
+            let distinct_sessions = briefs
+                .iter()
+                .map(|b| &b.session_id)
+                .collect::<BTreeSet<_>>()
+                .len();
             // Entities shared by two or more chunks of the packet.
             let mut counts: BTreeMap<String, usize> = BTreeMap::new();
             for b in &briefs {
-                let text = format!("{}\n{}", b.summary.as_deref().unwrap_or(""), b.excerpt.as_deref().unwrap_or(""));
+                let text = format!(
+                    "{}\n{}",
+                    b.summary.as_deref().unwrap_or(""),
+                    b.excerpt.as_deref().unwrap_or("")
+                );
                 for e in entities(&text) {
                     *counts.entry(e).or_default() += 1;
                 }
             }
-            let shared_entities: Vec<String> = counts.into_iter().filter(|(_, n)| *n >= 2).map(|(e, _)| e).take(20).collect();
+            let shared_entities: Vec<String> = counts
+                .into_iter()
+                .filter(|(_, n)| *n >= 2)
+                .map(|(e, _)| e)
+                .take(20)
+                .collect();
             let mut chunk_pairs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
             for b in &briefs {
                 for (k, v) in pairs(b.summary.as_deref().unwrap_or("")) {
@@ -228,7 +252,9 @@ pub fn build_linked_packets(
             }
             let conflict_hint = related_nodes.iter().any(|n| {
                 pairs(&n.desc).iter().any(|(k, v)| {
-                    chunk_pairs.get(k).is_some_and(|values| values.iter().any(|cv| cv != v))
+                    chunk_pairs
+                        .get(k)
+                        .is_some_and(|values| values.iter().any(|cv| cv != v))
                 })
             });
             let mut hasher = Sha256::new();
@@ -242,7 +268,11 @@ pub fn build_linked_packets(
                 let stamp = nodes.get(&n.id).map_or(0, |node| node.updated_at_ms);
                 hasher.update(format!("note:{}:{}", n.id, stamp).as_bytes());
             }
-            let hash: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            let hash: String = hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
             packets.push(LinkedPacket {
                 reason: reason.into(),
                 chunks: briefs,
@@ -260,14 +290,18 @@ pub fn build_linked_packets(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memb_scroll::{ScrollMessage, Role};
+    use memb_scroll::{Role, ScrollMessage};
 
     fn chunk(id: &str, summary: Option<&str>, user_text: &str, flag: Option<bool>) -> ScrollChunk {
         ScrollChunk {
             chunk_id: id.into(),
             session_id: id.split('_').nth(1).unwrap().into(),
             chunk_index: 0,
-            messages: vec![ScrollMessage { role: Role::User, content: user_text.into(), ts_ms: 1 }],
+            messages: vec![ScrollMessage {
+                role: Role::User,
+                content: user_text.into(),
+                ts_ms: 1,
+            }],
             summary: summary.map(str::to_owned),
             created_at_ms: 1,
             curated: false,
@@ -278,19 +312,38 @@ mod tests {
 
     fn node(id: u64, form: Form, status: NodeStatus, desc: &str, updated: u64) -> Node {
         Node {
-            id, title: format!("node {id}"), desc: desc.into(), form, status, edges: vec![],
-            properties: Default::default(), supersedes: None, created_at_ms: 1, updated_at_ms: updated, pocket: "memory".into(), form_version: 1,
+            id,
+            title: format!("node {id}"),
+            desc: desc.into(),
+            form,
+            status,
+            edges: vec![],
+            properties: Default::default(),
+            supersedes: None,
+            created_at_ms: 1,
+            updated_at_ms: updated,
+            pocket: "memory".into(),
+            form_version: 1,
         }
     }
 
     fn links(chunk_pairs: &[(&str, &str)], node_pairs: &[(&str, u64, f32)]) -> LinkSet {
         let mut set = LinkSet::default();
         for (a, b) in chunk_pairs {
-            set.chunk_links.entry((*a).into()).or_default().insert((*b).into());
-            set.chunk_links.entry((*b).into()).or_default().insert((*a).into());
+            set.chunk_links
+                .entry((*a).into())
+                .or_default()
+                .insert((*b).into());
+            set.chunk_links
+                .entry((*b).into())
+                .or_default()
+                .insert((*a).into());
         }
         for (c, n, s) in node_pairs {
-            set.node_links.entry((*c).into()).or_default().push((*n, *s));
+            set.node_links
+                .entry((*c).into())
+                .or_default()
+                .push((*n, *s));
         }
         set
     }
@@ -298,62 +351,153 @@ mod tests {
     #[test]
     fn the_three_rules_decide_which_chunks_enter_a_packet() {
         let chunks = vec![
-            chunk("chk_s1_0000", Some("- uses crates/memb/src/main.rs\n- retain_tail=10"), "one", None),
-            chunk("chk_s2_0000", Some("- edits crates/memb/src/main.rs\n- retain_tail=12"), "two", None),
-            chunk("chk_s3_0000", Some("- touches an existing node"), "three", None),
+            chunk(
+                "chk_s1_0000",
+                Some("- uses crates/memb/src/main.rs\n- retain_tail=10"),
+                "one",
+                None,
+            ),
+            chunk(
+                "chk_s2_0000",
+                Some("- edits crates/memb/src/main.rs\n- retain_tail=12"),
+                "two",
+                None,
+            ),
+            chunk(
+                "chk_s3_0000",
+                Some("- touches an existing node"),
+                "three",
+                None,
+            ),
             chunk("chk_s4_0000", Some("- plain chatter"), "four", None),
-            chunk("chk_s5_0000", None, "From now on use the release profile", None),
+            chunk(
+                "chk_s5_0000",
+                None,
+                "From now on use the release profile",
+                None,
+            ),
             chunk("chk_s6_0000", Some("- flagged"), "six", Some(true)),
         ];
         let nodes: BTreeMap<u64, Node> = [
-            (7, node(7, Form::Fact, NodeStatus::Active, "retain_tail=10 keeps the overlap", 50)),
+            (
+                7,
+                node(
+                    7,
+                    Form::Fact,
+                    NodeStatus::Active,
+                    "retain_tail=10 keeps the overlap",
+                    50,
+                ),
+            ),
             (8, node(8, Form::Topic, NodeStatus::Active, "a topic", 5)),
             (9, node(9, Form::Claim, NodeStatus::Retracted, "gone", 5)),
-        ].into_iter().collect();
+        ]
+        .into_iter()
+        .collect();
         let l = links(
             &[("chk_s1_0000", "chk_s2_0000")],
-            &[("chk_s1_0000", 7, 0.9), ("chk_s3_0000", 7, 0.8), ("chk_s3_0000", 8, 0.99), ("chk_s3_0000", 9, 0.99)],
+            &[
+                ("chk_s1_0000", 7, 0.9),
+                ("chk_s3_0000", 7, 0.8),
+                ("chk_s3_0000", 8, 0.99),
+                ("chk_s3_0000", 9, 0.99),
+            ],
         );
         let packets = build_linked_packets(&chunks, &l, &nodes);
-        let reasons: Vec<(&str, usize)> = packets.iter().map(|p| (p.reason.as_str(), p.chunks.len())).collect();
+        let reasons: Vec<(&str, usize)> = packets
+            .iter()
+            .map(|p| (p.reason.as_str(), p.chunks.len()))
+            .collect();
         assert_eq!(
             reasons,
-            vec![("corroboration_cluster", 2), ("existing_node_touch", 1), ("explicit_user_directive", 1), ("explicit_user_directive", 1)],
+            vec![
+                ("corroboration_cluster", 2),
+                ("existing_node_touch", 1),
+                ("explicit_user_directive", 1),
+                ("explicit_user_directive", 1)
+            ],
             "s4 meets no rule and is in no packet"
         );
-        let all: Vec<&str> = packets.iter().flat_map(|p| p.chunks.iter().map(|c| c.chunk_id.as_str())).collect();
+        let all: Vec<&str> = packets
+            .iter()
+            .flat_map(|p| p.chunks.iter().map(|c| c.chunk_id.as_str()))
+            .collect();
         assert!(!all.contains(&"chk_s4_0000"));
         let cluster = &packets[0];
         assert_eq!(cluster.distinct_sessions, 2);
-        assert_eq!(cluster.shared_entities, vec!["crates/memb/src/main.rs".to_string()]);
-        assert_eq!(cluster.related_nodes.iter().map(|n| n.id).collect::<Vec<_>>(), vec![7]);
-        assert!(cluster.conflict_hint, "retain_tail is 10 in the node, 10 and 12 in the chunks: disagreement");
+        assert_eq!(
+            cluster.shared_entities,
+            vec!["crates/memb/src/main.rs".to_string()]
+        );
+        assert_eq!(
+            cluster
+                .related_nodes
+                .iter()
+                .map(|n| n.id)
+                .collect::<Vec<_>>(),
+            vec![7]
+        );
+        assert!(
+            cluster.conflict_hint,
+            "retain_tail is 10 in the node, 10 and 12 in the chunks: disagreement"
+        );
         // Only active knowledge/claim nodes are listed: topic 8 and retracted claim 9 are not.
-        assert_eq!(packets[1].related_nodes.iter().map(|n| n.id).collect::<Vec<_>>(), vec![7]);
+        assert_eq!(
+            packets[1]
+                .related_nodes
+                .iter()
+                .map(|n| n.id)
+                .collect::<Vec<_>>(),
+            vec![7]
+        );
         assert!(!packets[1].conflict_hint);
         // Chunk without a summary: its directive is found in the user's own words and an excerpt is offered.
-        assert!(packets[2].chunks[0].excerpt.as_deref().unwrap().contains("From now on"));
+        assert!(packets[2].chunks[0]
+            .excerpt
+            .as_deref()
+            .unwrap()
+            .contains("From now on"));
     }
 
     #[test]
     fn large_groups_split_and_the_hash_tracks_content_and_related_node_edits() {
-        let chunks: Vec<ScrollChunk> = (0..7).map(|i| chunk(&format!("chk_s{i}_0000"), Some("- same"), "x", None)).collect();
-        let ids: Vec<(String, String)> = (1..7).map(|i| ("chk_s0_0000".to_string(), format!("chk_s{i}_0000"))).collect();
+        let chunks: Vec<ScrollChunk> = (0..7)
+            .map(|i| chunk(&format!("chk_s{i}_0000"), Some("- same"), "x", None))
+            .collect();
+        let ids: Vec<(String, String)> = (1..7)
+            .map(|i| ("chk_s0_0000".to_string(), format!("chk_s{i}_0000")))
+            .collect();
         let pairs: Vec<(&str, &str)> = ids.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-        let nodes: BTreeMap<u64, Node> = [(1, node(1, Form::Fact, NodeStatus::Active, "d", 10))].into_iter().collect();
+        let nodes: BTreeMap<u64, Node> = [(1, node(1, Form::Fact, NodeStatus::Active, "d", 10))]
+            .into_iter()
+            .collect();
         let l = links(&pairs, &[("chk_s0_0000", 1, 0.9)]);
         let packets = build_linked_packets(&chunks, &l, &nodes);
-        assert_eq!(packets.iter().map(|p| p.chunks.len()).collect::<Vec<_>>(), vec![5, 2]);
+        assert_eq!(
+            packets.iter().map(|p| p.chunks.len()).collect::<Vec<_>>(),
+            vec![5, 2]
+        );
         assert_eq!(packets[0].related_nodes.len(), 1);
-        assert!(packets[1].related_nodes.is_empty(), "the second part has no node link of its own");
+        assert!(
+            packets[1].related_nodes.is_empty(),
+            "the second part has no node link of its own"
+        );
         // The same inputs hash the same; a changed summary or an edited related node changes it.
         let again = build_linked_packets(&chunks, &l, &nodes);
         assert_eq!(packets[0].hash, again[0].hash);
         let mut changed = chunks.clone();
         changed[0].summary = Some("- different".into());
-        assert_ne!(build_linked_packets(&changed, &l, &nodes)[0].hash, packets[0].hash);
-        let edited: BTreeMap<u64, Node> = [(1, node(1, Form::Fact, NodeStatus::Active, "d", 11))].into_iter().collect();
-        assert_ne!(build_linked_packets(&chunks, &l, &edited)[0].hash, packets[0].hash);
+        assert_ne!(
+            build_linked_packets(&changed, &l, &nodes)[0].hash,
+            packets[0].hash
+        );
+        let edited: BTreeMap<u64, Node> = [(1, node(1, Form::Fact, NodeStatus::Active, "d", 11))]
+            .into_iter()
+            .collect();
+        assert_ne!(
+            build_linked_packets(&chunks, &l, &edited)[0].hash,
+            packets[0].hash
+        );
         assert_eq!(packets[0].hash.len(), 64);
     }
 }

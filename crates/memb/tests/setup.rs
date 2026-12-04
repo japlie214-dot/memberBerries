@@ -22,10 +22,18 @@ impl Profile {
         std::fs::create_dir_all(root.join("profile")).unwrap();
         std::fs::create_dir_all(root.join("local")).unwrap();
         // A throwaway name that is valid under memb's task-name rule and can never be the real task.
-        let short: String = name.chars().filter(char::is_ascii_alphanumeric).take(14).collect();
+        let short: String = name
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(14)
+            .collect();
         let task = format!("MemberBerriesDaemon-test-{short}{}", std::process::id());
         assert_ne!(task, "MemberBerriesDaemon");
-        Self { root, task, scheduler }
+        Self {
+            root,
+            task,
+            scheduler,
+        }
     }
 
     fn profile(&self) -> PathBuf {
@@ -54,7 +62,14 @@ impl Profile {
 
     /// Like `run`, with extra environment (applied last, so it can override), a working
     /// folder, and optionally another copy of the program to run.
-    fn run_with(&self, args: &[&str], stdin: &str, envs: &[(&str, &str)], cwd: Option<&Path>, program: Option<&Path>) -> Output {
+    fn run_with(
+        &self,
+        args: &[&str],
+        stdin: &str,
+        envs: &[(&str, &str)],
+        cwd: Option<&Path>,
+        program: Option<&Path>,
+    ) -> Output {
         let mut command = match program {
             Some(p) => Command::new(p),
             None => Command::new(env!("CARGO_BIN_EXE_memb")),
@@ -85,7 +100,12 @@ impl Profile {
             command.current_dir(dir);
         }
         let mut child = command.spawn().unwrap();
-        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
         child.wait_with_output().unwrap()
     }
 }
@@ -93,18 +113,31 @@ impl Profile {
 impl Drop for Profile {
     fn drop(&mut self) {
         if self.scheduler && cfg!(windows) {
-            let _ = Command::new("schtasks").args(["/Delete", "/TN", &self.task, "/F"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            let _ = Command::new("schtasks")
+                .args(["/Delete", "/TN", &self.task, "/F"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
         }
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
 fn text(out: &Output) -> (String, String) {
-    (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
 }
 
 fn task_exists(name: &str) -> bool {
-    Command::new("schtasks").args(["/Query", "/TN", name]).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+    Command::new("schtasks")
+        .args(["/Query", "/TN", name])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 #[test]
@@ -114,13 +147,26 @@ fn first_run_sets_up_the_per_user_folder_and_prints_its_notice_once() {
     let (stdout, stderr) = text(&out);
     assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
     assert!(stderr.contains("memb first run: set up"), "{stderr}");
-    for needle in ["session capture is ON", "curation is ON", "memb config set scroll.capture false", "memb uninstall"] {
+    for needle in [
+        "session capture is ON",
+        "curation is ON",
+        "memb config set scroll.capture false",
+        "memb uninstall",
+    ] {
         assert!(stderr.contains(needle), "{needle}: {stderr}");
     }
-    assert!(stdout.contains(&p.data().display().to_string()), "doctor reports the per-user folder: {stdout}");
+    assert!(
+        stdout.contains(&p.data().display().to_string()),
+        "doctor reports the per-user folder: {stdout}"
+    );
     assert!(p.data().join("config.toml").is_file() && p.data().join(".first-run-done").is_file());
     let config = std::fs::read_to_string(p.data().join("config.toml")).unwrap();
-    assert!(config.contains("auto_download = true") && config.contains("capture = true") && config.contains("daemon_enabled = true"), "{config}");
+    assert!(
+        config.contains("auto_download = true")
+            && config.contains("capture = true")
+            && config.contains("daemon_enabled = true"),
+        "{config}"
+    );
     // The old %LOCALAPPDATA% folder is not created and the second run is silent.
     assert!(!p.local().join("memberBerries").exists());
     let again = p.run(&["doctor"], "");
@@ -147,7 +193,10 @@ fn a_chosen_data_folder_and_an_old_store_are_left_alone() {
     let (_, stderr) = text(&out);
     assert!(!stderr.contains("first run"), "{stderr}");
     assert!(!chosen.join("config.toml").exists() && !chosen.join(".first-run-done").exists());
-    assert!(!p.home().exists(), "no per-user folder is created when MEMB_DATA_DIR is set");
+    assert!(
+        !p.home().exists(),
+        "no per-user folder is created when MEMB_DATA_DIR is set"
+    );
 
     // An old store and no per-user folder: it keeps being used, with an offer to migrate.
     let q = Profile::new("legacy", false);
@@ -156,7 +205,14 @@ fn a_chosen_data_folder_and_an_old_store_are_left_alone() {
     {
         // Create a real database in the old folder through a normal memb command.
         let mut c = Command::new(env!("CARGO_BIN_EXE_memb"));
-        let made = c.arg("doctor").env("MEMB_DATA_DIR", &old).env("MEMB_NO_TASK_SETUP", "1").env("MEMB_EMBED_SERVICE", "0").stdin(Stdio::null()).output().unwrap();
+        let made = c
+            .arg("doctor")
+            .env("MEMB_DATA_DIR", &old)
+            .env("MEMB_NO_TASK_SETUP", "1")
+            .env("MEMB_EMBED_SERVICE", "0")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
         assert_eq!(made.status.code(), Some(0));
     }
     assert!(old.join("memory.redb").is_file());
@@ -171,31 +227,77 @@ fn a_chosen_data_folder_and_an_old_store_are_left_alone() {
     // `memb setup migrate` copies it and never overwrites.
     let moved = q.run(&["setup", "migrate"], "");
     assert_eq!(moved.status.code(), Some(0), "{:?}", text(&moved));
-    assert!(q.data().join("memory.redb").is_file() && old.join("memory.redb").is_file(), "copied, the old store is untouched");
-    assert_eq!(q.run(&["setup", "migrate"], "").status.code(), Some(1), "a second migrate refuses to overwrite");
+    assert!(
+        q.data().join("memory.redb").is_file() && old.join("memory.redb").is_file(),
+        "copied, the old store is untouched"
+    );
+    assert_eq!(
+        q.run(&["setup", "migrate"], "").status.code(),
+        Some(1),
+        "a second migrate refuses to overwrite"
+    );
 }
 
 #[test]
 fn config_commands_edit_the_file_with_validation() {
     let p = Profile::new("config", false);
-    let get = |key: &str| text(&p.run(&["config", "get", key], "")).0.trim().to_owned();
+    let get = |key: &str| {
+        text(&p.run(&["config", "get", key], ""))
+            .0
+            .trim()
+            .to_owned()
+    };
     assert_eq!(get("scroll.capture"), "true", "capture is on by default");
     assert_eq!(get("curator.daemon_enabled"), "true");
-    assert_eq!(get("curator.auto_apply"), "false", "auto-apply stays off by default");
-    assert_eq!(p.run(&["config", "set", "scroll.capture", "false"], "").status.code(), Some(0));
+    assert_eq!(
+        get("curator.auto_apply"),
+        "false",
+        "auto-apply stays off by default"
+    );
+    assert_eq!(
+        p.run(&["config", "set", "scroll.capture", "false"], "")
+            .status
+            .code(),
+        Some(0)
+    );
     assert_eq!(get("scroll.capture"), "false");
     let bad = p.run(&["config", "set", "scroll.max_messages", "5"], "");
     assert_eq!(bad.status.code(), Some(1));
-    assert!(text(&bad).1.contains("scroll.max_messages"), "{}", text(&bad).1);
-    assert_eq!(p.run(&["config", "set", "scroll.capture", "maybe"], "").status.code(), Some(1));
-    assert_eq!(p.run(&["config", "set", "scroll.captrue", "true"], "").status.code(), Some(1));
-    assert_eq!(p.run(&["config", "unset", "scroll.capture"], "").status.code(), Some(0));
+    assert!(
+        text(&bad).1.contains("scroll.max_messages"),
+        "{}",
+        text(&bad).1
+    );
+    assert_eq!(
+        p.run(&["config", "set", "scroll.capture", "maybe"], "")
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        p.run(&["config", "set", "scroll.captrue", "true"], "")
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        p.run(&["config", "unset", "scroll.capture"], "")
+            .status
+            .code(),
+        Some(0)
+    );
     assert_eq!(get("scroll.capture"), "true", "unset restores the default");
     let list = text(&p.run(&["config", "list"], "")).0;
-    assert!(list.contains("scroll.capture = true") && list.contains("curator.daemon_enabled = true"), "{list}");
+    assert!(
+        list.contains("scroll.capture = true") && list.contains("curator.daemon_enabled = true"),
+        "{list}"
+    );
     // The comments of the shipped file survive every edit.
     let file = std::fs::read_to_string(p.data().join("config.toml")).unwrap();
-    assert!(file.contains("# memb config.toml") && file.contains("[scroll]"), "{file}");
+    assert!(
+        file.contains("# memb config.toml") && file.contains("[scroll]"),
+        "{file}"
+    );
 }
 
 fn seed_install(p: &Profile) -> (PathBuf, PathBuf, PathBuf) {
@@ -214,7 +316,10 @@ fn seed_install(p: &Profile) -> (PathBuf, PathBuf, PathBuf) {
     std::fs::write(old_secrets.join("snowflake.p8"), "not a real key").unwrap();
     std::fs::write(
         p.fake_env(),
-        format!("MEMB_DATA_DIR={}\nMEMB_SCROLL_CAPTURE=1\nUNRELATED=keep\nMEMB_OTHER=keep\n", p.data().display()),
+        format!(
+            "MEMB_DATA_DIR={}\nMEMB_SCROLL_CAPTURE=1\nUNRELATED=keep\nMEMB_OTHER=keep\n",
+            p.data().display()
+        ),
     )
     .unwrap();
     (secrets, old, old_secrets)
@@ -239,14 +344,26 @@ fn uninstall_lists_first_and_removes_everything_only_after_a_typed_word() {
     ] {
         assert!(stdout.contains(needle), "{needle}: {stdout}");
     }
-    assert!(!stdout.contains("UNRELATED") && !stdout.contains("MEMB_OTHER"), "only the variables memb asks for: {stdout}");
-    assert!(!stdout.contains("user environment variable MEMB_SCROLL_CAPTURE"), "memb never set it, so it is not on the removal list: {stdout}");
+    assert!(
+        !stdout.contains("UNRELATED") && !stdout.contains("MEMB_OTHER"),
+        "only the variables memb asks for: {stdout}"
+    );
+    assert!(
+        !stdout.contains("user environment variable MEMB_SCROLL_CAPTURE"),
+        "memb never set it, so it is not on the removal list: {stdout}"
+    );
     assert!(p.home().is_dir() && old.is_dir());
 
     // The wrong word, or no word: nothing is removed.
     let nope = p.run(&["uninstall", "--yes"], "delete\n");
     assert_eq!(nope.status.code(), Some(1), "{:?}", text(&nope));
-    assert!(p.home().is_dir() && old.is_dir() && std::fs::read_to_string(p.fake_env()).unwrap().contains("MEMB_DATA_DIR="));
+    assert!(
+        p.home().is_dir()
+            && old.is_dir()
+            && std::fs::read_to_string(p.fake_env())
+                .unwrap()
+                .contains("MEMB_DATA_DIR=")
+    );
     assert_eq!(p.run(&["uninstall", "--yes"], "").status.code(), Some(1));
     assert!(p.home().is_dir());
 
@@ -254,21 +371,44 @@ fn uninstall_lists_first_and_removes_everything_only_after_a_typed_word() {
     let kept = p.run(&["uninstall", "--yes"], "DELETE\nno\n");
     let (stdout, stderr) = text(&kept);
     assert_eq!(kept.status.code(), Some(0), "{stdout}\n{stderr}");
-    assert!(secrets.join("key.p8").is_file() && old_secrets.join("snowflake.p8").is_file(), "secrets kept: {stdout}");
+    assert!(
+        secrets.join("key.p8").is_file() && old_secrets.join("snowflake.p8").is_file(),
+        "secrets kept: {stdout}"
+    );
     assert!(!p.data().join("config.toml").exists() && !p.data().join("memory.redb").exists());
     assert!(!p.home().join("bin").exists() && !old.join("models").exists());
     let env_left = std::fs::read_to_string(p.fake_env()).unwrap();
-    assert!(!env_left.contains("MEMB_DATA_DIR"), "MEMB_DATA_DIR pointed into the removed folder: {env_left}");
-    assert!(env_left.contains("MEMB_SCROLL_CAPTURE=1"), "a variable memb never set stays: {env_left}");
-    assert!(env_left.contains("UNRELATED=keep") && env_left.contains("MEMB_OTHER=keep"), "{env_left}");
+    assert!(
+        !env_left.contains("MEMB_DATA_DIR"),
+        "MEMB_DATA_DIR pointed into the removed folder: {env_left}"
+    );
+    assert!(
+        env_left.contains("MEMB_SCROLL_CAPTURE=1"),
+        "a variable memb never set stays: {env_left}"
+    );
+    assert!(
+        env_left.contains("UNRELATED=keep") && env_left.contains("MEMB_OTHER=keep"),
+        "{env_left}"
+    );
 
     // A second uninstall with the separate confirmation removes the secrets folders too, and
     // --also-env removes the two switches memb reads (and nothing else).
-    let all = p.run(&["uninstall", "--yes", "--also-env"], "DELETE\nDELETE-SECRETS\n");
+    let all = p.run(
+        &["uninstall", "--yes", "--also-env"],
+        "DELETE\nDELETE-SECRETS\n",
+    );
     assert_eq!(all.status.code(), Some(0), "{:?}", text(&all));
-    assert!(!p.home().exists() && !old.exists(), "nothing of memb is left");
+    assert!(
+        !p.home().exists() && !old.exists(),
+        "nothing of memb is left"
+    );
     let env_left = std::fs::read_to_string(p.fake_env()).unwrap();
-    assert!(!env_left.contains("MEMB_SCROLL_CAPTURE") && env_left.contains("UNRELATED=keep") && env_left.contains("MEMB_OTHER=keep"), "{env_left}");
+    assert!(
+        !env_left.contains("MEMB_SCROLL_CAPTURE")
+            && env_left.contains("UNRELATED=keep")
+            && env_left.contains("MEMB_OTHER=keep"),
+        "{env_left}"
+    );
     // And with nothing left it says so.
     assert!(text(&p.run(&["uninstall"], "")).0.contains("nothing"));
 }
@@ -291,7 +431,10 @@ fn a_custom_data_folder_is_reported_not_removed() {
         .output()
         .unwrap();
     let (stdout, _) = text(&out);
-    assert!(stdout.contains("Not removed") && stdout.contains(&custom.display().to_string()), "{stdout}");
+    assert!(
+        stdout.contains("Not removed") && stdout.contains(&custom.display().to_string()),
+        "{stdout}"
+    );
     assert!(custom.join("memory.redb").is_file());
 }
 
@@ -308,7 +451,12 @@ fn junction(link: &Path, target: &Path) {
         .stderr(Stdio::null())
         .status()
         .unwrap();
-    assert!(status.success(), "mklink /J {} {}", link.display(), target.display());
+    assert!(
+        status.success(),
+        "mklink /J {} {}",
+        link.display(),
+        target.display()
+    );
 }
 
 /// A folder outside the profile with files that must survive: `other.txt` and a `secrets` folder
@@ -343,13 +491,34 @@ fn uninstall_never_follows_a_junction_even_when_it_runs_from_inside_the_folder()
         // The dry run must not list a secrets folder that is only reachable through the link.
         let dry = p.run_with(&["uninstall"], "", &[], Some(&cwd), exe.as_deref());
         let (stdout, _) = text(&dry);
-        assert!(!stdout.contains(&v.join("secrets").display().to_string()), "{stdout}");
-        assert!(!stdout.contains(&p.data().join("secrets").display().to_string()), "{stdout}");
-        assert!(!stdout.contains("MEMB_DATA_DIR"), "the variable is not set, so the text must not blame it: {stdout}");
-        let out = p.run_with(&["uninstall", "--yes"], "DELETE\nno\n", &[], Some(&cwd), exe.as_deref());
+        assert!(
+            !stdout.contains(&v.join("secrets").display().to_string()),
+            "{stdout}"
+        );
+        assert!(
+            !stdout.contains(&p.data().join("secrets").display().to_string()),
+            "{stdout}"
+        );
+        assert!(
+            !stdout.contains("MEMB_DATA_DIR"),
+            "the variable is not set, so the text must not blame it: {stdout}"
+        );
+        let out = p.run_with(
+            &["uninstall", "--yes"],
+            "DELETE\nno\n",
+            &[],
+            Some(&cwd),
+            exe.as_deref(),
+        );
         assert!(out.status.success(), "{:?}", text(&out));
-        assert!(v.join("other.txt").is_file(), "from_inside={from_inside}: the file behind the junction was deleted");
-        assert!(v.join("secrets").join("k.p8").is_file(), "from_inside={from_inside}: the secrets behind the junction were deleted");
+        assert!(
+            v.join("other.txt").is_file(),
+            "from_inside={from_inside}: the file behind the junction was deleted"
+        );
+        assert!(
+            v.join("secrets").join("k.p8").is_file(),
+            "from_inside={from_inside}: the secrets behind the junction were deleted"
+        );
         assert!(!p.data().exists(), "the junction itself is removed");
     }
 }
@@ -361,9 +530,18 @@ fn a_junction_as_the_memb_folder_itself_is_removed_as_a_link() {
     let v = victim(&p);
     std::fs::create_dir_all(p.profile()).unwrap();
     junction(&p.home(), &v);
-    let out = p.run_with(&["uninstall", "--yes"], "DELETE\n", &[], Some(&p.root), None);
+    let out = p.run_with(
+        &["uninstall", "--yes"],
+        "DELETE\n",
+        &[],
+        Some(&p.root),
+        None,
+    );
     assert!(out.status.success(), "{:?}", text(&out));
-    assert!(v.join("other.txt").is_file() && v.join("secrets").join("k.p8").is_file(), "the target of the link survives");
+    assert!(
+        v.join("other.txt").is_file() && v.join("secrets").join("k.p8").is_file(),
+        "the target of the link survives"
+    );
     assert!(!p.home().exists(), "only the link is gone");
 }
 
@@ -386,11 +564,22 @@ fn uninstall_refuses_empty_or_relative_profile_variables() {
     ] {
         for args in [vec!["uninstall"], vec!["uninstall", "--yes"]] {
             let out = p.run_with(&args, "DELETE\nDELETE-SECRETS\n", &envs, Some(&cwd), None);
-            assert_eq!(out.status.code(), Some(1), "{envs:?} {args:?}: {:?}", text(&out));
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "{envs:?} {args:?}: {:?}",
+                text(&out)
+            );
             let (stdout, stderr) = text(&out);
-            assert!(stderr.contains("refused") && stderr.contains("absolute"), "{envs:?}: {stderr}");
+            assert!(
+                stderr.contains("refused") && stderr.contains("absolute"),
+                "{envs:?}: {stderr}"
+            );
             assert!(!stdout.contains("removed"), "{envs:?}: {stdout}");
-            assert!(cwd.join("memberBerries").join("keep.txt").is_file(), "{envs:?}: the current folder's memberBerries was touched");
+            assert!(
+                cwd.join("memberBerries").join("keep.txt").is_file(),
+                "{envs:?}: the current folder's memberBerries was touched"
+            );
         }
     }
 }
@@ -406,7 +595,10 @@ fn uninstall_refuses_the_profile_the_current_folder_and_their_ancestors() {
     let out = p.run_with(
         &["uninstall", "--yes"],
         "DELETE\n",
-        &[("LOCALAPPDATA", outer.to_str().unwrap()), ("USERPROFILE", profile_is_target.to_str().unwrap())],
+        &[
+            ("LOCALAPPDATA", outer.to_str().unwrap()),
+            ("USERPROFILE", profile_is_target.to_str().unwrap()),
+        ],
         Some(&p.root),
         None,
     );
@@ -419,12 +611,19 @@ fn uninstall_refuses_the_profile_the_current_folder_and_their_ancestors() {
     let out = p.run_with(
         &["uninstall", "--yes"],
         "DELETE\n",
-        &[("LOCALAPPDATA", outer.to_str().unwrap()), ("USERPROFILE", inner_profile.to_str().unwrap())],
+        &[
+            ("LOCALAPPDATA", outer.to_str().unwrap()),
+            ("USERPROFILE", inner_profile.to_str().unwrap()),
+        ],
         Some(&p.root),
         None,
     );
     assert_eq!(out.status.code(), Some(1), "{:?}", text(&out));
-    assert!(text(&out).1.contains("contains your profile folder"), "{}", text(&out).1);
+    assert!(
+        text(&out).1.contains("contains your profile folder"),
+        "{}",
+        text(&out).1
+    );
     assert!(profile_is_target.join("keep.txt").is_file());
 
     // A normal profile, but the current folder is inside the memb folder (or is the old folder).
@@ -434,39 +633,66 @@ fn uninstall_refuses_the_profile_the_current_folder_and_their_ancestors() {
         let out = q.run_with(&["uninstall", "--yes"], "DELETE\n", &[], Some(&cwd), None);
         assert_eq!(out.status.code(), Some(1), "{:?}", text(&out));
         assert!(text(&out).1.contains("current folder"), "{}", text(&out).1);
-        assert!(q.data().join("config.toml").is_file(), "nothing was removed");
+        assert!(
+            q.data().join("config.toml").is_file(),
+            "nothing was removed"
+        );
     }
 }
 
 #[test]
-fn only_a_variable_pointing_into_the_removed_folders_is_removed_and_also_env_adds_the_two_switches() {
+fn only_a_variable_pointing_into_the_removed_folders_is_removed_and_also_env_adds_the_two_switches()
+{
     let p = Profile::new("vars", false);
     let outside = p.root.join("elsewhere");
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(
         p.fake_env(),
-        format!("MEMB_DATA_DIR={}\nMEMB_SCROLL_CAPTURE=1\nMEMB_NO_MEMORY=1\nUNRELATED=keep\n", outside.display()),
+        format!(
+            "MEMB_DATA_DIR={}\nMEMB_SCROLL_CAPTURE=1\nMEMB_NO_MEMORY=1\nUNRELATED=keep\n",
+            outside.display()
+        ),
     )
     .unwrap();
     let dry = text(&p.run(&["uninstall"], "")).0;
     for needle in [
-        &format!("Found, not set by memb, not removed: MEMB_DATA_DIR={}", outside.display()),
+        &format!(
+            "Found, not set by memb, not removed: MEMB_DATA_DIR={}",
+            outside.display()
+        ),
         "Found, not set by memb, not removed: MEMB_SCROLL_CAPTURE=1",
         "Found, not set by memb, not removed: MEMB_NO_MEMORY=1",
         "--also-env",
     ] {
         assert!(dry.contains(needle), "{needle}: {dry}");
     }
-    assert!(!dry.contains("user environment variable"), "nothing is on the removal list: {dry}");
+    assert!(
+        !dry.contains("user environment variable"),
+        "nothing is on the removal list: {dry}"
+    );
     let kept = std::fs::read_to_string(p.fake_env()).unwrap();
     // Confirmed without --also-env: nothing changes (there is nothing else to remove either).
-    assert_eq!(p.run(&["uninstall", "--yes"], "DELETE\n").status.code(), Some(0));
+    assert_eq!(
+        p.run(&["uninstall", "--yes"], "DELETE\n").status.code(),
+        Some(0)
+    );
     assert_eq!(std::fs::read_to_string(p.fake_env()).unwrap(), kept);
     // --also-env removes the two switches memb reads, never MEMB_DATA_DIR outside memb's folders.
-    assert_eq!(p.run(&["uninstall", "--yes", "--also-env"], "DELETE\n").status.code(), Some(0));
+    assert_eq!(
+        p.run(&["uninstall", "--yes", "--also-env"], "DELETE\n")
+            .status
+            .code(),
+        Some(0)
+    );
     let left = std::fs::read_to_string(p.fake_env()).unwrap();
-    assert!(!left.contains("MEMB_SCROLL_CAPTURE") && !left.contains("MEMB_NO_MEMORY"), "{left}");
-    assert!(left.contains("MEMB_DATA_DIR=") && left.contains("UNRELATED=keep"), "{left}");
+    assert!(
+        !left.contains("MEMB_SCROLL_CAPTURE") && !left.contains("MEMB_NO_MEMORY"),
+        "{left}"
+    );
+    assert!(
+        left.contains("MEMB_DATA_DIR=") && left.contains("UNRELATED=keep"),
+        "{left}"
+    );
 }
 
 #[test]
@@ -481,26 +707,59 @@ fn a_data_folder_outside_memb_folders_needs_its_own_flag_holds_memb_files_and_lo
     let env = [("MEMB_DATA_DIR", custom.to_str().unwrap())];
     // Dry run and plain --yes: not removed, and the dry run names the flag.
     let dry = text(&p.run_with(&["uninstall"], "", &env, None, None)).0;
-    assert!(dry.contains("--data-dir-too") && dry.contains("holds memb's own files"), "{dry}");
-    assert_eq!(p.run_with(&["uninstall", "--yes"], "DELETE\n", &env, None, None).status.code(), Some(0));
+    assert!(
+        dry.contains("--data-dir-too") && dry.contains("holds memb's own files"),
+        "{dry}"
+    );
+    assert_eq!(
+        p.run_with(&["uninstall", "--yes"], "DELETE\n", &env, None, None)
+            .status
+            .code(),
+        Some(0)
+    );
     assert!(custom.join("memory.redb").is_file() && custom.join("other.txt").is_file());
     // The dry run with the flag lists exactly what would go.
     let dry = text(&p.run_with(&["uninstall", "--data-dir-too"], "", &env, None, None)).0;
-    assert!(dry.contains("memb's own files in") && dry.contains("nothing else in it"), "{dry}");
+    assert!(
+        dry.contains("memb's own files in") && dry.contains("nothing else in it"),
+        "{dry}"
+    );
     assert!(custom.join("memory.redb").is_file());
     // With the flag: memb's own files go, nothing else.
-    let out = p.run_with(&["uninstall", "--yes", "--data-dir-too"], "DELETE\n", &env, None, None);
+    let out = p.run_with(
+        &["uninstall", "--yes", "--data-dir-too"],
+        "DELETE\n",
+        &env,
+        None,
+        None,
+    );
     assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
-    assert!(!custom.join("memory.redb").exists() && !custom.join("config.toml").exists() && !custom.join("models").exists());
-    assert!(custom.join("other.txt").is_file(), "a file memb did not create stays");
+    assert!(
+        !custom.join("memory.redb").exists()
+            && !custom.join("config.toml").exists()
+            && !custom.join("models").exists()
+    );
+    assert!(
+        custom.join("other.txt").is_file(),
+        "a file memb did not create stays"
+    );
     // A folder without memb's files is refused even with the flag, and nothing in it is touched.
     let foreign = p.root.join("foreign");
     std::fs::create_dir_all(&foreign).unwrap();
     std::fs::write(foreign.join("other.txt"), "x").unwrap();
     let env = [("MEMB_DATA_DIR", foreign.to_str().unwrap())];
     let dry = text(&p.run_with(&["uninstall"], "", &env, None, None)).0;
-    assert!(dry.contains("holds none of memb's files") && dry.contains("will not delete it"), "{dry}");
-    let out = p.run_with(&["uninstall", "--yes", "--data-dir-too"], "DELETE\n", &env, None, None);
+    assert!(
+        dry.contains("holds none of memb's files") && dry.contains("will not delete it"),
+        "{dry}"
+    );
+    let out = p.run_with(
+        &["uninstall", "--yes", "--data-dir-too"],
+        "DELETE\n",
+        &env,
+        None,
+        None,
+    );
     assert_eq!(out.status.code(), Some(1), "{:?}", text(&out));
     assert!(text(&out).1.contains("refused"), "{}", text(&out).1);
     assert!(foreign.join("other.txt").is_file());
@@ -516,24 +775,45 @@ fn data_folder(at: &Path) {
 }
 
 fn intact(at: &Path) -> bool {
-    ["memory.redb", "nodes.txt"].iter().all(|f| at.join(f).is_file()) && at.join("models").join("m.bin").is_file()
+    ["memory.redb", "nodes.txt"]
+        .iter()
+        .all(|f| at.join(f).is_file())
+        && at.join("models").join("m.bin").is_file()
 }
 
 #[test]
-fn h4_a_data_dir_with_dotdot_that_leaves_memb_folders_is_not_removed_and_one_that_stays_inside_is() {
+fn h4_a_data_dir_with_dotdot_that_leaves_memb_folders_is_not_removed_and_one_that_stays_inside_is()
+{
     let p = Profile::new("dotdot", false);
     assert_eq!(p.run(&["doctor"], "").status.code(), Some(0));
     let work = p.profile().join("Documents").join("Work");
     data_folder(&work);
     // <profile>\.memberBerries\..\Documents\Work: lexically "inside" the memb folder, really not.
     let escaping = format!("{}\\..\\Documents\\Work", p.home().display());
-    std::fs::write(p.fake_env(), format!("MEMB_DATA_DIR={escaping}\nUNRELATED=keep\n")).unwrap();
+    std::fs::write(
+        p.fake_env(),
+        format!("MEMB_DATA_DIR={escaping}\nUNRELATED=keep\n"),
+    )
+    .unwrap();
     let dry = text(&p.run(&["uninstall"], "")).0;
-    assert!(dry.contains(&format!("Found, not set by memb, not removed: MEMB_DATA_DIR={escaping}")), "{dry}");
-    assert!(!dry.contains("user environment variable MEMB_DATA_DIR"), "{dry}");
+    assert!(
+        dry.contains(&format!(
+            "Found, not set by memb, not removed: MEMB_DATA_DIR={escaping}"
+        )),
+        "{dry}"
+    );
+    assert!(
+        !dry.contains("user environment variable MEMB_DATA_DIR"),
+        "{dry}"
+    );
     let out = p.run(&["uninstall", "--yes"], "DELETE\n");
     assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
-    assert!(std::fs::read_to_string(p.fake_env()).unwrap().contains(&format!("MEMB_DATA_DIR={escaping}")), "the variable stays");
+    assert!(
+        std::fs::read_to_string(p.fake_env())
+            .unwrap()
+            .contains(&format!("MEMB_DATA_DIR={escaping}")),
+        "the variable stays"
+    );
     assert!(intact(&work), "the folder it points at is untouched");
     assert!(!p.home().exists());
 
@@ -542,11 +822,18 @@ fn h4_a_data_dir_with_dotdot_that_leaves_memb_folders_is_not_removed_and_one_tha
     assert_eq!(q.run(&["doctor"], "").status.code(), Some(0));
     let upper = q.profile().display().to_string().to_uppercase();
     let inside = format!("{upper}\\.MEMBERBERRIES\\data\\..\\DATA\\");
-    std::fs::write(q.fake_env(), format!("MEMB_DATA_DIR={inside}\nUNRELATED=keep\n")).unwrap();
+    std::fs::write(
+        q.fake_env(),
+        format!("MEMB_DATA_DIR={inside}\nUNRELATED=keep\n"),
+    )
+    .unwrap();
     let out = q.run(&["uninstall", "--yes"], "DELETE\n");
     assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
     let left = std::fs::read_to_string(q.fake_env()).unwrap();
-    assert!(!left.contains("MEMB_DATA_DIR") && left.contains("UNRELATED=keep"), "{left}");
+    assert!(
+        !left.contains("MEMB_DATA_DIR") && left.contains("UNRELATED=keep"),
+        "{left}"
+    );
     assert!(!q.home().exists());
 }
 
@@ -556,9 +843,19 @@ fn h4_dotdot_in_the_profile_variables_is_refused() {
     let cwd = p.root.join("cwd");
     std::fs::create_dir_all(&cwd).unwrap();
     let profile = format!("{}\\..\\profile", p.profile().display());
-    let out = p.run_with(&["uninstall", "--yes"], "DELETE\n", &[("USERPROFILE", &profile)], Some(&cwd), None);
+    let out = p.run_with(
+        &["uninstall", "--yes"],
+        "DELETE\n",
+        &[("USERPROFILE", &profile)],
+        Some(&cwd),
+        None,
+    );
     assert_eq!(out.status.code(), Some(1), "{:?}", text(&out));
-    assert!(text(&out).1.contains("USERPROFILE") && text(&out).1.contains(".."), "{}", text(&out).1);
+    assert!(
+        text(&out).1.contains("USERPROFILE") && text(&out).1.contains(".."),
+        "{}",
+        text(&out).1
+    );
 }
 
 #[cfg(windows)]
@@ -572,16 +869,49 @@ fn h5_a_custom_data_folder_that_is_a_junction_or_behind_one_is_never_written_thr
     junction(&link, &target);
     let env = [("MEMB_DATA_DIR", link.to_str().unwrap())];
     let dry = text(&p.run_with(&["uninstall"], "", &env, Some(&p.root), None));
-    assert!(dry.0.contains("is a link") && dry.0.contains("will not delete anything"), "{dry:?}");
+    assert!(
+        dry.0.contains("is a link") && dry.0.contains("will not delete anything"),
+        "{dry:?}"
+    );
     assert!(!dry.0.contains("memb's own files in"), "{dry:?}");
-    let flagged = p.run_with(&["uninstall", "--data-dir-too"], "", &env, Some(&p.root), None);
-    assert_eq!(flagged.status.code(), Some(1), "even the dry run with the flag refuses a link: {:?}", text(&flagged));
-    let out = p.run_with(&["uninstall", "--yes", "--data-dir-too"], "DELETE\n", &env, Some(&p.root), None);
+    let flagged = p.run_with(
+        &["uninstall", "--data-dir-too"],
+        "",
+        &env,
+        Some(&p.root),
+        None,
+    );
+    assert_eq!(
+        flagged.status.code(),
+        Some(1),
+        "even the dry run with the flag refuses a link: {:?}",
+        text(&flagged)
+    );
+    let out = p.run_with(
+        &["uninstall", "--yes", "--data-dir-too"],
+        "DELETE\n",
+        &env,
+        Some(&p.root),
+        None,
+    );
     assert_eq!(out.status.code(), Some(1), "{:?}", text(&out));
-    assert!(text(&out).1.contains("refused") && text(&out).1.contains("link"), "{}", text(&out).1);
-    assert!(intact(&target), "memory.redb and the rest behind the junction survive");
+    assert!(
+        text(&out).1.contains("refused") && text(&out).1.contains("link"),
+        "{}",
+        text(&out).1
+    );
+    assert!(
+        intact(&target),
+        "memory.redb and the rest behind the junction survive"
+    );
     // Without the flag it is only reported.
-    let out = p.run_with(&["uninstall", "--yes"], "DELETE\n", &env, Some(&p.root), None);
+    let out = p.run_with(
+        &["uninstall", "--yes"],
+        "DELETE\n",
+        &env,
+        Some(&p.root),
+        None,
+    );
     assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
     assert!(intact(&target));
 
@@ -592,9 +922,18 @@ fn h5_a_custom_data_folder_that_is_a_junction_or_behind_one_is_never_written_thr
     junction(&ancestor, &real_parent);
     let via = ancestor.join("sub");
     let env = [("MEMB_DATA_DIR", via.to_str().unwrap())];
-    let out = p.run_with(&["uninstall", "--yes", "--data-dir-too"], "DELETE\n", &env, Some(&p.root), None);
+    let out = p.run_with(
+        &["uninstall", "--yes", "--data-dir-too"],
+        "DELETE\n",
+        &env,
+        Some(&p.root),
+        None,
+    );
     assert_eq!(out.status.code(), Some(1), "{:?}", text(&out));
-    assert!(intact(&real_parent.join("sub")), "nothing was removed through the ancestor junction");
+    assert!(
+        intact(&real_parent.join("sub")),
+        "nothing was removed through the ancestor junction"
+    );
 
     // (3) `..` after a junction: Windows resolves it in the text (link\..\plain is root\plain),
     // so memb acts on exactly that folder and never on the junction's target.
@@ -602,7 +941,13 @@ fn h5_a_custom_data_folder_that_is_a_junction_or_behind_one_is_never_written_thr
     data_folder(&plain);
     let sneaky = format!("{}\\..\\plain", link.display());
     let env = [("MEMB_DATA_DIR", sneaky.as_str())];
-    let out = p.run_with(&["uninstall", "--yes", "--data-dir-too"], "DELETE\n", &env, Some(&p.root), None);
+    let out = p.run_with(
+        &["uninstall", "--yes", "--data-dir-too"],
+        "DELETE\n",
+        &env,
+        Some(&p.root),
+        None,
+    );
     assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
     assert!(intact(&target), "the junction's target is untouched");
     assert!(!plain.join("memory.redb").exists() && plain.join("nodes.txt").is_file());
@@ -610,12 +955,24 @@ fn h5_a_custom_data_folder_that_is_a_junction_or_behind_one_is_never_written_thr
 
     // (4) The same folder reached by a plain path (trailing slash, mixed case, `.` and `..`
     // that stay in plain folders) is a normal custom folder: only memb's files go.
-    let direct = format!("{}\\.\\x\\..\\\\", plain.display().to_string().to_uppercase());
+    let direct = format!(
+        "{}\\.\\x\\..\\\\",
+        plain.display().to_string().to_uppercase()
+    );
     let env = [("MEMB_DATA_DIR", direct.as_str())];
-    let out = p.run_with(&["uninstall", "--yes", "--data-dir-too"], "DELETE\n", &env, Some(&p.root), None);
+    let out = p.run_with(
+        &["uninstall", "--yes", "--data-dir-too"],
+        "DELETE\n",
+        &env,
+        Some(&p.root),
+        None,
+    );
     assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
     assert!(!plain.join("memory.redb").exists() && !plain.join("models").exists());
-    assert!(plain.join("nodes.txt").is_file(), "a file memb did not create stays");
+    assert!(
+        plain.join("nodes.txt").is_file(),
+        "a file memb did not create stays"
+    );
 }
 
 #[cfg(windows)]
@@ -629,7 +986,13 @@ fn h5_a_junction_between_the_memb_folder_and_what_is_deleted_inside_it_is_remove
     std::fs::create_dir_all(p.data().join("sub")).unwrap();
     junction(&p.data().join("models"), &v);
     junction(&p.data().join("sub").join("deeper"), &v);
-    let out = p.run_with(&["uninstall", "--yes"], "DELETE\nno\n", &[], Some(&p.root), None);
+    let out = p.run_with(
+        &["uninstall", "--yes"],
+        "DELETE\nno\n",
+        &[],
+        Some(&p.root),
+        None,
+    );
     assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
     assert!(v.join("other.txt").is_file() && v.join("secrets").join("k.p8").is_file());
     assert!(!p.home().exists());
@@ -637,21 +1000,38 @@ fn h5_a_junction_between_the_memb_folder_and_what_is_deleted_inside_it_is_remove
 
 #[cfg(windows)]
 #[test]
-fn the_folder_holding_the_program_is_removed_a_few_seconds_after_it_exits_even_with_spaces_in_the_path() {
+fn the_folder_holding_the_program_is_removed_a_few_seconds_after_it_exits_even_with_spaces_in_the_path(
+) {
     let p = Profile::new("deferred with spaces", false);
     assert_eq!(p.run(&["doctor"], "").status.code(), Some(0));
     let bin = p.home().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let copy = bin.join("memb.exe");
     std::fs::copy(env!("CARGO_BIN_EXE_memb"), &copy).unwrap();
-    let out = p.run_with(&["uninstall", "--yes"], "DELETE\n", &[], Some(&p.root), Some(&copy));
+    let out = p.run_with(
+        &["uninstall", "--yes"],
+        "DELETE\n",
+        &[],
+        Some(&p.root),
+        Some(&copy),
+    );
     assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
-    assert!(text(&out).0.contains("removed a few seconds after it exits"), "{}", text(&out).0);
+    assert!(
+        text(&out)
+            .0
+            .contains("removed a few seconds after it exits"),
+        "{}",
+        text(&out).0
+    );
     let started = std::time::Instant::now();
     while p.home().exists() && started.elapsed().as_secs() < 30 {
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    assert!(!p.home().exists(), "the helper removed the folder after the program exited (waited {:?})", started.elapsed());
+    assert!(
+        !p.home().exists(),
+        "the helper removed the folder after the program exited (waited {:?})",
+        started.elapsed()
+    );
 }
 
 /// The file standing in for the user variables is a test seam of DEBUG builds only. In a debug
@@ -662,18 +1042,33 @@ fn the_user_environment_stand_in_file_is_a_debug_build_seam_only() {
     let p = Profile::new("seam", false);
     assert_eq!(p.run(&["doctor"], "").status.code(), Some(0));
     let important = p.root.join("important.txt");
-    let content = format!("MEMB_DATA_DIR={}
+    let content = format!(
+        "MEMB_DATA_DIR={}
 important=keep-me
-", p.home().display());
+",
+        p.home().display()
+    );
     std::fs::write(&important, &content).unwrap();
-    let out = p.run_with(&["uninstall", "--yes"], "DELETE
-", &[("MEMB_FAKE_USER_ENV", important.to_str().unwrap())], Some(&p.root), None);
+    let out = p.run_with(
+        &["uninstall", "--yes"],
+        "DELETE
+",
+        &[("MEMB_FAKE_USER_ENV", important.to_str().unwrap())],
+        Some(&p.root),
+        None,
+    );
     assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
     let after = std::fs::read_to_string(&important).unwrap();
     if cfg!(debug_assertions) {
-        assert!(!after.contains("MEMB_DATA_DIR") && after.contains("important=keep-me"), "debug builds honour the stand-in: {after}");
+        assert!(
+            !after.contains("MEMB_DATA_DIR") && after.contains("important=keep-me"),
+            "debug builds honour the stand-in: {after}"
+        );
     } else {
-        assert_eq!(after, content, "a release build must not read or rewrite the file named by MEMB_FAKE_USER_ENV");
+        assert_eq!(
+            after, content,
+            "a release build must not read or rewrite the file named by MEMB_FAKE_USER_ENV"
+        );
     }
 }
 
@@ -701,21 +1096,53 @@ fn only_memberberriesdaemon_task_names_are_ever_used() {
     let p = Profile::new("taskname", false);
     for bad in BAD_TASK_NAMES {
         let envs = [("MEMB_DAEMON_TASK_NAME", bad)];
-        let un = p.run_with(&["uninstall", "--yes"], "DELETE\n", &envs, Some(&p.root), None);
+        let un = p.run_with(
+            &["uninstall", "--yes"],
+            "DELETE\n",
+            &envs,
+            Some(&p.root),
+            None,
+        );
         let (_, err) = text(&un);
-        assert!(err.contains("not touching any scheduled task") && err.contains("is refused"), "{bad:?}: {err}");
-        let setup = p.run_with(&["setup", "task", "--no-start"], "", &envs, Some(&p.root), None);
+        assert!(
+            err.contains("not touching any scheduled task") && err.contains("is refused"),
+            "{bad:?}: {err}"
+        );
+        let setup = p.run_with(
+            &["setup", "task", "--no-start"],
+            "",
+            &envs,
+            Some(&p.root),
+            None,
+        );
         assert_ne!(setup.status.code(), Some(0), "{bad:?}: {:?}", text(&setup));
-        assert!(text(&setup).1.contains("is refused"), "{bad:?}: {:?}", text(&setup));
+        assert!(
+            text(&setup).1.contains("is refused"),
+            "{bad:?}: {:?}",
+            text(&setup)
+        );
         let status = text(&p.run_with(&["setup", "status"], "", &envs, Some(&p.root), None)).0;
         assert!(status.contains("is refused"), "{bad:?}: {status}");
         let doc = text(&p.run_with(&["doctor"], "", &envs, Some(&p.root), None));
-        assert!(doc.0.contains("not queried") || doc.1.contains("is refused"), "{bad:?}: {doc:?}");
+        assert!(
+            doc.0.contains("not queried") || doc.1.contains("is refused"),
+            "{bad:?}: {doc:?}"
+        );
     }
     // The exact default and the suffix form are memb's (no scheduler is used in this profile).
-    for good in ["MemberBerriesDaemon", "MemberBerriesDaemon-test-x", "MemberBerriesDaemon-A_b-9"] {
+    for good in [
+        "MemberBerriesDaemon",
+        "MemberBerriesDaemon-test-x",
+        "MemberBerriesDaemon-A_b-9",
+    ] {
         let envs = [("MEMB_DAEMON_TASK_NAME", good)];
-        let out = p.run_with(&["setup", "task", "--no-start"], "", &envs, Some(&p.root), None);
+        let out = p.run_with(
+            &["setup", "task", "--no-start"],
+            "",
+            &envs,
+            Some(&p.root),
+            None,
+        );
         assert_eq!(out.status.code(), Some(0), "{good}: {:?}", text(&out));
         assert!(text(&out).0.contains("skipped"), "{good}: {:?}", text(&out));
     }
@@ -726,11 +1153,20 @@ fn only_memberberriesdaemon_task_names_are_ever_used() {
 #[cfg(windows)]
 #[test]
 fn the_task_scripts_refuse_a_name_that_is_not_memberberries_daemon() {
-    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("scripts");
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("scripts");
     let run = |script: &str, name: &str| {
         let mut command = Command::new("powershell.exe");
         command
-            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
             .arg(scripts.join(script))
             .args(["-TaskName", name, "-WhatIf"]);
         if script.starts_with("install") {
@@ -739,12 +1175,32 @@ fn the_task_scripts_refuse_a_name_that_is_not_memberberries_daemon() {
         command.stdin(Stdio::null()).output().unwrap()
     };
     for script in ["install-daemon-task.ps1", "uninstall-daemon-task.ps1"] {
-        for bad in ["MembershipQA_T056", "MemberBerriesDaemonX", "MemberBerriesDaemon-", "MemberBerriesDaemon-a b", "MemberBerriesDaemon-*", "memberberriesdaemon", "MemberBerriesDaemon-\u{212a}"] {
+        for bad in [
+            "MembershipQA_T056",
+            "MemberBerriesDaemonX",
+            "MemberBerriesDaemon-",
+            "MemberBerriesDaemon-a b",
+            "MemberBerriesDaemon-*",
+            "memberberriesdaemon",
+            "MemberBerriesDaemon-\u{212a}",
+        ] {
             let out = run(script, bad);
-            assert_ne!(out.status.code(), Some(0), "{script} {bad:?}: {:?}", text(&out));
-            assert!(text(&out).1.contains("TaskName"), "{script} {bad:?}: {:?}", text(&out));
+            assert_ne!(
+                out.status.code(),
+                Some(0),
+                "{script} {bad:?}: {:?}",
+                text(&out)
+            );
+            assert!(
+                text(&out).1.contains("TaskName"),
+                "{script} {bad:?}: {:?}",
+                text(&out)
+            );
         }
-        let good = run(script, &format!("MemberBerriesDaemon-test-whatif{}", std::process::id()));
+        let good = run(
+            script,
+            &format!("MemberBerriesDaemon-test-whatif{}", std::process::id()),
+        );
         assert_eq!(good.status.code(), Some(0), "{script}: {:?}", text(&good));
     }
 }
@@ -758,31 +1214,76 @@ fn a_foreign_task_with_a_memb_like_name_survives_uninstall_and_setup() {
     struct Guard(String);
     impl Drop for Guard {
         fn drop(&mut self) {
-            let _ = Command::new("schtasks").args(["/Delete", "/TN", &self.0, "/F"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            let _ = Command::new("schtasks")
+                .args(["/Delete", "/TN", &self.0, "/F"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
         }
     }
     let p = Profile::new("foreign", true);
     let name = format!("MembershipXYZ{}", std::process::id());
     let _guard = Guard(name.clone());
     let created = Command::new("schtasks")
-        .args(["/Create", "/TN", &name, "/TR", "cmd.exe /c exit 0", "/SC", "ONCE", "/ST", "23:59", "/F"])
+        .args([
+            "/Create",
+            "/TN",
+            &name,
+            "/TR",
+            "cmd.exe /c exit 0",
+            "/SC",
+            "ONCE",
+            "/ST",
+            "23:59",
+            "/F",
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .unwrap();
     assert!(created.success());
-    let xml_before = Command::new("schtasks").args(["/Query", "/TN", &name, "/XML"]).output().unwrap().stdout;
+    let xml_before = Command::new("schtasks")
+        .args(["/Query", "/TN", &name, "/XML"])
+        .output()
+        .unwrap()
+        .stdout;
     let envs = [("MEMB_DAEMON_TASK_NAME", name.as_str())];
-    let un = p.run_with(&["uninstall", "--yes"], "DELETE\n", &envs, Some(&p.root), None);
+    let un = p.run_with(
+        &["uninstall", "--yes"],
+        "DELETE\n",
+        &envs,
+        Some(&p.root),
+        None,
+    );
     assert!(text(&un).1.contains("is refused"), "{:?}", text(&un));
     assert!(task_exists(&name), "uninstall must not unregister it");
-    let setup = p.run_with(&["setup", "task", "--no-start"], "", &envs, Some(&p.root), None);
+    let setup = p.run_with(
+        &["setup", "task", "--no-start"],
+        "",
+        &envs,
+        Some(&p.root),
+        None,
+    );
     assert_ne!(setup.status.code(), Some(0), "{:?}", text(&setup));
     let first = p.run_with(&["doctor"], "", &envs, Some(&p.root), None);
-    assert!(text(&first).1.contains("is refused"), "first run must not register or re-point it: {:?}", text(&first));
-    assert!(!p.home().join("bin").join("memb.exe").exists(), "nothing was copied for a refused name");
-    let xml_after = Command::new("schtasks").args(["/Query", "/TN", &name, "/XML"]).output().unwrap().stdout;
-    assert_eq!(xml_before, xml_after, "the foreign task is exactly as it was");
+    assert!(
+        text(&first).1.contains("is refused"),
+        "first run must not register or re-point it: {:?}",
+        text(&first)
+    );
+    assert!(
+        !p.home().join("bin").join("memb.exe").exists(),
+        "nothing was copied for a refused name"
+    );
+    let xml_after = Command::new("schtasks")
+        .args(["/Query", "/TN", &name, "/XML"])
+        .output()
+        .unwrap()
+        .stdout;
+    assert_eq!(
+        xml_before, xml_after,
+        "the foreign task is exactly as it was"
+    );
 }
 
 /// Registers a real throwaway scheduled task (never the real one) and removes it again.
@@ -798,30 +1299,47 @@ fn first_run_registers_the_task_and_uninstall_removes_it() {
     let out = p.run(&["doctor"], "");
     let (stdout, stderr) = text(&out);
     assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
-    assert!(stderr.contains(&format!("daemon task: {} registered", p.task)), "{stderr}");
+    assert!(
+        stderr.contains(&format!("daemon task: {} registered", p.task)),
+        "{stderr}"
+    );
     assert!(task_exists(&p.task), "the throwaway task is registered");
-    assert!(p.home().join("bin").join("memb.exe").is_file(), "the stable copy was installed under the fake profile");
-    assert!(stdout.contains("scheduled task") && stdout.contains(&p.task), "doctor sees it: {stdout}");
+    assert!(
+        p.home().join("bin").join("memb.exe").is_file(),
+        "the stable copy was installed under the fake profile"
+    );
+    assert!(
+        stdout.contains("scheduled task") && stdout.contains(&p.task),
+        "doctor sees it: {stdout}"
+    );
     // A second bootstrap would re-point rather than fail; `memb setup task --no-start` is that path.
     let again = p.run(&["setup", "task", "--no-start"], "");
     assert_eq!(again.status.code(), Some(0), "{:?}", text(&again));
     assert!(text(&again).0.contains("re-pointed"), "{}", text(&again).0);
     let gone = p.run(&["uninstall", "--yes"], "DELETE\n");
     assert_eq!(gone.status.code(), Some(0), "{:?}", text(&gone));
-    assert!(!task_exists(&p.task), "uninstall removed the throwaway task");
+    assert!(
+        !task_exists(&p.task),
+        "uninstall removed the throwaway task"
+    );
     assert!(!p.home().exists());
 }
 
 /// Every file under `dir` as (relative path, bytes), sorted: a snapshot to compare before and after.
 fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
         for entry in rd.flatten() {
             let path = entry.path();
             if path.is_dir() {
                 walk(base, &path, out);
             } else {
-                out.push((path.strip_prefix(base).unwrap().display().to_string(), std::fs::read(&path).unwrap()));
+                out.push((
+                    path.strip_prefix(base).unwrap().display().to_string(),
+                    std::fs::read(&path).unwrap(),
+                ));
             }
         }
     }
@@ -838,25 +1356,58 @@ fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
 fn an_existing_install_without_the_marker_is_not_bootstrapped() {
     let p = Profile::new("existing", false);
     std::fs::create_dir_all(p.data()).unwrap();
-    std::fs::write(p.data().join("memory.redb"), b"stand-in for an existing database").unwrap();
-    std::fs::write(p.data().join("config.toml"), "[curator]\ndaemon_enabled = false\n").unwrap();
+    std::fs::write(
+        p.data().join("memory.redb"),
+        b"stand-in for an existing database",
+    )
+    .unwrap();
+    std::fs::write(
+        p.data().join("config.toml"),
+        "[curator]\ndaemon_enabled = false\n",
+    )
+    .unwrap();
     let before = snapshot(&p.home());
     // `doctor` is a command that bootstraps a fresh folder; here it must only print the short notice.
     let out = p.run(&["doctor"], "");
     let (_, stderr) = text(&out);
-    assert!(stderr.contains("already holds memb data") && stderr.contains("Nothing was changed there except a marker file"), "{stderr}");
-    assert!(!stderr.contains("first run: set up") && !stderr.contains("daemon task:"), "{stderr}");
+    assert!(
+        stderr.contains("already holds memb data")
+            && stderr.contains("Nothing was changed there except a marker file"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("first run: set up") && !stderr.contains("daemon task:"),
+        "{stderr}"
+    );
     let mut after = snapshot(&p.home());
-    let marker = after.iter().position(|(n, _)| n == "data\\.first-run-done" || n == "data/.first-run-done").expect("the marker was written");
+    let marker = after
+        .iter()
+        .position(|(n, _)| n == "data\\.first-run-done" || n == "data/.first-run-done")
+        .expect("the marker was written");
     after.remove(marker);
     // `doctor` itself takes the store lock when it checks the database; that empty file is not a bootstrap step.
     after.retain(|(n, b)| !(b.is_empty() && (n.ends_with("store.lock"))));
-    let names = |s: &[(String, Vec<u8>)]| s.iter().map(|(n, b)| format!("{n}:{}", b.len())).collect::<Vec<_>>();
+    let names = |s: &[(String, Vec<u8>)]| {
+        s.iter()
+            .map(|(n, b)| format!("{n}:{}", b.len()))
+            .collect::<Vec<_>>()
+    };
     assert_eq!(before, after, "no file in the existing install changed or appeared apart from the marker: before {:?}, after {:?}", names(&before), names(&after));
-    assert!(!p.home().join("bin").exists(), "no stable program copy was made");
+    assert!(
+        !p.home().join("bin").exists(),
+        "no stable program copy was made"
+    );
     // The notice is shown once.
-    assert!(!text(&p.run(&["doctor"], "")).1.contains("already holds memb data"), "once only");
-    assert!(!p.data().join(".first-run-lock").exists() && !p.data().join(".first-run-started").exists(), "no lock left, and an existing install never gets the started marker");
+    assert!(
+        !text(&p.run(&["doctor"], ""))
+            .1
+            .contains("already holds memb data"),
+        "once only"
+    );
+    assert!(
+        !p.data().join(".first-run-lock").exists() && !p.data().join(".first-run-started").exists(),
+        "no lock left, and an existing install never gets the started marker"
+    );
 }
 
 /// T058: a byte-identical stable program is never replaced or moved aside (it may be the one the
@@ -870,26 +1421,58 @@ fn an_identical_stable_program_is_left_alone_and_a_different_one_is_replaced() {
     let dest = bin.join(name);
     let first = p.run_with(&["daemon", "install-exe"], "", &envs, None, None);
     assert_eq!(first.status.code(), Some(0), "{:?}", text(&first));
-    assert!(text(&first).0.starts_with("Installed"), "{}", text(&first).0);
+    assert!(
+        text(&first).0.starts_with("Installed"),
+        "{}",
+        text(&first).0
+    );
     let installed = std::fs::metadata(&dest).unwrap();
     let (len, modified) = (installed.len(), installed.modified().unwrap());
     std::thread::sleep(std::time::Duration::from_millis(1200));
     let second = p.run_with(&["daemon", "install-exe"], "", &envs, None, None);
     assert_eq!(second.status.code(), Some(0), "{:?}", text(&second));
-    assert!(text(&second).0.starts_with("Already in place"), "{}", text(&second).0);
+    assert!(
+        text(&second).0.starts_with("Already in place"),
+        "{}",
+        text(&second).0
+    );
     let after = std::fs::metadata(&dest).unwrap();
-    assert_eq!((after.len(), after.modified().unwrap()), (len, modified), "the identical program was not rewritten");
-    let names: Vec<String> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    assert_eq!(names, vec![name.to_string()], "no .new or .old left behind: {names:?}");
+    assert_eq!(
+        (after.len(), after.modified().unwrap()),
+        (len, modified),
+        "the identical program was not rewritten"
+    );
+    let names: Vec<String> = std::fs::read_dir(&bin)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        vec![name.to_string()],
+        "no .new or .old left behind: {names:?}"
+    );
     // A different program (the same one with one byte appended after the executable image).
     let other = p.root.join("other").join(name);
     std::fs::create_dir_all(other.parent().unwrap()).unwrap();
     std::fs::copy(env!("CARGO_BIN_EXE_memb"), &other).unwrap();
-    std::fs::OpenOptions::new().append(true).open(&other).unwrap().write_all(b"\0").unwrap();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&other)
+        .unwrap()
+        .write_all(b"\0")
+        .unwrap();
     let third = p.run_with(&["daemon", "install-exe"], "", &envs, None, Some(&other));
     assert_eq!(third.status.code(), Some(0), "{:?}", text(&third));
-    assert!(text(&third).0.starts_with("Installed"), "{}", text(&third).0);
-    assert_eq!(std::fs::metadata(&dest).unwrap().len(), len + 1, "the different program replaced the old one");
+    assert!(
+        text(&third).0.starts_with("Installed"),
+        "{}",
+        text(&third).0
+    );
+    assert_eq!(
+        std::fs::metadata(&dest).unwrap().len(),
+        len + 1,
+        "the different program replaced the old one"
+    );
 }
 
 /// With the real Task Scheduler (throwaway name): an existing install is not given a task and no
@@ -902,11 +1485,22 @@ fn an_existing_install_gets_no_task_and_no_copy_even_with_the_scheduler_on() {
     }
     let p = Profile::new("existtask", true);
     std::fs::create_dir_all(p.data()).unwrap();
-    std::fs::write(p.data().join("config.toml"), "[curator]\ndaemon_enabled = false\n").unwrap();
+    std::fs::write(
+        p.data().join("config.toml"),
+        "[curator]\ndaemon_enabled = false\n",
+    )
+    .unwrap();
     assert!(!task_exists(&p.task));
     let out = p.run(&["doctor"], "");
-    assert!(text(&out).1.contains("Nothing was changed there"), "{}", text(&out).1);
-    assert!(!task_exists(&p.task), "no task was registered for an existing install");
+    assert!(
+        text(&out).1.contains("Nothing was changed there"),
+        "{}",
+        text(&out).1
+    );
+    assert!(
+        !task_exists(&p.task),
+        "no task was registered for an existing install"
+    );
     assert!(!p.home().join("bin").exists(), "no program was copied");
 }
 
@@ -923,13 +1517,35 @@ fn an_interrupted_first_run_is_finished_by_the_next_run() {
     let out = p.run(&["doctor"], "");
     let (_, stderr) = text(&out);
     assert_eq!(out.status.code(), Some(0), "{stderr}");
-    assert!(stderr.contains("finished the set-up of") && stderr.contains("did not complete"), "{stderr}");
-    assert!(stderr.contains("config.toml was already there, is valid and is kept"), "{stderr}");
-    assert!(!stderr.contains("already holds memb data"), "not treated as an existing install: {stderr}");
-    assert!(p.data().join(".first-run-done").is_file(), "the done marker is written last");
-    assert_eq!(std::fs::read_to_string(p.data().join("config.toml")).unwrap(), config, "the config that was there is kept as it was");
-    assert!(!p.data().join(".first-run-lock").exists(), "the lock is released");
-    assert!(!text(&p.run(&["doctor"], "")).1.contains("first run"), "once only");
+    assert!(
+        stderr.contains("finished the set-up of") && stderr.contains("did not complete"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("config.toml was already there, is valid and is kept"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("already holds memb data"),
+        "not treated as an existing install: {stderr}"
+    );
+    assert!(
+        p.data().join(".first-run-done").is_file(),
+        "the done marker is written last"
+    );
+    assert_eq!(
+        std::fs::read_to_string(p.data().join("config.toml")).unwrap(),
+        config,
+        "the config that was there is kept as it was"
+    );
+    assert!(
+        !p.data().join(".first-run-lock").exists(),
+        "the lock is released"
+    );
+    assert!(
+        !text(&p.run(&["doctor"], "")).1.contains("first run"),
+        "once only"
+    );
 
     // Interrupted before anything but the started marker: the config is written now.
     let q = Profile::new("startedonly", false);
@@ -937,7 +1553,10 @@ fn an_interrupted_first_run_is_finished_by_the_next_run() {
     std::fs::write(q.data().join(".first-run-started"), "1").unwrap();
     let out = q.run(&["doctor"], "");
     let (_, stderr) = text(&out);
-    assert!(stderr.contains("finished the set-up of") && stderr.contains("wrote config.toml"), "{stderr}");
+    assert!(
+        stderr.contains("finished the set-up of") && stderr.contains("wrote config.toml"),
+        "{stderr}"
+    );
     assert!(q.data().join("config.toml").is_file() && q.data().join(".first-run-done").is_file());
 }
 
@@ -949,7 +1568,10 @@ fn a_fresh_first_run_leaves_both_markers_and_no_lock() {
     let out = p.run(&["doctor"], "");
     let (_, stderr) = text(&out);
     assert!(stderr.contains("memb first run: set up"), "{stderr}");
-    assert!(!stderr.contains("already holds memb data") && !stderr.contains("finished the set-up of"), "{stderr}");
+    assert!(
+        !stderr.contains("already holds memb data") && !stderr.contains("finished the set-up of"),
+        "{stderr}"
+    );
     for name in [".first-run-started", ".first-run-done", "config.toml"] {
         assert!(p.data().join(name).is_file(), "{name}");
     }
@@ -964,17 +1586,42 @@ fn four_parallel_first_runs_give_one_bootstrap_and_one_notice() {
     for round in 0..3 {
         let p = Profile::new(&format!("parallel{round}"), false);
         let outputs: Vec<(Option<i32>, String)> = std::thread::scope(|s| {
-            let handles: Vec<_> = (0..4).map(|_| s.spawn(|| { let o = p.run(&["doctor"], ""); let t = text(&o); (o.status.code(), format!("{}
-{}", t.0, t.1)) })).collect();
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    s.spawn(|| {
+                        let o = p.run(&["doctor"], "");
+                        let t = text(&o);
+                        (
+                            o.status.code(),
+                            format!(
+                                "{}
+{}",
+                                t.0, t.1
+                            ),
+                        )
+                    })
+                })
+                .collect();
             handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
         for (code, stderr) in &outputs {
             assert_eq!(*code, Some(0), "{stderr}");
-            assert!(!stderr.contains("already holds memb data"), "a later starter must not claim an existing install: {stderr}");
+            assert!(
+                !stderr.contains("already holds memb data"),
+                "a later starter must not claim an existing install: {stderr}"
+            );
         }
-        let notices = outputs.iter().filter(|(_, e)| e.contains("memb first run: set up")).count();
-        assert_eq!(notices, 1, "exactly one process prints the notice: {outputs:?}");
-        assert!(p.data().join(".first-run-done").is_file() && p.data().join("config.toml").is_file());
+        let notices = outputs
+            .iter()
+            .filter(|(_, e)| e.contains("memb first run: set up"))
+            .count();
+        assert_eq!(
+            notices, 1,
+            "exactly one process prints the notice: {outputs:?}"
+        );
+        assert!(
+            p.data().join(".first-run-done").is_file() && p.data().join("config.toml").is_file()
+        );
         assert!(!p.data().join(".first-run-lock").exists(), "no lock left");
     }
 }
@@ -991,15 +1638,33 @@ fn four_parallel_installs_of_the_stable_program_leave_one_identical_copy() {
         let envs = [("MEMB_BIN_DIR", bin.to_str().unwrap())];
         let name = if cfg!(windows) { "memb.exe" } else { "memb" };
         let codes: Vec<(Option<i32>, String)> = std::thread::scope(|s| {
-            let handles: Vec<_> = (0..4).map(|_| s.spawn(|| { let o = p.run_with(&["daemon", "install-exe"], "", &envs, None, None); (o.status.code(), format!("{:?}", text(&o))) })).collect();
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    s.spawn(|| {
+                        let o = p.run_with(&["daemon", "install-exe"], "", &envs, None, None);
+                        (o.status.code(), format!("{:?}", text(&o)))
+                    })
+                })
+                .collect();
             handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
         for (code, out) in &codes {
             assert_eq!(*code, Some(0), "round {round}: {out}");
         }
-        assert_eq!(std::fs::read(bin.join(name)).unwrap(), std::fs::read(env!("CARGO_BIN_EXE_memb")).unwrap(), "the installed program is byte-identical to the source");
-        let names: Vec<String> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-        assert_eq!(names, vec![name.to_string()], "round {round}: no temporary file left: {names:?}");
+        assert_eq!(
+            std::fs::read(bin.join(name)).unwrap(),
+            std::fs::read(env!("CARGO_BIN_EXE_memb")).unwrap(),
+            "the installed program is byte-identical to the source"
+        );
+        let names: Vec<String> = std::fs::read_dir(&bin)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            vec![name.to_string()],
+            "round {round}: no temporary file left: {names:?}"
+        );
     }
 }
 
@@ -1015,17 +1680,41 @@ fn four_parallel_first_runs_register_one_task_and_copy_one_program() {
     let p = Profile::new("parsched", true);
     assert!(!task_exists(&p.task));
     let outputs: Vec<(Option<i32>, String)> = std::thread::scope(|s| {
-        let handles: Vec<_> = (0..4).map(|_| s.spawn(|| { let o = p.run(&["doctor"], ""); (o.status.code(), text(&o).1) })).collect();
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                s.spawn(|| {
+                    let o = p.run(&["doctor"], "");
+                    (o.status.code(), text(&o).1)
+                })
+            })
+            .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
     for (code, stderr) in &outputs {
         assert_eq!(*code, Some(0), "{stderr}");
     }
-    assert_eq!(outputs.iter().filter(|(_, e)| e.contains("memb first run: set up")).count(), 1, "{outputs:?}");
+    assert_eq!(
+        outputs
+            .iter()
+            .filter(|(_, e)| e.contains("memb first run: set up"))
+            .count(),
+        1,
+        "{outputs:?}"
+    );
     assert!(task_exists(&p.task), "the throwaway task was registered");
-    let names: Vec<String> = std::fs::read_dir(p.home().join("bin")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    assert_eq!(names, vec!["memb.exe".to_string()], "one program and no temporary file: {names:?}");
-    assert_eq!(std::fs::read(p.home().join("bin").join("memb.exe")).unwrap(), std::fs::read(env!("CARGO_BIN_EXE_memb")).unwrap());
+    let names: Vec<String> = std::fs::read_dir(p.home().join("bin"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["memb.exe".to_string()],
+        "one program and no temporary file: {names:?}"
+    );
+    assert_eq!(
+        std::fs::read(p.home().join("bin").join("memb.exe")).unwrap(),
+        std::fs::read(env!("CARGO_BIN_EXE_memb")).unwrap()
+    );
 }
 
 /// T059 / kb-qa F1: a lock whose modification time lies in the future is left behind, not live:
@@ -1035,7 +1724,8 @@ fn a_future_dated_lock_is_taken_over_at_once() {
     let p = Profile::new("futurelock", false);
     std::fs::create_dir_all(p.data()).unwrap();
     let lock = std::fs::File::create(p.data().join(".first-run-lock")).unwrap();
-    lock.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).unwrap();
+    lock.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(86_400))
+        .unwrap();
     drop(lock);
     // The same first run without a lock, timed on this machine right now: the take-over must
     // cost about the same, never the 20 s wait for a live lock. (A fixed 15 s bound failed on a
@@ -1048,10 +1738,19 @@ fn a_future_dated_lock_is_taken_over_at_once() {
     let out = p.run(&["doctor"], "");
     let (_, stderr) = text(&out);
     assert_eq!(out.status.code(), Some(0), "{stderr}");
-    assert!(!stderr.contains("another memb process has been setting up"), "it did not wait for the lock: {stderr}");
-    assert!(began.elapsed() < baseline + std::time::Duration::from_secs(10), "no 20 second wait: {:?} (a first run without a lock took {baseline:?})", began.elapsed());
+    assert!(
+        !stderr.contains("another memb process has been setting up"),
+        "it did not wait for the lock: {stderr}"
+    );
+    assert!(
+        began.elapsed() < baseline + std::time::Duration::from_secs(10),
+        "no 20 second wait: {:?} (a first run without a lock took {baseline:?})",
+        began.elapsed()
+    );
     assert!(stderr.contains("memb first run: set up"), "{stderr}");
-    assert!(p.data().join(".first-run-done").is_file() && !p.data().join(".first-run-lock").exists());
+    assert!(
+        p.data().join(".first-run-done").is_file() && !p.data().join(".first-run-lock").exists()
+    );
 }
 
 /// T059 / kb-qa F1: a folder where the lock file should be is a loud, accurate message, and the
@@ -1060,12 +1759,27 @@ fn a_future_dated_lock_is_taken_over_at_once() {
 fn a_lock_that_is_a_folder_is_reported_loudly_and_left_alone() {
     let p = Profile::new("folderlock", false);
     std::fs::create_dir_all(p.data().join(".first-run-lock").join("inner")).unwrap();
-    std::fs::write(p.data().join(".first-run-lock").join("inner").join("x.txt"), "keep").unwrap();
+    std::fs::write(
+        p.data().join(".first-run-lock").join("inner").join("x.txt"),
+        "keep",
+    )
+    .unwrap();
     let out = p.run(&["doctor"], "");
     let (_, stderr) = text(&out);
-    assert!(stderr.contains("is a folder or a link, not a lock file"), "{stderr}");
-    assert!(p.data().join(".first-run-lock").join("inner").join("x.txt").is_file());
-    assert!(!p.data().join(".first-run-done").exists(), "no bootstrap under a lock it cannot take");
+    assert!(
+        stderr.contains("is a folder or a link, not a lock file"),
+        "{stderr}"
+    );
+    assert!(p
+        .data()
+        .join(".first-run-lock")
+        .join("inner")
+        .join("x.txt")
+        .is_file());
+    assert!(
+        !p.data().join(".first-run-done").exists(),
+        "no bootstrap under a lock it cannot take"
+    );
 }
 
 /// T059 / kb-qa F2: look-alike names in the stable program folder: a folder, junctions and names
@@ -1086,8 +1800,17 @@ fn look_alike_folders_and_links_in_the_program_folder_are_never_touched() {
     junction(&bin.join("memb.exe.old.456"), &v1);
     junction(&bin.join("memb.exe.new.789"), &v2);
     std::fs::write(bin.join("memb.exe.old.55"), "an old copy").unwrap();
-    std::fs::write(bin.join("memb.exe.new.66"), "a copy another process may be making").unwrap();
-    for keep in ["memb.exe.old.abc", "memb.exe.oldx.1", "memb.exe.old.", "memb.exe.old.7.bak"] {
+    std::fs::write(
+        bin.join("memb.exe.new.66"),
+        "a copy another process may be making",
+    )
+    .unwrap();
+    for keep in [
+        "memb.exe.old.abc",
+        "memb.exe.oldx.1",
+        "memb.exe.old.",
+        "memb.exe.old.7.bak",
+    ] {
         std::fs::write(bin.join(keep), "not ours").unwrap();
     }
     let before_v1 = snapshot(&v1);
@@ -1097,16 +1820,48 @@ fn look_alike_folders_and_links_in_the_program_folder_are_never_touched() {
     let (stdout, stderr) = text(&out);
     assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
     assert!(stdout.starts_with("Installed"), "{stdout}");
-    assert_eq!(snapshot(&v1), before_v1, "the first junction target is untouched");
-    assert_eq!(snapshot(&v2), before_v2, "the second junction target is untouched");
-    assert!(bin.join("memb.exe.old.123").join("inner.txt").is_file(), "a look-alike folder is not walked into or removed");
-    assert!(std::fs::symlink_metadata(bin.join("memb.exe.old.456")).is_ok() && std::fs::symlink_metadata(bin.join("memb.exe.new.789")).is_ok(), "look-alike links are left as they are");
-    assert!(!bin.join("memb.exe.old.55").exists(), "an ordinary leftover with an exact name is removed");
-    assert!(bin.join("memb.exe.new.66").exists(), "a fresh half-copy may belong to another process: kept");
-    for keep in ["memb.exe.old.abc", "memb.exe.oldx.1", "memb.exe.old.", "memb.exe.old.7.bak"] {
-        assert!(bin.join(keep).exists(), "{keep} is not an exact leftover name and stays");
+    assert_eq!(
+        snapshot(&v1),
+        before_v1,
+        "the first junction target is untouched"
+    );
+    assert_eq!(
+        snapshot(&v2),
+        before_v2,
+        "the second junction target is untouched"
+    );
+    assert!(
+        bin.join("memb.exe.old.123").join("inner.txt").is_file(),
+        "a look-alike folder is not walked into or removed"
+    );
+    assert!(
+        std::fs::symlink_metadata(bin.join("memb.exe.old.456")).is_ok()
+            && std::fs::symlink_metadata(bin.join("memb.exe.new.789")).is_ok(),
+        "look-alike links are left as they are"
+    );
+    assert!(
+        !bin.join("memb.exe.old.55").exists(),
+        "an ordinary leftover with an exact name is removed"
+    );
+    assert!(
+        bin.join("memb.exe.new.66").exists(),
+        "a fresh half-copy may belong to another process: kept"
+    );
+    for keep in [
+        "memb.exe.old.abc",
+        "memb.exe.oldx.1",
+        "memb.exe.old.",
+        "memb.exe.old.7.bak",
+    ] {
+        assert!(
+            bin.join(keep).exists(),
+            "{keep} is not an exact leftover name and stays"
+        );
     }
-    assert_eq!(std::fs::read(bin.join("memb.exe")).unwrap(), std::fs::read(env!("CARGO_BIN_EXE_memb")).unwrap());
+    assert_eq!(
+        std::fs::read(bin.join("memb.exe")).unwrap(),
+        std::fs::read(env!("CARGO_BIN_EXE_memb")).unwrap()
+    );
     // Take the junctions away as links (the targets are not touched) before the profile is removed.
     for link in ["memb.exe.old.456", "memb.exe.new.789"] {
         let _ = std::fs::remove_dir(bin.join(link));
@@ -1124,15 +1879,31 @@ fn a_program_folder_that_is_a_link_or_behind_one_is_refused() {
     let name = "memb.exe";
     let link_bin = p.root.join("linkbin");
     junction(&link_bin, &v);
-    let out = p.run_with(&["daemon", "install-exe"], "", &[("MEMB_BIN_DIR", link_bin.to_str().unwrap())], None, None);
+    let out = p.run_with(
+        &["daemon", "install-exe"],
+        "",
+        &[("MEMB_BIN_DIR", link_bin.to_str().unwrap())],
+        None,
+        None,
+    );
     assert_ne!(out.status.code(), Some(0), "{:?}", text(&out));
     assert!(text(&out).1.contains("is a link"), "{}", text(&out).1);
     let behind = p.root.join("behind");
     junction(&behind, &v);
     let deep = behind.join("bin");
-    let out = p.run_with(&["daemon", "install-exe"], "", &[("MEMB_BIN_DIR", deep.to_str().unwrap())], None, None);
+    let out = p.run_with(
+        &["daemon", "install-exe"],
+        "",
+        &[("MEMB_BIN_DIR", deep.to_str().unwrap())],
+        None,
+        None,
+    );
     assert_ne!(out.status.code(), Some(0), "{:?}", text(&out));
-    assert_eq!(snapshot(&v), before, "nothing was written through either link");
+    assert_eq!(
+        snapshot(&v),
+        before,
+        "nothing was written through either link"
+    );
     assert!(!v.join(name).exists() && !v.join("bin").exists());
     for link in [&link_bin, &behind] {
         let _ = std::fs::remove_dir(link);
@@ -1140,7 +1911,11 @@ fn a_program_folder_that_is_a_link_or_behind_one_is_refused() {
 }
 
 fn example_config() -> String {
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../config.example.toml")).unwrap()
+    std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../config.example.toml"
+    ))
+    .unwrap()
 }
 
 /// T059 / kb-qa F3: what a resumed first run does with a config.toml it finds. A cut-off beginning
@@ -1166,14 +1941,39 @@ fn a_resumed_first_run_checks_the_config_it_finds() {
     std::fs::write(p.data().join(".first-run-started"), "1").unwrap();
     let out = p.run(&["doctor"], "");
     let (stdout, stderr) = text(&out);
-    assert!(stderr.contains("was cut short by an interrupted write") && stderr.contains("config.toml.bad-"), "{stderr}");
+    assert!(
+        stderr.contains("was cut short by an interrupted write")
+            && stderr.contains("config.toml.bad-"),
+        "{stderr}"
+    );
     assert!(!stderr.contains("is valid and is kept"), "{stderr}");
-    let copies: Vec<PathBuf> = std::fs::read_dir(p.data()).unwrap().map(|e| e.unwrap().path()).filter(|f| f.file_name().unwrap().to_string_lossy().starts_with("config.toml.bad-")).collect();
+    let copies: Vec<PathBuf> = std::fs::read_dir(p.data())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|f| {
+            f.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("config.toml.bad-")
+        })
+        .collect();
     assert_eq!(copies.len(), 1, "{copies:?}");
-    assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), cut, "the cut-off text is kept");
-    assert!(stdout.contains("config: config.toml is valid"), "doctor is happy with the new file: {stdout}");
-    assert!(std::fs::read_to_string(p.data().join("config.toml")).unwrap().contains("[scroll]"));
-    assert!(!p.data().join("config.toml.tmp").exists(), "written through a temporary file that is renamed");
+    assert_eq!(
+        std::fs::read_to_string(&copies[0]).unwrap(),
+        cut,
+        "the cut-off text is kept"
+    );
+    assert!(
+        stdout.contains("config: config.toml is valid"),
+        "doctor is happy with the new file: {stdout}"
+    );
+    assert!(std::fs::read_to_string(p.data().join("config.toml"))
+        .unwrap()
+        .contains("[scroll]"));
+    assert!(
+        !p.data().join("config.toml.tmp").exists(),
+        "written through a temporary file that is renamed"
+    );
 
     // (b) empty
     let q = Profile::new("cfgempty", false);
@@ -1181,8 +1981,13 @@ fn a_resumed_first_run_checks_the_config_it_finds() {
     std::fs::write(q.data().join("config.toml"), "").unwrap();
     std::fs::write(q.data().join(".first-run-started"), "1").unwrap();
     let (_, stderr) = text(&q.run(&["doctor"], ""));
-    assert!(stderr.contains("config.toml was empty: wrote a complete one"), "{stderr}");
-    assert!(std::fs::read_to_string(q.data().join("config.toml")).unwrap().contains("[curator]"));
+    assert!(
+        stderr.contains("config.toml was empty: wrote a complete one"),
+        "{stderr}"
+    );
+    assert!(std::fs::read_to_string(q.data().join("config.toml"))
+        .unwrap()
+        .contains("[curator]"));
 
     // (c) not valid, and not a cut-off of the generated file: the user's own text is never replaced
     let r = Profile::new("cfguser", false);
@@ -1191,11 +1996,27 @@ fn a_resumed_first_run_checks_the_config_it_finds() {
     std::fs::write(r.data().join("config.toml"), mine).unwrap();
     std::fs::write(r.data().join(".first-run-started"), "1").unwrap();
     let (_, stderr) = text(&r.run(&["doctor"], ""));
-    assert!(stderr.contains("config.toml is NOT valid and was left as it is"), "{stderr}");
+    assert!(
+        stderr.contains("config.toml is NOT valid and was left as it is"),
+        "{stderr}"
+    );
     assert!(!stderr.contains("is valid and is kept"), "{stderr}");
-    assert_eq!(std::fs::read_to_string(r.data().join("config.toml")).unwrap(), mine);
-    assert!(std::fs::read_dir(r.data()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with("config.toml.bad-")), "no copy when nothing was replaced");
-    assert!(r.data().join(".first-run-done").is_file(), "the set-up still finishes: the notice names the problem");
+    assert_eq!(
+        std::fs::read_to_string(r.data().join("config.toml")).unwrap(),
+        mine
+    );
+    assert!(
+        std::fs::read_dir(r.data()).unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("config.toml.bad-")),
+        "no copy when nothing was replaced"
+    );
+    assert!(
+        r.data().join(".first-run-done").is_file(),
+        "the set-up still finishes: the notice names the problem"
+    );
 }
 
 #[allow(dead_code)]
@@ -1205,7 +2026,9 @@ fn unused(_: &Path) {}
 
 /// An active `[pockets]` table header (a commented one does not count).
 fn has_active_pockets_table(config: &str) -> bool {
-    config.lines().any(|l| l.trim_start().starts_with("[pockets]"))
+    config
+        .lines()
+        .any(|l| l.trim_start().starts_with("[pockets]"))
 }
 
 fn essay_file(dir: &Path) -> String {
@@ -1219,24 +2042,46 @@ fn the_first_run_config_keeps_the_pockets_table_commented_out_so_an_older_memb_s
     let p = Profile::new("pktcfg", false);
     assert_eq!(p.run(&["doctor"], "").status.code(), Some(0));
     let config = std::fs::read_to_string(p.data().join("config.toml")).unwrap();
-    assert!(!has_active_pockets_table(&config), "an older memb refuses a config.toml with a [pockets] table:\n{config}");
-    assert!(config.contains("# [pockets]") && config.contains("# trash_days = 30"), "the keys are documented, commented out:\n{config}");
+    assert!(
+        !has_active_pockets_table(&config),
+        "an older memb refuses a config.toml with a [pockets] table:\n{config}"
+    );
+    assert!(
+        config.contains("# [pockets]") && config.contains("# trash_days = 30"),
+        "the keys are documented, commented out:\n{config}"
+    );
     // The example file the generated one comes from says the same.
     assert!(!has_active_pockets_table(&example_config()));
     // Reading it still gives every default: memb config list shows the pockets keys at their defaults.
     let listed = text(&p.run(&["config", "list"], "")).0;
-    assert!(listed.contains("pockets.enabled = true") && listed.contains("pockets.trash_days = 30"), "{listed}");
+    assert!(
+        listed.contains("pockets.enabled = true") && listed.contains("pockets.trash_days = 30"),
+        "{listed}"
+    );
 }
 
 #[test]
 fn uninstall_lists_the_pockets_forms_and_trash_that_go_with_the_data_folder_and_follows_no_link() {
     let p = Profile::new("pktgone", false);
     assert_eq!(p.run(&["doctor"], "").status.code(), Some(0));
-    for args in [&["pocket", "create", "lab"][..], &["pocket", "create", "old"][..]] {
+    for args in [
+        &["pocket", "create", "lab"][..],
+        &["pocket", "create", "old"][..],
+    ] {
         assert_eq!(p.run(args, "").status.code(), Some(0), "{args:?}");
     }
-    assert_eq!(p.run(&["pocket", "delete", "old", "--yes"], "").status.code(), Some(0));
-    assert_eq!(p.run(&["form", "define", &essay_file(&p.root)], "").status.code(), Some(0));
+    assert_eq!(
+        p.run(&["pocket", "delete", "old", "--yes"], "")
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        p.run(&["form", "define", &essay_file(&p.root)], "")
+            .status
+            .code(),
+        Some(0)
+    );
     // A link inside the pockets folder that leads out of the memb folders.
     let v = victim(&p);
     junction(&p.data().join("pockets").join("linked-out"), &v);
@@ -1244,20 +2089,36 @@ fn uninstall_lists_the_pockets_forms_and_trash_that_go_with_the_data_folder_and_
     let dry = p.run(&["uninstall"], "");
     let (stdout, stderr) = text(&dry);
     assert_eq!(dry.status.code(), Some(0), "{stdout}\n{stderr}");
-    assert!(stdout.contains("with the data folder: 1 custom pocket, 1 in the pocket trash, 1 custom form"), "{stdout}");
-    assert!(!stdout.contains("lab") && !stdout.contains("essay"), "the plan gives counts, not names: {stdout}");
+    assert!(
+        stdout.contains(
+            "with the data folder: 1 custom pocket, 1 in the pocket trash, 1 custom form"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("lab") && !stdout.contains("essay"),
+        "the plan gives counts, not names: {stdout}"
+    );
     assert_eq!(snapshot(&p.data()), before, "the dry run changes nothing");
     let before_victim = snapshot(&v);
 
     let out = p.run(&["uninstall", "--yes"], "DELETE\n");
     assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
-    assert!(!p.home().exists(), "the pockets, the trash and the form registry went with the data folder");
-    assert_eq!(snapshot(&v), before_victim, "the link was removed as a link; what it pointed to is untouched");
+    assert!(
+        !p.home().exists(),
+        "the pockets, the trash and the form registry went with the data folder"
+    );
+    assert_eq!(
+        snapshot(&v),
+        before_victim,
+        "the link was removed as a link; what it pointed to is untouched"
+    );
     assert!(v.join("other.txt").is_file() && v.join("secrets").join("k.p8").is_file());
 }
 
 #[test]
-fn a_data_folder_outside_memb_folders_loses_its_pockets_and_forms_with_the_flag_and_keeps_other_files() {
+fn a_data_folder_outside_memb_folders_loses_its_pockets_and_forms_with_the_flag_and_keeps_other_files(
+) {
     let p = Profile::new("pktcustom", false);
     let custom = p.root.join("custom");
     std::fs::create_dir_all(&custom).unwrap();
@@ -1265,25 +2126,63 @@ fn a_data_folder_outside_memb_folders_loses_its_pockets_and_forms_with_the_flag_
     std::fs::create_dir_all(custom.join("mine")).unwrap();
     std::fs::write(custom.join("mine").join("keep.txt"), "mine").unwrap();
     let env = [("MEMB_DATA_DIR", custom.to_str().unwrap())];
-    for args in [&["pocket", "create", "lab"][..], &["pocket", "create", "old"][..]] {
-        assert_eq!(p.run_with(args, "", &env, None, None).status.code(), Some(0), "{args:?}");
+    for args in [
+        &["pocket", "create", "lab"][..],
+        &["pocket", "create", "old"][..],
+    ] {
+        assert_eq!(
+            p.run_with(args, "", &env, None, None).status.code(),
+            Some(0),
+            "{args:?}"
+        );
     }
-    assert_eq!(p.run_with(&["pocket", "delete", "old", "--yes"], "", &env, None, None).status.code(), Some(0));
-    assert_eq!(p.run_with(&["form", "define", &essay_file(&p.root)], "", &env, None, None).status.code(), Some(0));
+    assert_eq!(
+        p.run_with(&["pocket", "delete", "old", "--yes"], "", &env, None, None)
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        p.run_with(
+            &["form", "define", &essay_file(&p.root)],
+            "",
+            &env,
+            None,
+            None
+        )
+        .status
+        .code(),
+        Some(0)
+    );
     assert!(custom.join("pockets").is_dir() && custom.join("forms").is_dir());
     // Without the flag nothing is listed as removed and nothing goes.
     let dry = text(&p.run_with(&["uninstall"], "", &env, None, None)).0;
-    assert!(!dry.contains("with the data folder"), "not removed without --data-dir-too: {dry}");
+    assert!(
+        !dry.contains("with the data folder"),
+        "not removed without --data-dir-too: {dry}"
+    );
     // With the flag the plan says what goes with it.
     let dry = text(&p.run_with(&["uninstall", "--data-dir-too"], "", &env, None, None)).0;
-    assert!(dry.contains("with the data folder: 1 custom pocket, 1 in the pocket trash, 1 custom form"), "{dry}");
+    assert!(
+        dry.contains("with the data folder: 1 custom pocket, 1 in the pocket trash, 1 custom form"),
+        "{dry}"
+    );
     assert!(custom.join("pockets").is_dir());
-    let out = p.run_with(&["uninstall", "--yes", "--data-dir-too"], "DELETE\n", &env, None, None);
+    let out = p.run_with(
+        &["uninstall", "--yes", "--data-dir-too"],
+        "DELETE\n",
+        &env,
+        None,
+        None,
+    );
     assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
     for gone in ["pockets", "forms", "memory.redb"] {
         assert!(!custom.join(gone).exists(), "{gone} should be gone");
     }
-    assert!(custom.join("other.txt").is_file() && custom.join("mine").join("keep.txt").is_file(), "what memb did not create stays");
+    assert!(
+        custom.join("other.txt").is_file() && custom.join("mine").join("keep.txt").is_file(),
+        "what memb did not create stays"
+    );
 }
 
 #[test]
@@ -1300,14 +2199,35 @@ fn also_env_removes_the_switch_variables_memb_reads_and_the_plan_names_all_five(
         assert!(dry.contains(needle), "{needle}: {dry}");
     }
     let kept = std::fs::read_to_string(p.fake_env()).unwrap();
-    assert_eq!(p.run(&["uninstall", "--yes"], "DELETE\n").status.code(), Some(0));
-    assert_eq!(std::fs::read_to_string(p.fake_env()).unwrap(), kept, "without --also-env nothing changes");
-    assert_eq!(p.run(&["uninstall", "--yes", "--also-env"], "DELETE\n").status.code(), Some(0));
+    assert_eq!(
+        p.run(&["uninstall", "--yes"], "DELETE\n").status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        std::fs::read_to_string(p.fake_env()).unwrap(),
+        kept,
+        "without --also-env nothing changes"
+    );
+    assert_eq!(
+        p.run(&["uninstall", "--yes", "--also-env"], "DELETE\n")
+            .status
+            .code(),
+        Some(0)
+    );
     let left = std::fs::read_to_string(p.fake_env()).unwrap();
-    for gone in ["MEMB_OFF", "MEMB_POCKETS", "MEMB_POCKET_OFF", "MEMB_NO_MEMORY", "MEMB_SCROLL_CAPTURE"] {
+    for gone in [
+        "MEMB_OFF",
+        "MEMB_POCKETS",
+        "MEMB_POCKET_OFF",
+        "MEMB_NO_MEMORY",
+        "MEMB_SCROLL_CAPTURE",
+    ] {
         assert!(!left.contains(gone), "{gone} should be removed: {left}");
     }
-    assert!(left.contains("UNRELATED=keep") && left.contains("MEMB_OTHER=keep"), "{left}");
+    assert!(
+        left.contains("UNRELATED=keep") && left.contains("MEMB_OTHER=keep"),
+        "{left}"
+    );
 }
 
 /// With `MEMB_OLD_MEMB` set to a memb.exe from before pockets, that program reads the config.toml a
@@ -1316,15 +2236,27 @@ fn also_env_removes_the_switch_variables_memb_reads_and_the_plan_names_all_five(
 #[test]
 #[ignore = "needs MEMB_OLD_MEMB: the path of a memb.exe from before pockets"]
 fn a_real_older_memb_reads_the_config_a_fresh_first_run_writes() {
-    let old = std::path::PathBuf::from(std::env::var("MEMB_OLD_MEMB").expect("set MEMB_OLD_MEMB to an older memb.exe"));
+    let old = std::path::PathBuf::from(
+        std::env::var("MEMB_OLD_MEMB").expect("set MEMB_OLD_MEMB to an older memb.exe"),
+    );
     let p = Profile::new("pktold", false);
     assert_eq!(p.run(&["doctor"], "").status.code(), Some(0));
     let config = std::fs::read_to_string(p.data().join("config.toml")).unwrap();
-    assert!(!has_active_pockets_table(&config) && config.contains("auto_download = true"), "{config}");
+    assert!(
+        !has_active_pockets_table(&config) && config.contains("auto_download = true"),
+        "{config}"
+    );
     let listed = p.run_with(&["config", "list"], "", &[], None, Some(&old));
     let (stdout, stderr) = text(&listed);
-    assert_eq!(listed.status.code(), Some(0), "an older memb reads the generated config: {stdout}\n{stderr}");
-    assert!(stdout.contains("embeddings.auto_download = true"), "{stdout}");
+    assert_eq!(
+        listed.status.code(),
+        Some(0),
+        "an older memb reads the generated config: {stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("embeddings.auto_download = true"),
+        "{stdout}"
+    );
     // The Memory Pocket the new build created is read by the older one as well.
     let doctor = p.run_with(&["doctor"], "", &[], None, Some(&old));
     assert_eq!(doctor.status.code(), Some(0), "{:?}", text(&doctor));

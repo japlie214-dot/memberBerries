@@ -5,6 +5,15 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.30.1 (2026-12-04)
+
+- **Fix (T073):** the two lint steps of `.github/workflows/windows.yml` pass: `cargo fmt --all -- --check` (the sources were never rustfmt-clean: 2240 diff hunks) and `cargo clippy --workspace --all-targets --locked -- -D warnings` (47 warnings across six crates, each fixed at its cause; the few loops that index several arrays by one number keep an `allow` with a comment saying why).
+- **Fix (T073):** the lock files are opened with an explicit `truncate(false)` (what they always did); a `matches!` replaces a boolean `match`; an oversized enum variant is boxed; a constant assertion in a test is a compile-time assertion; type aliases name two long types (`NodeVectors`, `DocEmbedder`).
+- **Fix (wording):** `wiki/Hooks.md` says the host checks ran on a ten-tool build and the list is 18 now; `wiki/Install.md` no longer starts the smoke-test sentence with v0.29.0.
+- **Fix (T073):** `scripts/package.py` refuses to pack when `target/release/memb.exe` does not report the workspace version (`memb --version`), so a stale build can no longer be packaged under a new number.
+- **Not changed:** behaviour. The same tests pass (491 passed, 0 failed, 33 ignored), replies, error sentences, persisted keys, table names and the tool list are untouched, and the rehearsals against real older programs pass.
+- **Version:** patch, lint, wording and a packaging check only.
+
 ## 0.30.0 (2026-12-04)
 
 - **New (T062):** pockets and forms. A custom pocket is a folder `<data>/pockets/<id>/` with its own store, lock, numbering and vector index (ids `[a-z][a-z0-9-]{0,31}`, at most 16 pockets, 20,000 nodes each). The Memory Pocket stays the default; `remember`, `search`, `inspect`, `update`, `supersede` and `retract` take an optional `pocket` argument. Search is siloed: it never reads across pockets. Every node written through a tool is embedded right after the write (3 s bound, never fails the write).

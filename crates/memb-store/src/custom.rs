@@ -9,7 +9,10 @@
 //! Only a custom pocket holds nodes of a custom form: the Memory Pocket takes the built-in forms
 //! and nothing else.
 
-use super::{acquire_os_lock, now_ms, stored_node, stored_rev, Revision, Store, MEMORY_POCKET, META_TABLE, NODES_TABLE, REVISIONS_TABLE};
+use super::{
+    acquire_os_lock, now_ms, stored_node, stored_rev, Revision, Store, MEMORY_POCKET, META_TABLE,
+    NODES_TABLE, REVISIONS_TABLE,
+};
 use memb_core::{Edge, Form, Node, NodeStatus};
 use redb::ReadableTable;
 use serde_json::Value;
@@ -46,7 +49,11 @@ impl Store {
         if existing.len() >= self.max_nodes {
             return Err(format!("store reached its node limit ({})", self.max_nodes));
         }
-        let lookup = |id: u64| existing.get(&id).map(|n| (n.form.name().to_string(), n.status == NodeStatus::Active));
+        let lookup = |id: u64| {
+            existing
+                .get(&id)
+                .map(|n| (n.form.name().to_string(), n.status == NodeStatus::Active))
+        };
         let parts = validate(&lookup)?;
 
         let ts = now_ms();
@@ -57,7 +64,9 @@ impl Store {
             let mut revs = w.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
             let id = Self::next_counter(&mut meta, "next_id")?;
             let rev_id = Self::next_counter(&mut meta, "next_rev")?;
-            if nodes.get(id).map_err(|e| e.to_string())?.is_some() || revs.get(rev_id).map_err(|e| e.to_string())?.is_some() {
+            if nodes.get(id).map_err(|e| e.to_string())?.is_some()
+                || revs.get(rev_id).map_err(|e| e.to_string())?.is_some()
+            {
                 return Err("counter collision".into());
             }
             let node = Node {
@@ -75,10 +84,20 @@ impl Store {
                 form_version: parts.form_version,
             };
             let bytes = stored_node(&node)?;
-            nodes.insert(id, bytes.as_slice()).map_err(|e| e.to_string())?;
-            let rev = Revision { rev_id, ts_ms: ts, op: "remember".into(), node_id: id, before: None, after: Some(node.clone()) };
+            nodes
+                .insert(id, bytes.as_slice())
+                .map_err(|e| e.to_string())?;
+            let rev = Revision {
+                rev_id,
+                ts_ms: ts,
+                op: "remember".into(),
+                node_id: id,
+                before: None,
+                after: Some(node.clone()),
+            };
             let rbytes = stored_rev(&rev)?;
-            revs.insert(rev_id, rbytes.as_slice()).map_err(|e| e.to_string())?;
+            revs.insert(rev_id, rbytes.as_slice())
+                .map_err(|e| e.to_string())?;
             node
         };
         w.commit().map_err(|e| e.to_string())?;
@@ -99,14 +118,21 @@ impl Store {
         let db = self.open_db()?;
         self.check_pocket_write(&db, None)?;
         let existing = Self::load_all_nodes_locked(&db)?;
-        let before = existing.get(&id).cloned().ok_or_else(|| format!("node {id} not found"))?;
+        let before = existing
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| format!("node {id} not found"))?;
         if before.status != NodeStatus::Active {
             return Err(format!("cannot update non-active node {id}"));
         }
         if before.form.is_builtin() {
             return Err("form is not attached to this pocket".into());
         }
-        let lookup = |n: u64| existing.get(&n).map(|x| (x.form.name().to_string(), x.status == NodeStatus::Active));
+        let lookup = |n: u64| {
+            existing
+                .get(&n)
+                .map(|x| (x.form.name().to_string(), x.status == NodeStatus::Active))
+        };
         let parts = validate(&before, &lookup)?;
         let mut after = before.clone();
         after.title = parts.title;
@@ -126,10 +152,20 @@ impl Store {
                 return Err("revision counter collision".into());
             }
             let bytes = stored_node(&after)?;
-            nodes.insert(id, bytes.as_slice()).map_err(|e| e.to_string())?;
-            let rev = Revision { rev_id, ts_ms: after.updated_at_ms, op: "update".into(), node_id: id, before: Some(before), after: Some(after.clone()) };
+            nodes
+                .insert(id, bytes.as_slice())
+                .map_err(|e| e.to_string())?;
+            let rev = Revision {
+                rev_id,
+                ts_ms: after.updated_at_ms,
+                op: "update".into(),
+                node_id: id,
+                before: Some(before),
+                after: Some(after.clone()),
+            };
             let rbytes = stored_rev(&rev)?;
-            revs.insert(rev_id, rbytes.as_slice()).map_err(|e| e.to_string())?;
+            revs.insert(rev_id, rbytes.as_slice())
+                .map_err(|e| e.to_string())?;
         }
         w.commit().map_err(|e| e.to_string())?;
         Ok(after)
@@ -148,7 +184,10 @@ impl Store {
         let _lock = acquire_os_lock(&self.root)?;
         let db = self.open_db()?;
         let existing = Self::load_all_nodes_locked(&db)?;
-        let mut old_node = existing.get(&old_id).cloned().ok_or_else(|| format!("node {old_id} not found"))?;
+        let mut old_node = existing
+            .get(&old_id)
+            .cloned()
+            .ok_or_else(|| format!("node {old_id} not found"))?;
         self.check_pocket_write(&db, Some(old_node.form))?;
         if old_node.status != NodeStatus::Active {
             return Err("cannot supersede non-active node".into());
@@ -161,7 +200,12 @@ impl Store {
         }
         // The node being replaced is not a valid edge target for its replacement.
         let lookup = |n: u64| {
-            existing.get(&n).map(|x| (x.form.name().to_string(), n != old_id && x.status == NodeStatus::Active))
+            existing.get(&n).map(|x| {
+                (
+                    x.form.name().to_string(),
+                    n != old_id && x.status == NodeStatus::Active,
+                )
+            })
         };
         let parts = validate(&old_node, &lookup)?;
 
@@ -201,16 +245,35 @@ impl Store {
             };
             let ob = stored_node(&old_node)?;
             let nb = stored_node(&new_node)?;
-            nodes.insert(old_id, ob.as_slice()).map_err(|e| e.to_string())?;
-            nodes.insert(new_id, nb.as_slice()).map_err(|e| e.to_string())?;
-            let r1 = stored_rev(&Revision { rev_id: rev_old, ts_ms: ts, op: "supersede_old".into(), node_id: old_id, before: Some(before_old), after: Some(old_node) })?;
-            let r2 = stored_rev(&Revision { rev_id: rev_new, ts_ms: ts, op: "supersede_new".into(), node_id: new_id, before: None, after: Some(new_node.clone()) })?;
-            revs.insert(rev_old, r1.as_slice()).map_err(|e| e.to_string())?;
-            revs.insert(rev_new, r2.as_slice()).map_err(|e| e.to_string())?;
+            nodes
+                .insert(old_id, ob.as_slice())
+                .map_err(|e| e.to_string())?;
+            nodes
+                .insert(new_id, nb.as_slice())
+                .map_err(|e| e.to_string())?;
+            let r1 = stored_rev(&Revision {
+                rev_id: rev_old,
+                ts_ms: ts,
+                op: "supersede_old".into(),
+                node_id: old_id,
+                before: Some(before_old),
+                after: Some(old_node),
+            })?;
+            let r2 = stored_rev(&Revision {
+                rev_id: rev_new,
+                ts_ms: ts,
+                op: "supersede_new".into(),
+                node_id: new_id,
+                before: None,
+                after: Some(new_node.clone()),
+            })?;
+            revs.insert(rev_old, r1.as_slice())
+                .map_err(|e| e.to_string())?;
+            revs.insert(rev_new, r2.as_slice())
+                .map_err(|e| e.to_string())?;
             new_node
         };
         w.commit().map_err(|e| e.to_string())?;
         Ok(new_node)
     }
 }
-

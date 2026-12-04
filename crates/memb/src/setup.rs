@@ -58,31 +58,48 @@ pub fn resolve(
     windows: bool,
 ) -> Result<Resolved, String> {
     if let Some(root) = env_dir {
-        return Ok(Resolved { root, source: Source::Env });
+        return Ok(Resolved {
+            root,
+            source: Source::Env,
+        });
     }
     let legacy = local.map(|p| p.join("memberBerries"));
     if !windows {
         return legacy
-            .map(|root| Resolved { root, source: Source::Legacy })
+            .map(|root| Resolved {
+                root,
+                source: Source::Legacy,
+            })
             .ok_or_else(|| "no local data directory".to_string());
     }
     let Some(profile) = profile else {
         return legacy
-            .map(|root| Resolved { root, source: Source::Legacy })
+            .map(|root| Resolved {
+                root,
+                source: Source::Legacy,
+            })
             .ok_or_else(|| "no local data directory".to_string());
     };
     let user = profile.join(".memberBerries").join("data");
     if !user.exists() {
         if let Some(old) = legacy.filter(|l| l.join("memory.redb").is_file()) {
-            return Ok(Resolved { root: old, source: Source::Legacy });
+            return Ok(Resolved {
+                root: old,
+                source: Source::Legacy,
+            });
         }
     }
-    Ok(Resolved { root: user, source: Source::UserDefault })
+    Ok(Resolved {
+        root: user,
+        source: Source::UserDefault,
+    })
 }
 
 pub fn resolve_from_env() -> Result<Resolved, String> {
     resolve(
-        env::var_os("MEMB_DATA_DIR").filter(|v| !v.is_empty()).map(PathBuf::from),
+        env::var_os("MEMB_DATA_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
         absolute_env("USERPROFILE"),
         absolute_env("LOCALAPPDATA"),
         cfg!(windows),
@@ -92,7 +109,10 @@ pub fn resolve_from_env() -> Result<Resolved, String> {
 /// An environment variable that holds an absolute path (empty or relative values count as unset:
 /// memb never guesses a folder from them).
 fn absolute_env(name: &str) -> Option<PathBuf> {
-    env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute())
+    env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
 }
 
 fn memb_home() -> Option<PathBuf> {
@@ -110,14 +130,24 @@ fn legacy_folder() -> Option<PathBuf> {
 /// `MembershipQA`) is refused before it can reach Task Scheduler or PowerShell.
 pub fn valid_task_name(name: &str) -> Result<(), String> {
     let base = DEFAULT_TASK;
-    let rest = if name.len() >= base.len() && name.is_char_boundary(base.len()) && &name[..base.len()] == base {
+    let rest = if name.len() >= base.len()
+        && name.is_char_boundary(base.len())
+        && &name[..base.len()] == base
+    {
         Some(&name[base.len()..])
     } else {
         None
     };
     let ok = match rest {
         Some("") => true,
-        Some(r) => r.len() >= 2 && r.len() <= 41 && r.starts_with('-') && r[1..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        Some(r) => {
+            r.len() >= 2
+                && r.len() <= 41
+                && r.starts_with('-')
+                && r[1..]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        }
         None => false,
     };
     if ok {
@@ -132,7 +162,9 @@ pub fn valid_task_name(name: &str) -> Result<(), String> {
 fn task_name() -> Result<String, String> {
     let name = match env::var_os("MEMB_DAEMON_TASK_NAME") {
         None => DEFAULT_TASK.to_owned(),
-        Some(v) => v.into_string().map_err(|_| "MEMB_DAEMON_TASK_NAME is not valid text; refused".to_string())?,
+        Some(v) => v
+            .into_string()
+            .map_err(|_| "MEMB_DAEMON_TASK_NAME is not valid text; refused".to_string())?,
     };
     valid_task_name(&name)?;
     Ok(name)
@@ -156,63 +188,149 @@ fn scheduler_off() -> bool {
 type Getter = fn(&Config) -> String;
 
 fn opt<T: ToString>(v: &Option<T>) -> String {
-    v.as_ref().map_or("(unset)".to_string(), ToString::to_string)
+    v.as_ref()
+        .map_or("(unset)".to_string(), ToString::to_string)
 }
 
 /// Every setting `memb config` can read and write, with its effective value. The Snowflake
 /// table, the fixed curator thresholds and the curator backend are edited by hand.
 const KEYS: &[(&str, Getter)] = &[
-    ("storage.max_nodes", |c: &Config| c.storage.max_nodes.to_string()),
-    ("scroll.capture", |c: &Config| c.scroll.capture.to_string()),
-    ("scroll.max_messages", |c: &Config| c.scroll.max_messages.to_string()),
-    ("scroll.retain_tail", |c: &Config| c.scroll.retain_tail.to_string()),
-    ("scroll.min_prompt_chars", |c: &Config| c.scroll.min_prompt_chars.to_string()),
-    ("scroll.dedup_reset_every_n_chunks", |c: &Config| c.scroll.dedup_reset_every_n_chunks.to_string()),
-    ("scroll.ignore_dirs", |c: &Config| {
-        format!("[{}]", c.scroll.ignore_dirs.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(", "))
+    ("storage.max_nodes", |c: &Config| {
+        c.storage.max_nodes.to_string()
     }),
-    ("embeddings.enabled", |c: &Config| c.embeddings.enabled.to_string()),
-    ("embeddings.auto_download", |c: &Config| c.embeddings.auto_download.to_string()),
-    ("embeddings.threads", |c: &Config| opt(&c.embeddings.threads)),
-    ("embeddings.mrl_dim", |c: &Config| opt(&c.embeddings.mrl_dim)),
+    ("scroll.capture", |c: &Config| c.scroll.capture.to_string()),
+    ("scroll.max_messages", |c: &Config| {
+        c.scroll.max_messages.to_string()
+    }),
+    ("scroll.retain_tail", |c: &Config| {
+        c.scroll.retain_tail.to_string()
+    }),
+    ("scroll.min_prompt_chars", |c: &Config| {
+        c.scroll.min_prompt_chars.to_string()
+    }),
+    ("scroll.dedup_reset_every_n_chunks", |c: &Config| {
+        c.scroll.dedup_reset_every_n_chunks.to_string()
+    }),
+    ("scroll.ignore_dirs", |c: &Config| {
+        format!(
+            "[{}]",
+            c.scroll
+                .ignore_dirs
+                .iter()
+                .map(|d| format!("\"{d}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }),
+    ("embeddings.enabled", |c: &Config| {
+        c.embeddings.enabled.to_string()
+    }),
+    ("embeddings.auto_download", |c: &Config| {
+        c.embeddings.auto_download.to_string()
+    }),
+    ("embeddings.threads", |c: &Config| {
+        opt(&c.embeddings.threads)
+    }),
+    ("embeddings.mrl_dim", |c: &Config| {
+        opt(&c.embeddings.mrl_dim)
+    }),
     ("embeddings.port", |c: &Config| opt(&c.embeddings.port)),
-    ("embeddings.model_id", |c: &Config| opt(&c.embeddings.model_id)),
-    ("embeddings.gemma_model_dir", |c: &Config| opt(&c.embeddings.gemma_model_dir)),
-    ("curator.cli_command", |c: &Config| c.curator.cli_command.clone()),
-    ("curator.fallback_command", |c: &Config| opt(&c.curator.fallback_command)),
-    ("curator.staging_ttl_days", |c: &Config| c.curator.staging_ttl_days.to_string()),
-    ("curator.daemon_enabled", |c: &Config| c.curator.daemon_enabled.to_string()),
-    ("curator.auto_apply", |c: &Config| c.curator.auto_apply.to_string()),
-    ("curator.max_auto_edits", |c: &Config| c.curator.max_auto_edits.to_string()),
-    ("scheduler.routine_wib_hour", |c: &Config| c.scheduler.routine_wib_hour.to_string()),
-    ("scheduler.routine_wib_minute", |c: &Config| c.scheduler.routine_wib_minute.to_string()),
-    ("scheduler.cooldown_hours", |c: &Config| c.scheduler.cooldown_hours.to_string()),
-    ("scheduler.idle_sweep_hours", |c: &Config| c.scheduler.idle_sweep_hours.to_string()),
-    ("scheduler.idle_sweep_min_messages", |c: &Config| c.scheduler.idle_sweep_min_messages.to_string()),
-    ("scheduler.obsidian_mirror_dir", |c: &Config| opt(&c.scheduler.obsidian_mirror_dir)),
-    ("retrieval.max_inject_tokens", |c: &Config| c.retrieval.max_inject_tokens.to_string()),
-    ("retrieval.top_k", |c: &Config| c.retrieval.top_k.to_string()),
-    ("retrieval.score_floor", |c: &Config| opt(&c.retrieval.score_floor)),
-    ("retrieval.edge_boost", |c: &Config| c.retrieval.edge_boost.to_string()),
-    ("retrieval.edge_fill", |c: &Config| c.retrieval.edge_fill.to_string()),
-    ("retrieval.edge_text", |c: &Config| c.retrieval.edge_text.to_string()),
-    ("pockets.enabled", |c: &Config| c.pockets.enabled.to_string()),
-    ("pockets.allow_agent_create", |c: &Config| c.pockets.allow_agent_create.to_string()),
-    ("pockets.allow_agent_delete", |c: &Config| c.pockets.allow_agent_delete.to_string()),
+    ("embeddings.model_id", |c: &Config| {
+        opt(&c.embeddings.model_id)
+    }),
+    ("embeddings.gemma_model_dir", |c: &Config| {
+        opt(&c.embeddings.gemma_model_dir)
+    }),
+    ("curator.cli_command", |c: &Config| {
+        c.curator.cli_command.clone()
+    }),
+    ("curator.fallback_command", |c: &Config| {
+        opt(&c.curator.fallback_command)
+    }),
+    ("curator.staging_ttl_days", |c: &Config| {
+        c.curator.staging_ttl_days.to_string()
+    }),
+    ("curator.daemon_enabled", |c: &Config| {
+        c.curator.daemon_enabled.to_string()
+    }),
+    ("curator.auto_apply", |c: &Config| {
+        c.curator.auto_apply.to_string()
+    }),
+    ("curator.max_auto_edits", |c: &Config| {
+        c.curator.max_auto_edits.to_string()
+    }),
+    ("scheduler.routine_wib_hour", |c: &Config| {
+        c.scheduler.routine_wib_hour.to_string()
+    }),
+    ("scheduler.routine_wib_minute", |c: &Config| {
+        c.scheduler.routine_wib_minute.to_string()
+    }),
+    ("scheduler.cooldown_hours", |c: &Config| {
+        c.scheduler.cooldown_hours.to_string()
+    }),
+    ("scheduler.idle_sweep_hours", |c: &Config| {
+        c.scheduler.idle_sweep_hours.to_string()
+    }),
+    ("scheduler.idle_sweep_min_messages", |c: &Config| {
+        c.scheduler.idle_sweep_min_messages.to_string()
+    }),
+    ("scheduler.obsidian_mirror_dir", |c: &Config| {
+        opt(&c.scheduler.obsidian_mirror_dir)
+    }),
+    ("retrieval.max_inject_tokens", |c: &Config| {
+        c.retrieval.max_inject_tokens.to_string()
+    }),
+    ("retrieval.top_k", |c: &Config| {
+        c.retrieval.top_k.to_string()
+    }),
+    ("retrieval.score_floor", |c: &Config| {
+        opt(&c.retrieval.score_floor)
+    }),
+    ("retrieval.edge_boost", |c: &Config| {
+        c.retrieval.edge_boost.to_string()
+    }),
+    ("retrieval.edge_fill", |c: &Config| {
+        c.retrieval.edge_fill.to_string()
+    }),
+    ("retrieval.edge_text", |c: &Config| {
+        c.retrieval.edge_text.to_string()
+    }),
+    ("pockets.enabled", |c: &Config| {
+        c.pockets.enabled.to_string()
+    }),
+    ("pockets.allow_agent_create", |c: &Config| {
+        c.pockets.allow_agent_create.to_string()
+    }),
+    ("pockets.allow_agent_delete", |c: &Config| {
+        c.pockets.allow_agent_delete.to_string()
+    }),
     ("pockets.off", |c: &Config| ids_literal(&c.pockets.off)),
-    ("pockets.read_only", |c: &Config| ids_literal(&c.pockets.read_only)),
-    ("pockets.trash_days", |c: &Config| c.pockets.trash_days.to_string()),
+    ("pockets.read_only", |c: &Config| {
+        ids_literal(&c.pockets.read_only)
+    }),
+    ("pockets.trash_days", |c: &Config| {
+        c.pockets.trash_days.to_string()
+    }),
 ];
 
 fn ids_literal(ids: &[String]) -> String {
-    format!("[{}]", ids.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(", "))
+    format!(
+        "[{}]",
+        ids.iter()
+            .map(|d| format!("\"{d}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 /// Settings that were renamed: the old spelling is still accepted by `memb config` and in config.toml.
 const KEY_ALIASES: &[(&str, &str)] = &[("storage.max_notes", "storage.max_nodes")];
 
 fn canonical_key(key: &str) -> &str {
-    KEY_ALIASES.iter().find(|(old, _)| *old == key).map_or(key, |(_, new)| new)
+    KEY_ALIASES
+        .iter()
+        .find(|(old, _)| *old == key)
+        .map_or(key, |(_, new)| new)
 }
 
 fn known_key(key: &str) -> Result<(), String> {
@@ -224,7 +342,11 @@ fn known_key(key: &str) -> Result<(), String> {
 }
 
 fn newline_of(text: &str) -> &'static str {
-    if text.contains("\r\n") { "\r\n" } else { "\n" }
+    if text.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    }
 }
 
 /// `[table]` header on its own line (a trailing comment is allowed); `[[array]]` is not one.
@@ -238,7 +360,13 @@ fn header_of(line: &str) -> Option<String> {
     if !(rest.is_empty() || rest.starts_with('#')) {
         return None;
     }
-    Some(t[1..end].split('.').map(|p| p.trim()).collect::<Vec<_>>().join("."))
+    Some(
+        t[1..end]
+            .split('.')
+            .map(|p| p.trim())
+            .collect::<Vec<_>>()
+            .join("."),
+    )
 }
 
 /// Does this line assign `name`? Returns the byte offset just after the `=` and its spaces.
@@ -293,7 +421,13 @@ fn split_value(rest: &str) -> Result<(&str, &str), String> {
 pub fn to_literal(raw: &str) -> String {
     let t = raw.trim();
     let numeric = t.parse::<i64>().is_ok() || (t.contains('.') && t.parse::<f64>().is_ok());
-    if t == "true" || t == "false" || numeric || t.starts_with('[') || t.starts_with('"') || t.starts_with('\'') {
+    if t == "true"
+        || t == "false"
+        || numeric
+        || t.starts_with('[')
+        || t.starts_with('"')
+        || t.starts_with('\'')
+    {
         return t.to_owned();
     }
     format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\""))
@@ -306,9 +440,14 @@ pub fn set_key(text: &str, key: &str, literal: &str) -> Result<String, String> {
     if literal.contains('\n') || literal.contains('\r') {
         return Err("a value cannot contain a line break".into());
     }
-    let (table, name) = key.rsplit_once('.').ok_or("settings are written as section.key, for example scroll.capture")?;
+    let (table, name) = key
+        .rsplit_once('.')
+        .ok_or("settings are written as section.key, for example scroll.capture")?;
     let nl = newline_of(text);
-    let mut lines: Vec<String> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned()).collect();
+    let mut lines: Vec<String> = text
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned())
+        .collect();
     if lines.last().is_some_and(String::is_empty) {
         lines.pop();
     }
@@ -349,9 +488,14 @@ pub fn set_key(text: &str, key: &str, literal: &str) -> Result<String, String> {
 
 /// Remove `section.key` so the built-in default applies again. Absent: the text is unchanged.
 pub fn unset_key(text: &str, key: &str) -> Result<String, String> {
-    let (table, name) = key.rsplit_once('.').ok_or("settings are written as section.key, for example scroll.capture")?;
+    let (table, name) = key
+        .rsplit_once('.')
+        .ok_or("settings are written as section.key, for example scroll.capture")?;
     let nl = newline_of(text);
-    let mut lines: Vec<String> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned()).collect();
+    let mut lines: Vec<String> = text
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned())
+        .collect();
     if lines.last().is_some_and(String::is_empty) {
         lines.pop();
     }
@@ -387,13 +531,23 @@ pub const OLDER_MEMB_CONFIG: &str =
 
 /// Where `[table]` starts and ends (the index of its header and of the next header or the end).
 fn table_span(lines: &[String], table: &str) -> Option<(usize, usize)> {
-    let start = lines.iter().position(|l| header_of(l).as_deref() == Some(table))?;
-    let end = lines.iter().enumerate().skip(start + 1).find(|(_, l)| header_of(l).is_some()).map_or(lines.len(), |(i, _)| i);
+    let start = lines
+        .iter()
+        .position(|l| header_of(l).as_deref() == Some(table))?;
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find(|(_, l)| header_of(l).is_some())
+        .map_or(lines.len(), |(i, _)| i);
     Some((start, end))
 }
 
 fn split_lines(text: &str) -> Vec<String> {
-    let mut lines: Vec<String> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned()).collect();
+    let mut lines: Vec<String> = text
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned())
+        .collect();
     if lines.last().is_some_and(String::is_empty) {
         lines.pop();
     }
@@ -412,7 +566,10 @@ pub fn drop_empty_table(text: &str, table: &str) -> String {
     let nl = newline_of(text);
     let mut lines = split_lines(text);
     if let Some((start, end)) = table_span(&lines, table) {
-        if lines[start + 1..end].iter().all(|l| l.trim().is_empty() || l.trim_start().starts_with('#')) {
+        if lines[start + 1..end]
+            .iter()
+            .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
+        {
             lines.remove(start);
             // The blank line that separated a last table from the one before it goes with it.
             if end == lines.len() + 1 && start > 0 && lines[start - 1].trim().is_empty() {
@@ -427,14 +584,18 @@ pub fn drop_empty_table(text: &str, table: &str) -> String {
 /// The complete commented file memb writes on first run: the shipped example, with the
 /// embedding model download switched on (the daily routine fetches it when none is installed).
 pub fn generated_config() -> String {
-    set_key(EXAMPLE, "embeddings.auto_download", "true").expect("the shipped example is well formed")
+    set_key(EXAMPLE, "embeddings.auto_download", "true")
+        .expect("the shipped example is well formed")
 }
 
 /// A file memb writes with a fixed name (a marker, the temporary config) must not be written
 /// through a link or into a folder that someone put in its place: refuse with a message.
 fn plain_target(path: &Path) -> Result<(), String> {
     if std::fs::symlink_metadata(path).is_ok() && !is_plain_file(path) {
-        return Err(format!("{} exists and is not an ordinary file; refused", path.display()));
+        return Err(format!(
+            "{} exists and is not an ordinary file; refused",
+            path.display()
+        ));
     }
     Ok(())
 }
@@ -442,8 +603,13 @@ fn plain_target(path: &Path) -> Result<(), String> {
 /// Copy `from` to a NEW file `to` (never over an existing file or through a link).
 fn save_copy(from: &Path, to: &Path) -> Result<(), String> {
     let bytes = std::fs::read(from).map_err(|e| format!("cannot read {}: {e}", from.display()))?;
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
-    file.write_all(&bytes).map_err(|e| format!("cannot write {}: {e}", to.display()))
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)
+        .map_err(|e| format!("cannot create {}: {e}", to.display()))?;
+    file.write_all(&bytes)
+        .map_err(|e| format!("cannot write {}: {e}", to.display()))
 }
 
 /// Remove `path` only when it is an ordinary file (never a folder or a link; already gone is fine).
@@ -453,7 +619,10 @@ fn remove_own_file(path: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("{}: {e}", path.display())),
-        Ok(_) if !is_plain_file(path) => Err(format!("{} is not an ordinary file; left alone", path.display())),
+        Ok(_) if !is_plain_file(path) => Err(format!(
+            "{} is not an ordinary file; left alone",
+            path.display()
+        )),
         Ok(_) => std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display())),
     }
 }
@@ -484,10 +653,16 @@ pub const CONFIG_USAGE: &str = "Usage: memb config list | memb config get <secti
 /// The second value says whether config.toml has a `[pockets]` table afterwards (an empty list is
 /// removed rather than written, and a table that is left with nothing in it goes with it, so the
 /// file an older memb can read comes back when the last switch is undone).
-pub fn edit_config_ids(root: &Path, key: &str, change: impl FnOnce(&mut Vec<String>)) -> Result<(Vec<String>, bool), String> {
+pub fn edit_config_ids(
+    root: &Path,
+    key: &str,
+    change: impl FnOnce(&mut Vec<String>),
+) -> Result<(Vec<String>, bool), String> {
     let path = root.join("config.toml");
     let text = match std::fs::read(&path) {
-        Ok(bytes) => String::from_utf8(bytes).map_err(|_| "config.toml is not UTF-8".to_string())?,
+        Ok(bytes) => {
+            String::from_utf8(bytes).map_err(|_| "config.toml is not UTF-8".to_string())?
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => generated_config(),
         Err(_) => return Err("config.toml cannot be read".to_string()),
     };
@@ -500,7 +675,11 @@ pub fn edit_config_ids(root: &Path, key: &str, change: impl FnOnce(&mut Vec<Stri
     change(&mut ids);
     ids.sort();
     ids.dedup();
-    let edited = if ids.is_empty() { drop_empty_table(&unset_key(&text, key)?, "pockets") } else { set_key(&text, key, &ids_literal(&ids))? };
+    let edited = if ids.is_empty() {
+        drop_empty_table(&unset_key(&text, key)?, "pockets")
+    } else {
+        set_key(&text, key, &ids_literal(&ids))?
+    };
     Config::parse(&edited).map_err(|e| format!("{key} not changed: {e}"))?;
     std::fs::create_dir_all(root).map_err(|_| "cannot create the data folder".to_string())?;
     write_atomically(&path, &edited)?;
@@ -511,7 +690,9 @@ pub fn run_config(root: &Path, args: &[String]) -> i32 {
     let path = root.join("config.toml");
     let current = || -> Result<String, String> {
         match std::fs::read(&path) {
-            Ok(bytes) => String::from_utf8(bytes).map_err(|_| "config.toml is not UTF-8".to_string()),
+            Ok(bytes) => {
+                String::from_utf8(bytes).map_err(|_| "config.toml is not UTF-8".to_string())
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(generated_config()),
             Err(_) => Err("config.toml cannot be read".to_string()),
         }
@@ -551,7 +732,8 @@ pub fn run_config(root: &Path, args: &[String]) -> i32 {
             // The whole file must still be valid: a typo or an out-of-range value is refused
             // with the setting named and nothing is written.
             Config::parse(&edited).map_err(|e| format!("{key} not changed: {e}"))?;
-            std::fs::create_dir_all(root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
+            std::fs::create_dir_all(root)
+                .map_err(|e| format!("cannot create {}: {e}", root.display()))?;
             write_atomically(&path, &edited)?;
             let cfg = Config::parse(&edited)?;
             let (_, get) = KEYS.iter().find(|(k, _)| *k == key).expect("checked");
@@ -610,13 +792,26 @@ fn ps(script: &str, vars: &[(&str, &str)]) -> Result<(bool, String), String> {
     }
     let mut command = Command::new("powershell.exe");
     command
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
         .stdin(Stdio::null());
     for (k, v) in vars {
         command.env(k, v);
     }
-    let out = command.output().map_err(|e| format!("cannot run powershell: {e}"))?;
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let out = command
+        .output()
+        .map_err(|e| format!("cannot run powershell: {e}"))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     Ok((out.status.success(), text.trim().to_owned()))
 }
 
@@ -639,10 +834,17 @@ pub fn ensure_task(start: bool) -> Result<String, String> {
     let bin = crate::stable_bin_dir()?;
     let (exe, _) = crate::install_stable_exe(&bin)?;
     let script = env::temp_dir().join(format!("memb-install-task-{}.ps1", std::process::id()));
-    std::fs::write(&script, TASK_SCRIPT).map_err(|e| format!("cannot write the task script: {e}"))?;
+    std::fs::write(&script, TASK_SCRIPT)
+        .map_err(|e| format!("cannot write the task script: {e}"))?;
     let run = |extra: &[&str]| -> Result<(bool, String), String> {
         let out = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
             .arg(&script)
             .arg("-ExePath")
             .arg(&exe)
@@ -652,14 +854,24 @@ pub fn ensure_task(start: bool) -> Result<String, String> {
             .stdin(Stdio::null())
             .output()
             .map_err(|e| format!("cannot run powershell: {e}"))?;
-        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
         Ok((out.status.success(), text.trim().to_owned()))
     };
     let registered = run(&[]).and_then(|(ok, text)| {
         if ok {
             Ok("registered".to_string())
         } else if text.contains("already exists") {
-            run(&["-Repoint"]).and_then(|(ok, text)| if ok { Ok("re-pointed".to_string()) } else { Err(first_line(&text)) })
+            run(&["-Repoint"]).and_then(|(ok, text)| {
+                if ok {
+                    Ok("re-pointed".to_string())
+                } else {
+                    Err(first_line(&text))
+                }
+            })
         } else {
             Err(first_line(&text))
         }
@@ -674,11 +886,18 @@ pub fn ensure_task(start: bool) -> Result<String, String> {
     } else {
         "; starts at your next sign-in"
     };
-    Ok(format!("{name} {registered}, runs {}{started}", exe.display()))
+    Ok(format!(
+        "{name} {registered}, runs {}{started}",
+        exe.display()
+    ))
 }
 
 fn first_line(text: &str) -> String {
-    text.lines().find(|l| !l.trim().is_empty()).unwrap_or("failed").trim().to_owned()
+    text.lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("failed")
+        .trim()
+        .to_owned()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -700,23 +919,39 @@ fn fake_user_env() -> Option<std::ffi::OsString> {
 fn user_env_get(name: &str) -> Option<String> {
     if let Some(file) = fake_user_env() {
         let text = std::fs::read_to_string(file).ok()?;
-        return text.lines().find_map(|l| l.strip_prefix(&format!("{name}=")).map(str::to_owned));
+        return text
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("{name}=")).map(str::to_owned));
     }
     if !cfg!(windows) {
         return None;
     }
-    let (_, text) = ps("[Environment]::GetEnvironmentVariable($env:MEMB_PS_NAME, 'User')", &[("MEMB_PS_NAME", name)]).ok()?;
+    let (_, text) = ps(
+        "[Environment]::GetEnvironmentVariable($env:MEMB_PS_NAME, 'User')",
+        &[("MEMB_PS_NAME", name)],
+    )
+    .ok()?;
     Some(text).filter(|t| !t.is_empty())
 }
 
 fn user_env_remove(name: &str) -> Result<(), String> {
     if let Some(file) = fake_user_env() {
         let text = std::fs::read_to_string(&file).unwrap_or_default();
-        let kept: Vec<&str> = text.lines().filter(|l| !l.starts_with(&format!("{name}="))).collect();
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.starts_with(&format!("{name}=")))
+            .collect();
         return std::fs::write(&file, kept.join("\n")).map_err(|e| e.to_string());
     }
-    let (ok, text) = ps("[Environment]::SetEnvironmentVariable($env:MEMB_PS_NAME, $null, 'User')", &[("MEMB_PS_NAME", name)])?;
-    if ok { Ok(()) } else { Err(first_line(&text)) }
+    let (ok, text) = ps(
+        "[Environment]::SetEnvironmentVariable($env:MEMB_PS_NAME, $null, 'User')",
+        &[("MEMB_PS_NAME", name)],
+    )?;
+    if ok {
+        Ok(())
+    } else {
+        Err(first_line(&text))
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -737,7 +972,10 @@ struct LockTiming {
     wait: Duration,
 }
 
-const LOCK_TIMING: LockTiming = LockTiming { stale: Duration::from_secs(180), wait: Duration::from_secs(20) };
+const LOCK_TIMING: LockTiming = LockTiming {
+    stale: Duration::from_secs(180),
+    wait: Duration::from_secs(20),
+};
 
 enum LockResult {
     /// This process holds the lock and may bootstrap.
@@ -758,7 +996,10 @@ struct LockGuard {
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        if std::fs::read_to_string(&self.path).map(|t| t == self.token).unwrap_or(false) {
+        if std::fs::read_to_string(&self.path)
+            .map(|t| t == self.token)
+            .unwrap_or(false)
+        {
             let _ = remove_own_file(&self.path);
         }
     }
@@ -780,12 +1021,22 @@ fn lock_state(path: &Path, stale: Duration) -> Result<LockAge, String> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(LockAge::Missing),
-        Err(e) => return Err(format!("cannot inspect the lock file {}: {e}", path.display())),
+        Err(e) => {
+            return Err(format!(
+                "cannot inspect the lock file {}: {e}",
+                path.display()
+            ))
+        }
     };
     if !meta.is_file() || is_link(path) {
-        return Err(format!("{} is a folder or a link, not a lock file; remove it and run memb again", path.display()));
+        return Err(format!(
+            "{} is a folder or a link, not a lock file; remove it and run memb again",
+            path.display()
+        ));
     }
-    let Ok(modified) = meta.modified() else { return Ok(LockAge::Stale) };
+    let Ok(modified) = meta.modified() else {
+        return Ok(LockAge::Stale);
+    };
     match SystemTime::now().duration_since(modified) {
         Ok(age) if age <= stale => Ok(LockAge::Fresh),
         Ok(_) | Err(_) => Ok(LockAge::Stale),
@@ -794,11 +1045,18 @@ fn lock_state(path: &Path, stale: Duration) -> Result<LockAge, String> {
 
 fn take_lock(root: &Path, timing: &LockTiming) -> LockResult {
     let path = root.join(LOCK);
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     let token = format!("{} {nanos}", std::process::id());
     let deadline = Instant::now() + timing.wait;
     loop {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
             Ok(mut file) => {
                 if file.write_all(token.as_bytes()).is_err() {
                     drop(file);
@@ -837,14 +1095,18 @@ fn take_lock(root: &Path, timing: &LockTiming) -> LockResult {
 }
 
 fn first_run_with(r: &Resolved, timing: &LockTiming) -> Option<String> {
-    if r.source != Source::UserDefault || env::var("MEMB_NO_FIRST_RUN").ok().as_deref() == Some("1") {
+    if r.source != Source::UserDefault || env::var("MEMB_NO_FIRST_RUN").ok().as_deref() == Some("1")
+    {
         return None;
     }
     if r.root.join(MARKER).is_file() {
         return None;
     }
     if let Err(e) = std::fs::create_dir_all(&r.root) {
-        return Some(format!("memb: first run could not create {}: {e}; run `memb setup` after fixing that", r.root.display()));
+        return Some(format!(
+            "memb: first run could not create {}: {e}; run `memb setup` after fixing that",
+            r.root.display()
+        ));
     }
     // One process bootstraps at a time. A process that loses the race waits for the winner and
     // prints nothing: the winner prints the notice (once).
@@ -888,7 +1150,10 @@ fn first_run_with(r: &Resolved, timing: &LockTiming) -> Option<String> {
         return Some(format!("memb: first run could not write its marker in {}: {e}; run `memb setup` after fixing that", r.root.display()));
     }
     let mut lines = vec![if resumed {
-        format!("memb first run: finished the set-up of {} that an earlier run did not complete", r.root.display())
+        format!(
+            "memb first run: finished the set-up of {} that an earlier run did not complete",
+            r.root.display()
+        )
     } else {
         format!("memb first run: set up {}", r.root.display())
     }];
@@ -922,7 +1187,9 @@ fn first_run_with(r: &Resolved, timing: &LockTiming) -> Option<String> {
     } else {
         match write_atomically(&config, &generated_config()) {
             Ok(()) => lines.push("  - wrote config.toml with every setting and its default".into()),
-            Err(e) => lines.push(format!("  - could not write config.toml ({e}); run `memb setup config`")),
+            Err(e) => lines.push(format!(
+                "  - could not write config.toml ({e}); run `memb setup config`"
+            )),
         }
     }
     lines.push("  - session capture is ON: the host hooks record your conversations in this folder (off: `memb config set scroll.capture false`; per session: MEMB_NO_MEMORY=1)".into());
@@ -930,7 +1197,9 @@ fn first_run_with(r: &Resolved, timing: &LockTiming) -> Option<String> {
     lines.push("  - the embedding model (207 MB) is downloaded by the daemon's first routine; to fetch it now: `memb setup model`".into());
     match ensure_task(true) {
         Ok(result) => lines.push(format!("  - daemon task: {result}")),
-        Err(e) => lines.push(format!("  - daemon task not set up ({e}); run `memb setup task`")),
+        Err(e) => lines.push(format!(
+            "  - daemon task not set up ({e}); run `memb setup task`"
+        )),
     }
     lines.push("  - to remove everything memb put on this machine: `memb uninstall`".into());
     let _ = write_marker(&r.root.join(MARKER), "1");
@@ -956,17 +1225,56 @@ pub fn run_setup(r: &Resolved, args: &[String]) -> i32 {
                 Source::UserDefault => "memb's per-user folder",
                 Source::Legacy => "the old %LOCALAPPDATA% folder; `memb setup migrate` copies it to the per-user folder",
             });
-            println!("config:      {} ({})", root.join("config.toml").display(), if root.join("config.toml").is_file() { "present" } else { "absent: defaults apply" });
+            println!(
+                "config:      {} ({})",
+                root.join("config.toml").display(),
+                if root.join("config.toml").is_file() {
+                    "present"
+                } else {
+                    "absent: defaults apply"
+                }
+            );
             match &cfg {
                 Ok(cfg) => {
-                    println!("capture:     {}", if crate::capture_enabled_for(cfg.scroll.capture) { "on" } else { "off" });
-                    println!("curation:    daemon {}, auto-apply {}", if cfg.curator.daemon_enabled { "on" } else { "off" }, if cfg.curator.auto_apply { "on" } else { "off" });
+                    println!(
+                        "capture:     {}",
+                        if crate::capture_enabled_for(cfg.scroll.capture) {
+                            "on"
+                        } else {
+                            "off"
+                        }
+                    );
+                    println!(
+                        "curation:    daemon {}, auto-apply {}",
+                        if cfg.curator.daemon_enabled {
+                            "on"
+                        } else {
+                            "off"
+                        },
+                        if cfg.curator.auto_apply { "on" } else { "off" }
+                    );
                 }
                 Err(e) => println!("config:      INVALID: {e}"),
             }
-            println!("model:       {}", if model_installed(root) { "installed" } else { "not installed (`memb setup model`)" });
+            println!(
+                "model:       {}",
+                if model_installed(root) {
+                    "installed"
+                } else {
+                    "not installed (`memb setup model`)"
+                }
+            );
             match task_name() {
-                Ok(name) => println!("daemon task: {name} {}", if scheduler_off() { "(not checked here)" } else if task_exists(&name) { "registered" } else { "not registered (`memb setup task`)" }),
+                Ok(name) => println!(
+                    "daemon task: {name} {}",
+                    if scheduler_off() {
+                        "(not checked here)"
+                    } else if task_exists(&name) {
+                        "registered"
+                    } else {
+                        "not registered (`memb setup task`)"
+                    }
+                ),
                 Err(e) => println!("daemon task: {e}"),
             }
             Ok(())
@@ -1031,17 +1339,24 @@ fn migrate(r: &Resolved) -> Result<(), String> {
     let old = legacy_folder().ok_or("no LOCALAPPDATA")?;
     let home = memb_home().ok_or("no USERPROFILE")?.join("data");
     if !old.join("memory.redb").is_file() {
-        return Err(format!("nothing to migrate: {} holds no memory.redb", old.display()));
+        return Err(format!(
+            "nothing to migrate: {} holds no memory.redb",
+            old.display()
+        ));
     }
     if home.join("memory.redb").exists() {
-        return Err(format!("{} already holds a database; nothing was copied", home.display()));
+        return Err(format!(
+            "{} already holds a database; nothing was copied",
+            home.display()
+        ));
     }
     let _ = r;
     std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
     for name in ["memory.redb", "config.toml"] {
         let from = old.join(name);
         if from.is_file() && !home.join(name).exists() {
-            std::fs::copy(&from, home.join(name)).map_err(|e| format!("cannot copy {name}: {e}"))?;
+            std::fs::copy(&from, home.join(name))
+                .map_err(|e| format!("cannot copy {name}: {e}"))?;
         }
     }
     let models = old.join("models");
@@ -1061,7 +1376,8 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
         if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
             copy_dir(&entry.path(), &target)?;
         } else if !target.exists() {
-            std::fs::copy(entry.path(), &target).map_err(|e| format!("cannot copy {}: {e}", entry.path().display()))?;
+            std::fs::copy(entry.path(), &target)
+                .map_err(|e| format!("cannot copy {}: {e}", entry.path().display()))?;
         }
     }
     Ok(())
@@ -1110,7 +1426,13 @@ const OWN_ENTRIES: [&str; 12] = [
 
 /// The variables `--also-env` removes from the user environment: the ones memb reads and never
 /// writes. `MEMB_DATA_DIR` is handled on its own (removed when it points into a removed folder).
-const ALSO_ENV: [&str; 5] = ["MEMB_SCROLL_CAPTURE", "MEMB_NO_MEMORY", "MEMB_OFF", "MEMB_POCKETS", "MEMB_POCKET_OFF"];
+const ALSO_ENV: [&str; 5] = [
+    "MEMB_SCROLL_CAPTURE",
+    "MEMB_NO_MEMORY",
+    "MEMB_OFF",
+    "MEMB_POCKETS",
+    "MEMB_POCKET_OFF",
+];
 
 /// What the data folder holds besides the Memory Pocket, counted from folder names and the form
 /// registry (no pocket is opened, no node is read), so the plan can say what goes with it.
@@ -1131,9 +1453,17 @@ impl PocketCounts {
 
     fn line(&self) -> String {
         let mut parts = vec![
-            format!("{} custom pocket{}", self.pockets, if self.pockets == 1 { "" } else { "s" }),
+            format!(
+                "{} custom pocket{}",
+                self.pockets,
+                if self.pockets == 1 { "" } else { "s" }
+            ),
             format!("{} in the pocket trash", self.trash),
-            format!("{} custom form{}", self.forms, if self.forms == 1 { "" } else { "s" }),
+            format!(
+                "{} custom form{}",
+                self.forms,
+                if self.forms == 1 { "" } else { "s" }
+            ),
         ];
         if self.unreadable {
             parts.push("a pockets or forms folder that is not a plain folder (a link there is removed as a link, never followed)".into());
@@ -1192,7 +1522,11 @@ pub struct Plan {
 
 /// `\\?\C:\x` becomes `C:\x`, `\\?\UNC\s\x` becomes `\\s\x`, and `/` becomes `\` on Windows.
 fn strip_verbatim(s: &str) -> String {
-    let s = if cfg!(windows) { s.replace('/', "\\") } else { s.to_owned() };
+    let s = if cfg!(windows) {
+        s.replace('/', "\\")
+    } else {
+        s.to_owned()
+    };
     if let Some(rest) = s.strip_prefix("\\\\?\\UNC\\") {
         format!("\\\\{rest}")
     } else if let Some(rest) = s.strip_prefix("\\\\?\\") {
@@ -1247,7 +1581,9 @@ fn lexkey(p: &Path) -> Option<String> {
 
 /// The comparison key of the canonical (real) form, when the path exists.
 fn canon_key(p: &Path) -> Option<String> {
-    std::fs::canonicalize(p).ok().map(|c| fold(&strip_verbatim(&c.display().to_string())))
+    std::fs::canonicalize(p)
+        .ok()
+        .map(|c| fold(&strip_verbatim(&c.display().to_string())))
 }
 
 fn key_inside(path: &str, parent: &str) -> bool {
@@ -1269,13 +1605,17 @@ fn forms(p: &Path) -> Vec<String> {
 /// Is `path` inside (or equal to) `parent` in ANY form? Used to refuse: it errs towards "yes".
 fn inside_any(path: &Path, parent: &Path) -> bool {
     let parents = forms(parent);
-    forms(path).iter().any(|f| parents.iter().any(|q| key_inside(f, q)))
+    forms(path)
+        .iter()
+        .any(|f| parents.iter().any(|q| key_inside(f, q)))
 }
 
 /// Is `path` inside (or equal to) `parent` in the normalised form AND, when it exists, in the
 /// canonical form too? Used to decide "ours": it errs towards "no".
 fn inside_all(path: &Path, parent: &Path) -> bool {
-    let (Some(a), Some(b)) = (lexkey(path), lexkey(parent)) else { return false };
+    let (Some(a), Some(b)) = (lexkey(path), lexkey(parent)) else {
+        return false;
+    };
     if !key_inside(&a, &b) {
         return false;
     }
@@ -1299,7 +1639,9 @@ fn inside_lex(path: &Path, parent: &Path) -> bool {
 
 /// Is this path itself a symbolic link or a junction (any reparse point)? It is never followed.
 fn is_link(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -1307,14 +1649,16 @@ fn is_link(path: &Path) -> bool {
     {
         use std::os::windows::fs::MetadataExt;
         const REPARSE_POINT: u32 = 0x400;
-        return meta.file_attributes() & REPARSE_POINT != 0;
+        meta.file_attributes() & REPARSE_POINT != 0
     }
     #[cfg(not(windows))]
     false
 }
 
 pub(crate) fn is_plain_file(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).map(|m| m.is_file() && !is_link(path)).unwrap_or(false)
+    std::fs::symlink_metadata(path)
+        .map(|m| m.is_file() && !is_link(path))
+        .unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1325,11 +1669,17 @@ pub(crate) fn is_plain_file(path: &Path) -> bool {
 /// Is `p` an ordinary folder that is not a link and is not reached through one?
 fn check_plain_folder(p: &Path) -> Result<(), String> {
     if is_link(p) {
-        return Err(format!("{} is a link (a junction or symbolic link); refused", p.display()));
+        return Err(format!(
+            "{} is a link (a junction or symbolic link); refused",
+            p.display()
+        ));
     }
     if let (Some(real), Some(lex)) = (canon_key(p), lexkey(p)) {
         if real != lex {
-            return Err(format!("{} is reached through a link or alias (it really is {real}); refused", p.display()));
+            return Err(format!(
+                "{} is reached through a link or alias (it really is {real}); refused",
+                p.display()
+            ));
         }
     }
     if !p.is_dir() {
@@ -1343,7 +1693,10 @@ fn check_plain_folder(p: &Path) -> Result<(), String> {
 /// the folder itself after).
 pub(crate) fn prepare_bin_dir(bin: &Path) -> Result<(), String> {
     let Some(norm) = lexnorm(bin) else {
-        return Err(format!("{} is not an absolute path, or its `..` cannot be resolved; refused", bin.display()));
+        return Err(format!(
+            "{} is not an absolute path, or its `..` cannot be resolved; refused",
+            bin.display()
+        ));
     };
     let mut probe = norm.clone();
     while std::fs::symlink_metadata(&probe).is_err() {
@@ -1364,7 +1717,12 @@ pub(crate) fn remove_plain_file(boundary: &Path, path: &Path) -> Result<(), Stri
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("{}: {e}", path.display())),
-        Ok(_) if !is_plain_file(path) => return Err(format!("{} is not an ordinary file; left alone", path.display())),
+        Ok(_) if !is_plain_file(path) => {
+            return Err(format!(
+                "{} is not an ordinary file; left alone",
+                path.display()
+            ))
+        }
         Ok(_) => {}
     }
     std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))
@@ -1376,10 +1734,16 @@ pub(crate) fn guarded_rename(boundary: &Path, from: &Path, to: &Path) -> Result<
     guard(boundary, from)?;
     guard(boundary, to)?;
     if !is_plain_file(from) {
-        return Err(format!("{} is not an ordinary file; refused", from.display()));
+        return Err(format!(
+            "{} is not an ordinary file; refused",
+            from.display()
+        ));
     }
     if std::fs::symlink_metadata(to).is_ok() && !is_plain_file(to) {
-        return Err(format!("{} exists and is not an ordinary file; refused", to.display()));
+        return Err(format!(
+            "{} exists and is not an ordinary file; refused",
+            to.display()
+        ));
     }
     std::fs::rename(from, to).map_err(|e| e.to_string())
 }
@@ -1389,9 +1753,14 @@ pub(crate) fn guarded_rename(boundary: &Path, from: &Path, to: &Path) -> Result<
 pub(crate) fn guarded_copy(boundary: &Path, from: &Path, to: &Path) -> Result<(), String> {
     guard(boundary, to)?;
     if std::fs::symlink_metadata(to).is_ok() && !is_plain_file(to) {
-        return Err(format!("{} exists and is not an ordinary file; refused", to.display()));
+        return Err(format!(
+            "{} exists and is not an ordinary file; refused",
+            to.display()
+        ));
     }
-    std::fs::copy(from, to).map(|_| ()).map_err(|e| e.to_string())
+    std::fs::copy(from, to)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Is `file` exactly `<name>.old.<digits>` (`Some(false)`) or `<name>.new.<digits>` (`Some(true)`)?
@@ -1413,7 +1782,9 @@ pub(crate) fn exe_leftover(name: &str, file: &str) -> Option<bool> {
 fn check_target(target: &Path, profile: &Path, cwd: &Path) -> Result<(), String> {
     let shown = target.display();
     let Some(norm) = lexnorm(target) else {
-        return Err(format!("{shown} is not an absolute path, or its `..` cannot be resolved"));
+        return Err(format!(
+            "{shown} is not an absolute path, or its `..` cannot be resolved"
+        ));
     };
     if norm.parent().is_none() {
         return Err(format!("{shown} is a drive root"));
@@ -1426,7 +1797,9 @@ fn check_target(target: &Path, profile: &Path, cwd: &Path) -> Result<(), String>
         return Err(format!("{shown} contains your profile folder"));
     }
     if inside_any(cwd, target) {
-        return Err(format!("{shown} is, or contains, the current folder; change to another folder first"));
+        return Err(format!(
+            "{shown} is, or contains, the current folder; change to another folder first"
+        ));
     }
     Ok(())
 }
@@ -1436,14 +1809,24 @@ fn check_target(target: &Path, profile: &Path, cwd: &Path) -> Result<(), String>
 /// between the boundary and the path. The path itself may be a link: it is then removed as one.
 fn guard(boundary: &Path, path: &Path) -> Result<(), String> {
     let (Some(nb), Some(np)) = (lexnorm(boundary), lexnorm(path)) else {
-        return Err(format!("{} cannot be normalised (relative, or a `..` that leaves its drive); refused", path.display()));
+        return Err(format!(
+            "{} cannot be normalised (relative, or a `..` that leaves its drive); refused",
+            path.display()
+        ));
     };
     if !inside_lex(&np, &nb) {
-        return Err(format!("{} is outside {}; refused", np.display(), nb.display()));
+        return Err(format!(
+            "{} is outside {}; refused",
+            np.display(),
+            nb.display()
+        ));
     }
     if !same_lex(&np, &nb) {
         if is_link(&nb) {
-            return Err(format!("{} is a link; nothing is removed through it", nb.display()));
+            return Err(format!(
+                "{} is a link; nothing is removed through it",
+                nb.display()
+            ));
         }
         let mut cur = np.parent();
         while let Some(a) = cur {
@@ -1451,14 +1834,24 @@ fn guard(boundary: &Path, path: &Path) -> Result<(), String> {
                 break;
             }
             if is_link(a) {
-                return Err(format!("{} is a link on the way to {}; refused", a.display(), np.display()));
+                return Err(format!(
+                    "{} is a link on the way to {}; refused",
+                    a.display(),
+                    np.display()
+                ));
             }
             cur = a.parent();
         }
         if std::fs::symlink_metadata(&np).is_ok() && !is_link(&np) {
             match (canon_key(&np), canon_key(&nb)) {
                 (Some(c), Some(d)) if key_inside(&c, &d) => {}
-                _ => return Err(format!("{} does not really lie inside {}; refused", np.display(), nb.display())),
+                _ => {
+                    return Err(format!(
+                        "{} does not really lie inside {}; refused",
+                        np.display(),
+                        nb.display()
+                    ))
+                }
             }
         }
     }
@@ -1514,12 +1907,20 @@ fn walk(path: &Path, keep: &[PathBuf]) -> Result<(), String> {
         Err(e) => failed.push(format!("{}: {e}", path.display())),
     }
     if keep.iter().any(|k| inside_lex(k, path)) {
-        return if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) };
+        return if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        };
     }
     if let Err(e) = retry(path, || std::fs::remove_dir(path)) {
         failed.push(e);
     }
-    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("; "))
+    }
 }
 
 /// THE delete function of `uninstall`: remove `path` (a file, a folder tree, or a link as a link)
@@ -1531,7 +1932,12 @@ pub(crate) fn safe_remove(boundary: &Path, path: &Path, keep: &[PathBuf]) -> Res
 
 /// Remove everything in `folder` except the program `keep_exe` (and the `keep` paths), walking
 /// without following links. Used for the folder that holds the running program.
-fn safe_remove_all_but(boundary: &Path, folder: &Path, keep_exe: Option<&Path>, keep: &[PathBuf]) -> Result<(), String> {
+fn safe_remove_all_but(
+    boundary: &Path,
+    folder: &Path,
+    keep_exe: Option<&Path>,
+    keep: &[PathBuf],
+) -> Result<(), String> {
     guard(boundary, folder)?;
     if is_link(folder) {
         return Err(format!("{} is a link; refused", folder.display()));
@@ -1553,13 +1959,21 @@ fn all_but(folder: &Path, keep_exe: Option<&Path>, keep: &[PathBuf]) -> Result<(
             if keep_exe.is_some_and(|e| same_lex(e, &p)) {
                 continue;
             }
-            let r = if keep_exe.is_some_and(|e| inside_lex(e, &p)) { all_but(&p, keep_exe, keep) } else { walk(&p, keep) };
+            let r = if keep_exe.is_some_and(|e| inside_lex(e, &p)) {
+                all_but(&p, keep_exe, keep)
+            } else {
+                walk(&p, keep)
+            };
             if let Err(e) = r {
                 failed.push(e);
             }
         }
     }
-    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("; "))
+    }
 }
 
 /// Remove `folder` if it is empty. Never a link; never a non-empty folder.
@@ -1580,7 +1994,9 @@ fn custom_refusal(folder: &Path) -> Option<String> {
     }
     if let Some(real) = canon_key(&norm) {
         if Some(&real) != lexkey(&norm).as_ref() {
-            return Some(format!("is reached through a link or alias (it really is {real})"));
+            return Some(format!(
+                "is reached through a link or alias (it really is {real})"
+            ));
         }
     }
     if !(is_plain_file(&norm.join("memory.redb")) || is_plain_file(&norm.join("config.toml"))) {
@@ -1606,7 +2022,10 @@ pub fn plan_uninstall(resolved: &Resolved, also_env: bool) -> Plan {
     let exists = |p: &PathBuf| std::fs::symlink_metadata(p).is_ok();
     let home = memb_home().and_then(|p| lexnorm(&p)).filter(exists);
     let legacy = legacy_folder().and_then(|p| lexnorm(&p)).filter(exists);
-    let covered = |p: &Path| home.as_ref().is_some_and(|h| inside_all(p, h)) || legacy.as_ref().is_some_and(|l| inside_all(p, l));
+    let covered = |p: &Path| {
+        home.as_ref().is_some_and(|h| inside_all(p, h))
+            || legacy.as_ref().is_some_and(|l| inside_all(p, l))
+    };
     // MEMB_DATA_DIR only when it points into a folder being deleted. Everything else is listed.
     if let Some(value) = user_env_get("MEMB_DATA_DIR") {
         if covered(Path::new(&value)) {
@@ -1630,7 +2049,10 @@ pub fn plan_uninstall(resolved: &Resolved, also_env: bool) -> Plan {
             continue;
         }
         for candidate in [base.join("secrets"), base.join("data").join("secrets")] {
-            let via_link = candidate.parent().is_some_and(|p| !same_lex(p, base) && is_link(p)) || is_link(&candidate);
+            let via_link = candidate
+                .parent()
+                .is_some_and(|p| !same_lex(p, base) && is_link(p))
+                || is_link(&candidate);
             if candidate.is_dir() && !via_link {
                 plan.secrets.push(candidate);
             }
@@ -1674,11 +2096,17 @@ fn print_plan(plan: &Plan, header: &str, data_dir_too: bool) {
     for (label, folder) in [("", &plan.home), ("the old data folder ", &plan.legacy)] {
         if let Some(f) = folder {
             if is_link(f) {
-                println!("  {label}{} (a link: only the link is removed, never what it points to)", f.display());
+                println!(
+                    "  {label}{} (a link: only the link is removed, never what it points to)",
+                    f.display()
+                );
             } else if label.is_empty() {
                 println!("  folder {} (data, bin, models, pockets, forms, config.toml: everything in it; links inside are removed as links)", f.display());
             } else {
-                println!("  folder {} ({label}everything in it; links inside are removed as links)", f.display());
+                println!(
+                    "  folder {} ({label}everything in it; links inside are removed as links)",
+                    f.display()
+                );
             }
         }
     }
@@ -1687,11 +2115,17 @@ fn print_plan(plan: &Plan, header: &str, data_dir_too: bool) {
             println!("  memb's own files in {} (memory.redb, config.toml, models, pockets, forms and the like; nothing else in it)", folder.display());
         }
     }
-    let counts_go = (plan.counts_inside && (plan.home.is_some() || plan.legacy.is_some())) || (data_dir_too && matches!(plan.custom, Some((_, true))));
+    let counts_go = (plan.counts_inside && (plan.home.is_some() || plan.legacy.is_some()))
+        || (data_dir_too && matches!(plan.custom, Some((_, true))));
     if counts_go && !plan.counts.is_empty() {
         println!("  with the data folder: {}", plan.counts.line());
     }
-    if plan.task.is_none() && plan.vars.is_empty() && plan.home.is_none() && plan.legacy.is_none() && !(data_dir_too && matches!(plan.custom, Some((_, true)))) {
+    if plan.task.is_none()
+        && plan.vars.is_empty()
+        && plan.home.is_none()
+        && plan.legacy.is_none()
+        && !(data_dir_too && matches!(plan.custom, Some((_, true))))
+    {
         println!("  nothing: no memb task, variable or folder was found");
     }
     if !plan.secrets.is_empty() {
@@ -1734,15 +2168,26 @@ fn spawn_deferred_removal(folder: &Path) -> io::Result<()> {
     use std::os::windows::process::CommandExt;
     // The folder goes into a cmd command line, where `%`, `^`, `&`, `|`, `<`, `>`, `!` and `"` are
     // still special inside quotes; a folder name that has any of them is deleted by hand instead.
-    if folder.display().to_string().chars().any(|c| "%^&|<>!\"".contains(c)) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "the folder name contains a character cmd.exe would interpret"));
+    if folder
+        .display()
+        .to_string()
+        .chars()
+        .any(|c| "%^&|<>!\"".contains(c))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the folder name contains a character cmd.exe would interpret",
+        ));
     }
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     // The command string is passed raw: cmd does not understand the backslash-escaped quotes
     // that the standard argument quoting would produce around a path with spaces.
-    let line = format!("\"ping -n 4 127.0.0.1 >nul & rmdir /s /q \"{}\"\"", folder.display());
+    let line = format!(
+        "\"ping -n 4 127.0.0.1 >nul & rmdir /s /q \"{}\"\"",
+        folder.display()
+    );
     let start = |flags: u32| {
         Command::new("cmd.exe")
             .arg("/C")
@@ -1778,7 +2223,9 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
             }
         }
     }
-    let (Some(profile_raw), Some(local_raw)) = (absolute_env("USERPROFILE"), absolute_env("LOCALAPPDATA")) else {
+    let (Some(profile_raw), Some(local_raw)) =
+        (absolute_env("USERPROFILE"), absolute_env("LOCALAPPDATA"))
+    else {
         return refuse(&format!(
             "USERPROFILE and LOCALAPPDATA must both be set to absolute folders (USERPROFILE={:?}, LOCALAPPDATA={:?}); memb will not guess which folder to delete",
             env::var("USERPROFILE").unwrap_or_default(),
@@ -1786,16 +2233,27 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
         ));
     };
     for (name, raw) in [("USERPROFILE", &profile_raw), ("LOCALAPPDATA", &local_raw)] {
-        if raw.components().any(|c| matches!(c, std::path::Component::ParentDir)) || lexnorm(raw).is_none() {
+        if raw
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+            || lexnorm(raw).is_none()
+        {
             return refuse(&format!("{name}={} contains `..` or cannot be normalised; memb will not guess which folder to delete", raw.display()));
         }
     }
-    let Some(profile) = lexnorm(&profile_raw) else { return refuse("USERPROFILE cannot be normalised") };
+    let Some(profile) = lexnorm(&profile_raw) else {
+        return refuse("USERPROFILE cannot be normalised");
+    };
     let Some(cwd) = env::current_dir().ok().and_then(|c| lexnorm(&c)) else {
         return refuse("the current folder cannot be determined");
     };
     let plan = plan_uninstall(resolved, also_env);
-    let mut targets: Vec<&Path> = plan.home.iter().chain(plan.legacy.iter()).map(PathBuf::as_path).collect();
+    let mut targets: Vec<&Path> = plan
+        .home
+        .iter()
+        .chain(plan.legacy.iter())
+        .map(PathBuf::as_path)
+        .collect();
     targets.extend(plan.secrets.iter().map(PathBuf::as_path));
     if data_dir_too {
         if let Some((folder, _)) = &plan.custom {
@@ -1815,7 +2273,11 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
         });
     }
     if !yes {
-        print_plan(&plan, "memb uninstall (dry run: nothing was removed). It would remove:", data_dir_too);
+        print_plan(
+            &plan,
+            "memb uninstall (dry run: nothing was removed). It would remove:",
+            data_dir_too,
+        );
         println!("To remove it for real: memb uninstall --yes (you will be asked to type DELETE).");
         println!("Hosts keep their own copy of the plugin: remove memb from Claude, Codex and Antigravity there.");
         return 0;
@@ -1833,7 +2295,11 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
         let _ = io::stdout().flush();
         delete_secrets = read_answer(input) == "DELETE-SECRETS";
     }
-    let keep: Vec<PathBuf> = if delete_secrets { Vec::new() } else { plan.secrets.clone() };
+    let keep: Vec<PathBuf> = if delete_secrets {
+        Vec::new()
+    } else {
+        plan.secrets.clone()
+    };
     let mut problems: Vec<String> = Vec::new();
 
     if let Some(task) = &plan.task {
@@ -1848,7 +2314,10 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
     }
     // Stop the daemon and embedding service that run from inside the folders being removed.
     // Processes started from anywhere else (a host's plugin copy) are left alone.
-    for folder in [plan.home.as_ref(), plan.legacy.as_ref()].into_iter().flatten() {
+    for folder in [plan.home.as_ref(), plan.legacy.as_ref()]
+        .into_iter()
+        .flatten()
+    {
         if cfg!(windows) && !scheduler_off() && !is_link(folder) {
             let pid = std::process::id().to_string();
             let _ = ps(
@@ -1858,7 +2327,13 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
             );
         }
     }
-    std::thread::sleep(std::time::Duration::from_millis(if plan.home.is_some() || plan.legacy.is_some() { 800 } else { 0 }));
+    std::thread::sleep(std::time::Duration::from_millis(
+        if plan.home.is_some() || plan.legacy.is_some() {
+            800
+        } else {
+            0
+        },
+    ));
     for (name, _) in &plan.vars {
         match user_env_remove(name) {
             Ok(()) => println!("removed the user environment variable {name}"),
@@ -1867,10 +2342,16 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
     }
     let exe = env::current_exe().ok();
     let mut deferred: Option<PathBuf> = None;
-    for folder in [plan.home.as_ref(), plan.legacy.as_ref()].into_iter().flatten() {
+    for folder in [plan.home.as_ref(), plan.legacy.as_ref()]
+        .into_iter()
+        .flatten()
+    {
         if is_link(folder) {
             match safe_remove(folder, folder, &[]) {
-                Ok(()) => println!("removed the link {} (what it points to is untouched)", folder.display()),
+                Ok(()) => println!(
+                    "removed the link {} (what it points to is untouched)",
+                    folder.display()
+                ),
                 Err(e) => problems.push(e),
             }
             continue;
@@ -1903,7 +2384,10 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
         match safe_remove(folder, folder, &keep) {
             Ok(()) => {
                 if std::fs::symlink_metadata(folder).is_ok() {
-                    println!("kept parts of {} (the secrets folder you chose to keep)", folder.display());
+                    println!(
+                        "kept parts of {} (the secrets folder you chose to keep)",
+                        folder.display()
+                    );
                 } else {
                     println!("removed {}", folder.display());
                 }
@@ -1915,7 +2399,10 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
         if let Some((folder, _)) = &plan.custom {
             // Re-check right before touching it: still a plain folder, still holding memb's files.
             match custom_refusal(folder) {
-                Some(why) => problems.push(format!("{} {why}; nothing in it was removed", folder.display())),
+                Some(why) => problems.push(format!(
+                    "{} {why}; nothing in it was removed",
+                    folder.display()
+                )),
                 None => {
                     for name in OWN_ENTRIES {
                         if let Err(e) = safe_remove(folder, &folder.join(name), &[]) {
@@ -1924,9 +2411,15 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
                     }
                     safe_remove_empty_dir(folder);
                     if std::fs::symlink_metadata(folder).is_ok() {
-                        println!("removed memb's own files from {}; other files in it were left", folder.display());
+                        println!(
+                            "removed memb's own files from {}; other files in it were left",
+                            folder.display()
+                        );
                     } else {
-                        println!("removed memb's own files and the then-empty folder {}", folder.display());
+                        println!(
+                            "removed memb's own files and the then-empty folder {}",
+                            folder.display()
+                        );
                     }
                 }
             }
@@ -1937,8 +2430,14 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
             // Same check as for every other delete: still a plain folder inside itself, no link.
             if guard(&folder, &folder).is_ok() && !is_link(&folder) {
                 match spawn_deferred_removal(&folder) {
-                    Ok(()) => println!("{} holds this program and is removed a few seconds after it exits", folder.display()),
-                    Err(e) => problems.push(format!("{}: cannot start the removal after exit ({e}); delete it by hand", folder.display())),
+                    Ok(()) => println!(
+                        "{} holds this program and is removed a few seconds after it exits",
+                        folder.display()
+                    ),
+                    Err(e) => problems.push(format!(
+                        "{}: cannot start the removal after exit ({e}); delete it by hand",
+                        folder.display()
+                    )),
                 }
             }
         } else {
@@ -1974,7 +2473,10 @@ mod tests {
         std::fs::create_dir_all(local.join("memberBerries")).unwrap();
         let env_dir = p("D:\\fixed");
         let r = resolve(env_dir, Some(profile.clone()), Some(local.clone()), true).unwrap();
-        assert_eq!((r.root.as_path(), r.source), (Path::new("D:\\fixed"), Source::Env));
+        assert_eq!(
+            (r.root.as_path(), r.source),
+            (Path::new("D:\\fixed"), Source::Env)
+        );
         // No database in the old folder: the per-user folder is chosen (and created on first run).
         let r = resolve(None, Some(profile.clone()), Some(local.clone()), true).unwrap();
         assert_eq!(r.source, Source::UserDefault);
@@ -1982,14 +2484,20 @@ mod tests {
         // A database in the old folder and no per-user folder yet: keep using the old one.
         std::fs::write(local.join("memberBerries").join("memory.redb"), b"x").unwrap();
         let r = resolve(None, Some(profile.clone()), Some(local.clone()), true).unwrap();
-        assert_eq!((r.root.clone(), r.source), (local.join("memberBerries"), Source::Legacy));
+        assert_eq!(
+            (r.root.clone(), r.source),
+            (local.join("memberBerries"), Source::Legacy)
+        );
         // Once the per-user folder exists it wins, so a migration is never undone by the old store.
         std::fs::create_dir_all(profile.join(".memberBerries").join("data")).unwrap();
         let r = resolve(None, Some(profile.clone()), Some(local.clone()), true).unwrap();
         assert_eq!(r.source, Source::UserDefault);
         // Off Windows nothing changes; with neither folder known it is an error.
         let r = resolve(None, Some(profile), Some(local.clone()), false).unwrap();
-        assert_eq!((r.root, r.source), (local.join("memberBerries"), Source::Legacy));
+        assert_eq!(
+            (r.root, r.source),
+            (local.join("memberBerries"), Source::Legacy)
+        );
         assert!(resolve(None, None, None, true).is_err());
         let _ = std::fs::remove_dir_all(tmp);
     }
@@ -1999,24 +2507,47 @@ mod tests {
         let text = "# top\n[scroll]   # chat\ncapture = true   # on by default\nmax_messages = 90\n\n[curator]\ndaemon_enabled = true # keep this comment\n";
         let off = set_key(text, "scroll.capture", "false").unwrap();
         assert!(off.contains("capture = false # on by default\n"), "{off}");
-        assert!(off.contains("# top\n[scroll]   # chat\n"), "comments and headers survive: {off}");
+        assert!(
+            off.contains("# top\n[scroll]   # chat\n"),
+            "comments and headers survive: {off}"
+        );
         // A key that is not there yet goes right under its table; a table that is not there is appended.
         let added = set_key(text, "scroll.min_prompt_chars", "50").unwrap();
-        assert!(added.contains("[scroll]   # chat\nmin_prompt_chars = 50\ncapture = true"), "{added}");
+        assert!(
+            added.contains("[scroll]   # chat\nmin_prompt_chars = 50\ncapture = true"),
+            "{added}"
+        );
         let table = set_key(text, "embeddings.auto_download", "true").unwrap();
-        assert!(table.ends_with("\n[embeddings]\nauto_download = true\n"), "{table}");
+        assert!(
+            table.ends_with("\n[embeddings]\nauto_download = true\n"),
+            "{table}"
+        );
         // Unsetting removes only that line; unsetting a missing key changes nothing.
         let gone = unset_key(text, "scroll.max_messages").unwrap();
         assert!(!gone.contains("max_messages") && gone.contains("capture = true"));
         assert_eq!(unset_key(text, "scroll.retain_tail").unwrap(), text);
         // CRLF files stay CRLF.
         let crlf = "[scroll]\r\ncapture = true\r\n";
-        assert_eq!(set_key(crlf, "scroll.capture", "false").unwrap(), "[scroll]\r\ncapture = false\r\n");
+        assert_eq!(
+            set_key(crlf, "scroll.capture", "false").unwrap(),
+            "[scroll]\r\ncapture = false\r\n"
+        );
         // A '#' inside a quoted value is not a comment; a value that spans lines is refused.
         let quoted = "[curator]\ncli_command = \"a # b\"  # node\n";
-        assert_eq!(set_key(quoted, "curator.cli_command", "\"x\"").unwrap(), "[curator]\ncli_command = \"x\" # node\n");
-        assert!(set_key("[scroll]\nignore_dirs = [\n  \"a\",\n]\n", "scroll.ignore_dirs", "[]").is_err());
-        assert!(set_key("[scroll]\n", "curator.cli_command", "\"x\"\n[evil]\ny = 1").is_err(), "a line break in a value is refused");
+        assert_eq!(
+            set_key(quoted, "curator.cli_command", "\"x\"").unwrap(),
+            "[curator]\ncli_command = \"x\" # node\n"
+        );
+        assert!(set_key(
+            "[scroll]\nignore_dirs = [\n  \"a\",\n]\n",
+            "scroll.ignore_dirs",
+            "[]"
+        )
+        .is_err());
+        assert!(
+            set_key("[scroll]\n", "curator.cli_command", "\"x\"\n[evil]\ny = 1").is_err(),
+            "a line break in a value is refused"
+        );
         assert!(set_key("[scroll]\n", "curator.cli_command", "\"x\"\r[evil]").is_err());
         // Typed text becomes the right TOML value.
         assert_eq!(to_literal("true"), "true");
@@ -2035,14 +2566,23 @@ mod tests {
         expected.embeddings.auto_download = true;
         assert_eq!(cfg, expected);
         assert!(cfg.scroll.capture && cfg.curator.daemon_enabled && !cfg.curator.auto_apply);
-        assert!(generated.contains("# memb config.toml"), "the comments stay");
+        assert!(
+            generated.contains("# memb config.toml"),
+            "the comments stay"
+        );
     }
 
     #[test]
     fn the_generated_config_and_the_example_have_no_active_pockets_table() {
-        assert!(!has_table(EXAMPLE, "pockets"), "an older memb refuses a [pockets] table");
+        assert!(
+            !has_table(EXAMPLE, "pockets"),
+            "an older memb refuses a [pockets] table"
+        );
         assert!(!has_table(&generated_config(), "pockets"));
-        assert!(EXAMPLE.contains("# [pockets]") && EXAMPLE.contains("# trash_days = 30"), "documented, commented out");
+        assert!(
+            EXAMPLE.contains("# [pockets]") && EXAMPLE.contains("# trash_days = 30"),
+            "documented, commented out"
+        );
         // Writing a key adds the table; removing the last key removes it again, back to the same text.
         let with = set_key(&generated_config(), "pockets.trash_days", "7").unwrap();
         assert!(has_table(&with, "pockets"));
@@ -2059,67 +2599,118 @@ mod tests {
                     !text.lines().any(|l| assignment_of(l, key).is_some()),
                     "{key} must stay commented out in the generated config and the example"
                 );
-                assert!(text.contains(&format!("# {key} = ")), "{key} stays documented");
+                assert!(
+                    text.contains(&format!("# {key} = ")),
+                    "{key} stays documented"
+                );
             }
         }
         // Commented out, the defaults still apply; an owner command that sets one writes it as an active key and unset removes it.
         let cfg = Config::parse(&generated_config()).unwrap();
-        assert_eq!((cfg.storage.max_nodes, cfg.retrieval.edge_boost, cfg.retrieval.edge_fill, cfg.retrieval.edge_text), (50_000, 0.3, 0.5, true));
+        assert_eq!(
+            (
+                cfg.storage.max_nodes,
+                cfg.retrieval.edge_boost,
+                cfg.retrieval.edge_fill,
+                cfg.retrieval.edge_text
+            ),
+            (50_000, 0.3, 0.5, true)
+        );
         let with = set_key(&generated_config(), "retrieval.edge_boost", "0.1").unwrap();
-        assert!(with.lines().any(|l| assignment_of(l, "edge_boost").is_some()));
+        assert!(with
+            .lines()
+            .any(|l| assignment_of(l, "edge_boost").is_some()));
         assert_eq!(Config::parse(&with).unwrap().retrieval.edge_boost, 0.1);
-        assert_eq!(unset_key(&with, "retrieval.edge_boost").unwrap(), generated_config());
+        assert_eq!(
+            unset_key(&with, "retrieval.edge_boost").unwrap(),
+            generated_config()
+        );
     }
 
     #[test]
     fn an_empty_table_is_dropped_and_one_with_a_setting_or_none_is_left_alone() {
         // Only blank and comment lines under the header: dropped, with the blank line before a last table.
-        assert_eq!(drop_empty_table("[storage]
+        assert_eq!(
+            drop_empty_table(
+                "[storage]
 max_nodes = 5
 
 [pockets]
 # nothing
-", "pockets"), "[storage]
+",
+                "pockets"
+            ),
+            "[storage]
 max_nodes = 5
 # nothing
-");
+"
+        );
         // A table in the middle keeps the separators around it.
-        assert_eq!(drop_empty_table("[a]
+        assert_eq!(
+            drop_empty_table(
+                "[a]
 x = 1
 
 [pockets]
 
 [b]
 y = 2
-", "pockets"), "[a]
+",
+                "pockets"
+            ),
+            "[a]
 x = 1
 
 
 [b]
 y = 2
-");
+"
+        );
         // A setting under it: untouched. No such table: untouched.
         let kept = "[pockets]
 off = [\"lab\"]
 ";
         assert_eq!(drop_empty_table(kept, "pockets"), kept);
-        assert_eq!(drop_empty_table("[storage]
+        assert_eq!(
+            drop_empty_table(
+                "[storage]
 max_nodes = 5
-", "pockets"), "[storage]
+",
+                "pockets"
+            ),
+            "[storage]
 max_nodes = 5
-");
+"
+        );
         // A commented header is not a table, and a dotted sub-table is another table.
-        assert!(!has_table("# [pockets]
-", "pockets") && has_table("[pockets]
-", "pockets") && !has_table("[pockets.lab]
-", "pockets"));
+        assert!(
+            !has_table(
+                "# [pockets]
+",
+                "pockets"
+            ) && has_table(
+                "[pockets]
+",
+                "pockets"
+            ) && !has_table(
+                "[pockets.lab]
+",
+                "pockets"
+            )
+        );
         // CRLF files keep their line endings.
-        assert_eq!(drop_empty_table("[a]
+        assert_eq!(
+            drop_empty_table(
+                "[a]
 x = 1
 [pockets]
-", "pockets"), "[a]
+",
+                "pockets"
+            ),
+            "[a]
 x = 1
-");
+"
+        );
     }
 
     #[test]
@@ -2127,18 +2718,31 @@ x = 1
         let tmp = std::env::temp_dir().join(format!("memb_config_cmd_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
-        let run = |args: &[&str]| run_config(&tmp, &args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let run = |args: &[&str]| {
+            run_config(
+                &tmp,
+                &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            )
+        };
         assert_eq!(run(&["set", "scroll.capture", "false"]), 0);
         let text = std::fs::read_to_string(tmp.join("config.toml")).unwrap();
-        assert!(text.contains("capture = false") && text.contains("# memb config.toml"), "first write starts from the commented file");
+        assert!(
+            text.contains("capture = false") && text.contains("# memb config.toml"),
+            "first write starts from the commented file"
+        );
         // Out of range, wrong type and unknown settings are refused and the file is untouched.
         assert_eq!(run(&["set", "scroll.max_messages", "5"]), 1);
         assert_eq!(run(&["set", "scroll.capture", "maybe"]), 1);
         assert_eq!(run(&["set", "scroll.captrue", "true"]), 1);
-        assert_eq!(std::fs::read_to_string(tmp.join("config.toml")).unwrap(), text);
+        assert_eq!(
+            std::fs::read_to_string(tmp.join("config.toml")).unwrap(),
+            text
+        );
         assert_eq!(run(&["set", "scroll.max_messages", "120"]), 0);
         assert_eq!(run(&["unset", "scroll.max_messages"]), 0);
-        assert!(!std::fs::read_to_string(tmp.join("config.toml")).unwrap().contains("max_messages = 120"));
+        assert!(!std::fs::read_to_string(tmp.join("config.toml"))
+            .unwrap()
+            .contains("max_messages = 120"));
         assert_eq!(run(&["get", "scroll.capture"]), 0);
         assert_eq!(run(&["list"]), 0);
         assert_eq!(run(&["bogus"]), 2);
@@ -2147,11 +2751,20 @@ x = 1
 
     #[test]
     fn a_typed_answer_ignores_a_byte_order_mark_and_line_ending() {
-        for input in ["DELETE\n", "DELETE\r\n", "\u{feff}DELETE\r\n", "  DELETE  \n"] {
+        for input in [
+            "DELETE\n",
+            "DELETE\r\n",
+            "\u{feff}DELETE\r\n",
+            "  DELETE  \n",
+        ] {
             assert_eq!(read_answer(&mut input.as_bytes()), "DELETE", "{input:?}");
         }
         assert_eq!(read_answer(&mut "".as_bytes()), "");
-        assert_ne!(read_answer(&mut "delete\n".as_bytes()), "DELETE", "the word is case-sensitive");
+        assert_ne!(
+            read_answer(&mut "delete\n".as_bytes()),
+            "DELETE",
+            "the word is case-sensitive"
+        );
     }
 
     #[test]
@@ -2166,11 +2779,26 @@ x = 1
         assert_eq!(n(r"C:\..\b"), None);
         assert_eq!(n(r"a\b"), None, "relative");
         assert_eq!(n(r"C:\a\..").as_deref(), Some(r"C:\"));
-        assert_eq!(lexkey(Path::new(r"C:\Users\U\.memberBerries\..\Documents\Work")), lexkey(Path::new(r"c:/users/u/documents/work/")));
+        assert_eq!(
+            lexkey(Path::new(r"C:\Users\U\.memberBerries\..\Documents\Work")),
+            lexkey(Path::new(r"c:/users/u/documents/work/"))
+        );
         let home = Path::new(r"C:\Users\u\.memberBerries");
-        assert!(!inside_all(Path::new(r"C:\Users\u\.memberBerries\..\Documents\Work"), home), "a `..` that leaves the folder");
-        assert!(inside_all(Path::new(r"C:\USERS\U\.MemberBerries\data\"), home));
-        assert!(!inside_all(Path::new(r"C:\Users\u\.memberBerriesX"), home), "a sibling with the same prefix");
+        assert!(
+            !inside_all(
+                Path::new(r"C:\Users\u\.memberBerries\..\Documents\Work"),
+                home
+            ),
+            "a `..` that leaves the folder"
+        );
+        assert!(inside_all(
+            Path::new(r"C:\USERS\U\.MemberBerries\data\"),
+            home
+        ));
+        assert!(
+            !inside_all(Path::new(r"C:\Users\u\.memberBerriesX"), home),
+            "a sibling with the same prefix"
+        );
         assert!(!inside_all(Path::new("data"), home), "relative");
     }
 
@@ -2179,24 +2807,52 @@ x = 1
         // (Never call user_env_remove here: without the seam it would touch the real variables.)
         let tmp = std::env::temp_dir().join(format!("memb_seam_{}.txt", std::process::id()));
         std::env::set_var("MEMB_FAKE_USER_ENV", &tmp);
-        assert_eq!(fake_user_env().is_some(), cfg!(debug_assertions), "only debug builds have the seam");
+        assert_eq!(
+            fake_user_env().is_some(),
+            cfg!(debug_assertions),
+            "only debug builds have the seam"
+        );
         std::env::remove_var("MEMB_FAKE_USER_ENV");
     }
 
     #[test]
     fn task_names_are_exactly_memberberriesdaemon_or_that_with_a_short_safe_suffix() {
-        for good in ["MemberBerriesDaemon", "MemberBerriesDaemon-test-x", "MemberBerriesDaemon-A_b-9"] {
+        for good in [
+            "MemberBerriesDaemon",
+            "MemberBerriesDaemon-test-x",
+            "MemberBerriesDaemon-A_b-9",
+        ] {
             assert!(valid_task_name(good).is_ok(), "{good}");
         }
         let long = format!("MemberBerriesDaemon-{}", "a".repeat(41));
         let ok40 = format!("MemberBerriesDaemon-{}", "a".repeat(40));
         assert!(valid_task_name(&long).is_err() && valid_task_name(&ok40).is_ok());
         for bad in [
-            "", "Memb", "MembershipQA_T056", "MemberBerriesDaemonX", "MemberBerriesDaemon-", "memberberriesdaemon", "MemberBerriesDaemon-a b",
-            "MemberBerriesDaemon-*", "MemberBerries*", "MemberBerriesDaemon-..", "MemberBerriesDaemon-a/b", "MemberBerriesDaemon-a\\b",
-            "MemberBerriesDaemon-a\"b", "MemberBerriesDaemon-a'b", "MemberBerriesDaemon-a;b", "MemberBerriesDaemon-a$b", "MemberBerriesDaemon-a`b",
-            "MemberBerriesDaemon-\u{212a}", "MemberBerriesDaemon-\u{13a0}", "MemberBerriesDaemon\n", "MemberBerriesDaemon-a\n", " MemberBerriesDaemon",
-            "MemberBerriesDaemon ", "\u{ff2d}emberBerriesDaemon", "MemberBerriesDaemon-\u{e9}",
+            "",
+            "Memb",
+            "MembershipQA_T056",
+            "MemberBerriesDaemonX",
+            "MemberBerriesDaemon-",
+            "memberberriesdaemon",
+            "MemberBerriesDaemon-a b",
+            "MemberBerriesDaemon-*",
+            "MemberBerries*",
+            "MemberBerriesDaemon-..",
+            "MemberBerriesDaemon-a/b",
+            "MemberBerriesDaemon-a\\b",
+            "MemberBerriesDaemon-a\"b",
+            "MemberBerriesDaemon-a'b",
+            "MemberBerriesDaemon-a;b",
+            "MemberBerriesDaemon-a$b",
+            "MemberBerriesDaemon-a`b",
+            "MemberBerriesDaemon-\u{212a}",
+            "MemberBerriesDaemon-\u{13a0}",
+            "MemberBerriesDaemon\n",
+            "MemberBerriesDaemon-a\n",
+            " MemberBerriesDaemon",
+            "MemberBerriesDaemon ",
+            "\u{ff2d}emberBerriesDaemon",
+            "MemberBerriesDaemon-\u{e9}",
         ] {
             assert!(valid_task_name(bad).is_err(), "{bad:?}");
         }
@@ -2205,7 +2861,13 @@ x = 1
     #[test]
     #[cfg(windows)]
     fn the_deferred_removal_helper_refuses_a_folder_name_cmd_would_interpret() {
-        for name in ["C:\\x\\%TEMP%", "C:\\x\\a&b", "C:\\x\\a^b", "C:\\x\\a|b", "C:\\x\\a!b"] {
+        for name in [
+            "C:\\x\\%TEMP%",
+            "C:\\x\\a&b",
+            "C:\\x\\a^b",
+            "C:\\x\\a|b",
+            "C:\\x\\a!b",
+        ] {
             let e = spawn_deferred_removal(Path::new(name)).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{name}");
         }
@@ -2220,9 +2882,18 @@ x = 1
         std::fs::create_dir_all(tmp.join("outside")).unwrap();
         assert!(guard(&boundary, &boundary).is_ok());
         assert!(guard(&boundary, &boundary.join("data").join("memory.redb")).is_ok());
-        assert!(guard(&boundary, &tmp.join("outside")).unwrap_err().contains("outside"));
-        assert!(guard(&boundary, &boundary.join("..").join("outside")).unwrap_err().contains("outside"), "`..` is resolved before the comparison");
-        assert!(guard(&boundary, Path::new("relative")).unwrap_err().contains("cannot be normalised"));
+        assert!(guard(&boundary, &tmp.join("outside"))
+            .unwrap_err()
+            .contains("outside"));
+        assert!(
+            guard(&boundary, &boundary.join("..").join("outside"))
+                .unwrap_err()
+                .contains("outside"),
+            "`..` is resolved before the comparison"
+        );
+        assert!(guard(&boundary, Path::new("relative"))
+            .unwrap_err()
+            .contains("cannot be normalised"));
         assert!(guard(Path::new("relative"), &boundary).is_err());
         let _ = std::fs::remove_dir_all(tmp);
     }
@@ -2234,13 +2905,27 @@ x = 1
         let check = |t: &str| check_target(Path::new(t), profile, cwd);
         assert!(check(r"C:\Users\u\.memberBerries").is_ok());
         assert!(check(r"C:\Users\u\AppData\Local\memberBerries").is_ok());
-        assert!(check("memberBerries").unwrap_err().contains("not an absolute path"));
+        assert!(check("memberBerries")
+            .unwrap_err()
+            .contains("not an absolute path"));
         assert!(check(r"C:\").unwrap_err().contains("drive root"));
         assert!(check(r"C:\Users\u").unwrap_err().contains("profile folder"));
-        assert!(check(r"c:/users/U/").unwrap_err().contains("profile folder"), "case and slashes do not matter");
-        assert!(check(r"C:\Users").unwrap_err().contains("contains your profile folder"));
-        assert!(check(r"C:\work\here").unwrap_err().contains("current folder"));
-        assert!(check(r"C:\work").unwrap_err().contains("current folder"), "an ancestor of the current folder");
+        assert!(
+            check(r"c:/users/U/")
+                .unwrap_err()
+                .contains("profile folder"),
+            "case and slashes do not matter"
+        );
+        assert!(check(r"C:\Users")
+            .unwrap_err()
+            .contains("contains your profile folder"));
+        assert!(check(r"C:\work\here")
+            .unwrap_err()
+            .contains("current folder"));
+        assert!(
+            check(r"C:\work").unwrap_err().contains("current folder"),
+            "an ancestor of the current folder"
+        );
         assert!(check(r"C:\work\other").is_ok());
         // Absolute environment values only; an empty or relative one counts as unset.
         std::env::set_var("MEMB_TEST_ABS", "");
@@ -2258,21 +2943,49 @@ x = 1
     fn a_folder_that_already_holds_memb_data_is_never_bootstrapped() {
         let tmp = std::env::temp_dir().join(format!("memb_first_existing_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        for (file, bytes) in [("memory.redb", b"not a real database".as_slice()), ("config.toml", b"[curator]\ndaemon_enabled = false\n".as_slice())] {
+        for (file, bytes) in [
+            ("memory.redb", b"not a real database".as_slice()),
+            (
+                "config.toml",
+                b"[curator]\ndaemon_enabled = false\n".as_slice(),
+            ),
+        ] {
             let root = tmp.join(file).join("data");
             std::fs::create_dir_all(&root).unwrap();
             std::fs::write(root.join(file), bytes).unwrap();
             let before = std::fs::read(root.join(file)).unwrap();
-            let r = Resolved { root: root.clone(), source: Source::UserDefault };
-            let notice = first_run_if_needed(&r).expect("an existing install gets one short notice");
-            assert!(notice.contains("already holds memb data") && notice.contains("Nothing was changed there except a marker file"), "{notice}");
-            assert!(!notice.contains("daemon task:") && !notice.contains("first run: set up"), "{notice}");
-            assert_eq!(std::fs::read(root.join(file)).unwrap(), before, "the existing file is untouched");
+            let r = Resolved {
+                root: root.clone(),
+                source: Source::UserDefault,
+            };
+            let notice =
+                first_run_if_needed(&r).expect("an existing install gets one short notice");
+            assert!(
+                notice.contains("already holds memb data")
+                    && notice.contains("Nothing was changed there except a marker file"),
+                "{notice}"
+            );
+            assert!(
+                !notice.contains("daemon task:") && !notice.contains("first run: set up"),
+                "{notice}"
+            );
+            assert_eq!(
+                std::fs::read(root.join(file)).unwrap(),
+                before,
+                "the existing file is untouched"
+            );
             assert!(root.join(MARKER).is_file(), "the marker makes it run once");
             assert!(first_run_if_needed(&r).is_none(), "once only");
             // Nothing else appeared in the folder: no generated config over a hand-made one.
-            let names: Vec<String> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-            assert_eq!(names.len(), 2, "only the existing file and the marker: {names:?}");
+            let names: Vec<String> = std::fs::read_dir(&root)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(
+                names.len(),
+                2,
+                "only the existing file and the marker: {names:?}"
+            );
         }
         let _ = std::fs::remove_dir_all(tmp);
     }
@@ -2282,18 +2995,35 @@ x = 1
         let tmp = std::env::temp_dir().join(format!("memb_first_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let root = tmp.join("data");
-        let r = Resolved { root: root.clone(), source: Source::UserDefault };
+        let r = Resolved {
+            root: root.clone(),
+            source: Source::UserDefault,
+        };
         // The scheduler is off for tests (no real task is ever touched from a unit test).
         std::env::set_var("MEMB_NO_TASK_SETUP", "1");
         let notice = first_run_if_needed(&r).expect("first run prints a notice");
-        assert!(notice.contains("session capture is ON") && notice.contains("curation is ON") && notice.contains("memb uninstall"), "{notice}");
-        assert!(notice.contains("memb config set scroll.capture false"), "{notice}");
+        assert!(
+            notice.contains("session capture is ON")
+                && notice.contains("curation is ON")
+                && notice.contains("memb uninstall"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("memb config set scroll.capture false"),
+            "{notice}"
+        );
         assert!(root.join("config.toml").is_file() && root.join(MARKER).is_file());
         assert!(first_run_if_needed(&r).is_none(), "once only");
         // A folder the user chose (MEMB_DATA_DIR) or the old store is left exactly as it is.
-        let env = Resolved { root: tmp.join("env"), source: Source::Env };
+        let env = Resolved {
+            root: tmp.join("env"),
+            source: Source::Env,
+        };
         assert!(first_run_if_needed(&env).is_none() && !tmp.join("env").exists());
-        let legacy = Resolved { root: tmp.join("legacy"), source: Source::Legacy };
+        let legacy = Resolved {
+            root: tmp.join("legacy"),
+            source: Source::Legacy,
+        };
         assert!(first_run_if_needed(&legacy).is_none() && !tmp.join("legacy").exists());
         // (MEMB_NO_TASK_SETUP stays set for the rest of this test process: another unit test must
         // never be able to reach the real Task Scheduler through a bootstrap while it is unset.)
@@ -2309,7 +3039,13 @@ x = 1
         let root = tmp.join("data");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("memory.redb"), b"stand-in database").unwrap();
-        (tmp, Resolved { root, source: Source::UserDefault })
+        (
+            tmp,
+            Resolved {
+                root,
+                source: Source::UserDefault,
+            },
+        )
     }
 
     #[test]
@@ -2317,8 +3053,12 @@ x = 1
         let (tmp, r) = populated("stale");
         std::fs::write(r.root.join(LOCK), "999999 1").unwrap();
         std::thread::sleep(Duration::from_millis(30));
-        let timing = LockTiming { stale: Duration::from_millis(5), wait: Duration::from_secs(5) };
-        let notice = first_run_with(&r, &timing).expect("the stale lock is taken over and the run proceeds");
+        let timing = LockTiming {
+            stale: Duration::from_millis(5),
+            wait: Duration::from_secs(5),
+        };
+        let notice =
+            first_run_with(&r, &timing).expect("the stale lock is taken over and the run proceeds");
         assert!(notice.contains("already holds memb data"), "{notice}");
         assert!(r.root.join(MARKER).is_file());
         assert!(!r.root.join(LOCK).exists(), "the lock is released");
@@ -2329,13 +3069,31 @@ x = 1
     fn a_live_lock_makes_a_second_starter_wait_and_change_nothing() {
         let (tmp, r) = populated("live");
         std::fs::write(r.root.join(LOCK), "1 1").unwrap();
-        let timing = LockTiming { stale: Duration::from_secs(3600), wait: Duration::from_millis(300) };
+        let timing = LockTiming {
+            stale: Duration::from_secs(3600),
+            wait: Duration::from_millis(300),
+        };
         let began = Instant::now();
-        let notice = first_run_with(&r, &timing).expect("a starter that gave up waiting says so; it is never silent");
-        assert!(notice.contains("another memb process has been setting up") && !notice.contains("first run: set up"), "{notice}");
-        assert!(began.elapsed() >= Duration::from_millis(300), "it waited for the other process first");
-        assert!(!r.root.join(MARKER).exists() && !r.root.join(STARTED).exists(), "and changed nothing");
-        assert_eq!(std::fs::read_to_string(r.root.join(LOCK)).unwrap(), "1 1", "the other process's lock is left alone");
+        let notice = first_run_with(&r, &timing)
+            .expect("a starter that gave up waiting says so; it is never silent");
+        assert!(
+            notice.contains("another memb process has been setting up")
+                && !notice.contains("first run: set up"),
+            "{notice}"
+        );
+        assert!(
+            began.elapsed() >= Duration::from_millis(300),
+            "it waited for the other process first"
+        );
+        assert!(
+            !r.root.join(MARKER).exists() && !r.root.join(STARTED).exists(),
+            "and changed nothing"
+        );
+        assert_eq!(
+            std::fs::read_to_string(r.root.join(LOCK)).unwrap(),
+            "1 1",
+            "the other process's lock is left alone"
+        );
         let _ = std::fs::remove_dir_all(tmp);
     }
 
@@ -2343,14 +3101,23 @@ x = 1
     fn a_lock_dated_in_the_future_counts_as_left_behind() {
         let (tmp, r) = populated("future");
         let lock = std::fs::File::create(r.root.join(LOCK)).unwrap();
-        lock.set_modified(SystemTime::now() + Duration::from_secs(86_400)).unwrap();
+        lock.set_modified(SystemTime::now() + Duration::from_secs(86_400))
+            .unwrap();
         drop(lock);
         // Long limits on purpose: only the future date can make this lock stale.
-        let timing = LockTiming { stale: Duration::from_secs(3600), wait: Duration::from_secs(5) };
+        let timing = LockTiming {
+            stale: Duration::from_secs(3600),
+            wait: Duration::from_secs(5),
+        };
         let began = Instant::now();
-        let notice = first_run_with(&r, &timing).expect("the future-dated lock is taken over and the run proceeds");
+        let notice = first_run_with(&r, &timing)
+            .expect("the future-dated lock is taken over and the run proceeds");
         assert!(notice.contains("already holds memb data"), "{notice}");
-        assert!(began.elapsed() < Duration::from_secs(4), "taken over at once, not waited out: {:?}", began.elapsed());
+        assert!(
+            began.elapsed() < Duration::from_secs(4),
+            "taken over at once, not waited out: {:?}",
+            began.elapsed()
+        );
         assert!(r.root.join(MARKER).is_file() && !r.root.join(LOCK).exists());
         let _ = std::fs::remove_dir_all(tmp);
     }
@@ -2359,10 +3126,19 @@ x = 1
     fn a_lock_that_is_a_folder_is_a_loud_error_and_nothing_is_changed() {
         let (tmp, r) = populated("folderlock");
         std::fs::create_dir_all(r.root.join(LOCK).join("inner")).unwrap();
-        let timing = LockTiming { stale: Duration::from_millis(1), wait: Duration::from_secs(2) };
+        let timing = LockTiming {
+            stale: Duration::from_millis(1),
+            wait: Duration::from_secs(2),
+        };
         let notice = first_run_with(&r, &timing).expect("a folder in the lock's place is reported");
-        assert!(notice.contains("is a folder or a link, not a lock file"), "{notice}");
-        assert!(r.root.join(LOCK).join("inner").is_dir(), "the folder is neither removed nor walked into");
+        assert!(
+            notice.contains("is a folder or a link, not a lock file"),
+            "{notice}"
+        );
+        assert!(
+            r.root.join(LOCK).join("inner").is_dir(),
+            "the folder is neither removed nor walked into"
+        );
         assert!(!r.root.join(MARKER).exists());
         let _ = std::fs::remove_dir_all(tmp);
     }
@@ -2371,7 +3147,18 @@ x = 1
     fn leftover_names_are_matched_exactly() {
         assert_eq!(exe_leftover("memb.exe", "memb.exe.old.123"), Some(false));
         assert_eq!(exe_leftover("memb.exe", "memb.exe.new.9"), Some(true));
-        for no in ["memb.exe", "memb.exe.old", "memb.exe.old.", "memb.exe.old.abc", "memb.exe.old.12x", "memb.exe.older.1", "memb.exe.new.1.bak", "xmemb.exe.old.1", "memb.exe.old.-1", "memb.exe.old.1 "] {
+        for no in [
+            "memb.exe",
+            "memb.exe.old",
+            "memb.exe.old.",
+            "memb.exe.old.abc",
+            "memb.exe.old.12x",
+            "memb.exe.older.1",
+            "memb.exe.new.1.bak",
+            "xmemb.exe.old.1",
+            "memb.exe.old.-1",
+            "memb.exe.old.1 ",
+        ] {
             assert_eq!(exe_leftover("memb.exe", no), None, "{no}");
         }
     }
@@ -2386,7 +3173,15 @@ x = 1
         std::fs::create_dir_all(victim.join("sub")).unwrap();
         std::fs::write(victim.join("keep.txt"), "must survive").unwrap();
         let junction = |link: &Path, target: &Path| {
-            let ok = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success();
+            let ok = Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success();
             assert!(ok, "mklink");
         };
         let name = "memb.exe";
@@ -2400,24 +3195,49 @@ x = 1
         // (2) our own aside name is a folder with content: neither removed nor walked into.
         let bin2 = tmp.join("bin2");
         std::fs::create_dir_all(bin2.join(format!("{name}.old.{pid}")).join("inner")).unwrap();
-        std::fs::write(bin2.join(format!("{name}.old.{pid}")).join("inner").join("x.txt"), "keep").unwrap();
+        std::fs::write(
+            bin2.join(format!("{name}.old.{pid}"))
+                .join("inner")
+                .join("x.txt"),
+            "keep",
+        )
+        .unwrap();
         assert!(crate::install_stable_exe(&bin2).is_err());
-        assert!(bin2.join(format!("{name}.old.{pid}")).join("inner").join("x.txt").is_file());
+        assert!(bin2
+            .join(format!("{name}.old.{pid}"))
+            .join("inner")
+            .join("x.txt")
+            .is_file());
         // (3) the bin folder itself is a junction.
         let bin3 = tmp.join("bin3");
         junction(&bin3, &victim);
-        assert!(crate::install_stable_exe(&bin3).unwrap_err().contains("is a link"));
+        assert!(crate::install_stable_exe(&bin3)
+            .unwrap_err()
+            .contains("is a link"));
         // (4) the bin folder lies behind a junction: not even created.
         let behind = tmp.join("behind");
         junction(&behind, &victim);
         assert!(crate::install_stable_exe(&behind.join("bin")).is_err());
-        assert!(!victim.join("bin").exists(), "nothing was created through the link");
+        assert!(
+            !victim.join("bin").exists(),
+            "nothing was created through the link"
+        );
         // The victim is untouched through all of it.
-        assert_eq!(std::fs::read_to_string(victim.join("keep.txt")).unwrap(), "must survive");
+        assert_eq!(
+            std::fs::read_to_string(victim.join("keep.txt")).unwrap(),
+            "must survive"
+        );
         assert!(victim.join("sub").is_dir());
-        let mut names: Vec<String> = std::fs::read_dir(&victim).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let mut names: Vec<String> = std::fs::read_dir(&victim)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
         names.sort();
-        assert_eq!(names, vec!["keep.txt".to_string(), "sub".to_string()], "{names:?}");
+        assert_eq!(
+            names,
+            vec!["keep.txt".to_string(), "sub".to_string()],
+            "{names:?}"
+        );
         for l in [bin.join(format!("{name}.new.{pid}")), bin3, behind] {
             let _ = std::fs::remove_dir(l); // a junction goes as a link; the target is not touched
         }
@@ -2434,8 +3254,14 @@ x = 1
             std::fs::write(root.join(MARKER), "1").unwrap();
             std::fs::remove_file(root.join(LOCK)).unwrap();
         });
-        let timing = LockTiming { stale: Duration::from_secs(3600), wait: Duration::from_secs(10) };
-        assert!(first_run_with(&r, &timing).is_none(), "the winner prints the notice, not the waiting starter");
+        let timing = LockTiming {
+            stale: Duration::from_secs(3600),
+            wait: Duration::from_secs(10),
+        };
+        assert!(
+            first_run_with(&r, &timing).is_none(),
+            "the winner prints the notice, not the waiting starter"
+        );
         winner.join().unwrap();
         assert!(!r.root.join(STARTED).exists());
         let _ = std::fs::remove_dir_all(tmp);
@@ -2448,16 +3274,24 @@ x = 1
         let _ = std::fs::remove_dir_all(&tmp);
         let root = tmp.join("data");
         std::fs::create_dir_all(root.join(STARTED)).unwrap();
-        let r = Resolved { root: root.clone(), source: Source::UserDefault };
+        let r = Resolved {
+            root: root.clone(),
+            source: Source::UserDefault,
+        };
         let notice = first_run_with(&r, &LOCK_TIMING).expect("the failure is reported");
         assert!(notice.contains("could not write its marker"), "{notice}");
         assert!(!root.join(LOCK).exists(), "the lock is released on failure");
         assert!(!root.join(MARKER).exists());
         // A lock that was taken over belongs to its new owner: the old guard must not remove it.
-        let LockResult::Held(guard) = take_lock(&root, &LOCK_TIMING) else { panic!("the lock is free") };
+        let LockResult::Held(guard) = take_lock(&root, &LOCK_TIMING) else {
+            panic!("the lock is free")
+        };
         std::fs::write(root.join(LOCK), "someone else").unwrap();
         drop(guard);
-        assert_eq!(std::fs::read_to_string(root.join(LOCK)).unwrap(), "someone else");
+        assert_eq!(
+            std::fs::read_to_string(root.join(LOCK)).unwrap(),
+            "someone else"
+        );
         let _ = std::fs::remove_dir_all(tmp);
     }
 }

@@ -18,6 +18,10 @@ fn the_table_of_names_is_bounded_and_a_name_in_it_still_resolves() {
     }
     assert_eq!(accepted, MAX_INTERNED_FORMS);
     assert_eq!(refused, 20);
-    assert_eq!(Form::from_name("bound0").unwrap(), first, "a name already in the table resolves when it is full");
+    assert_eq!(
+        Form::from_name("bound0").unwrap(),
+        first,
+        "a name already in the table resolves when it is full"
+    );
     assert!(Form::from_name("brand-new").is_err());
 }

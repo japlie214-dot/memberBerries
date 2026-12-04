@@ -44,12 +44,28 @@ impl Env {
         store
             .with_db(|db| {
                 for i in 0..3 {
-                    memb_scroll::append_message_with(db, "cc_sess1", "cc", Role::User, format!("{CHAT_MARKER} {i}"), true, &ScrollLimits::default())?;
+                    memb_scroll::append_message_with(
+                        db,
+                        "cc_sess1",
+                        "cc",
+                        Role::User,
+                        format!("{CHAT_MARKER} {i}"),
+                        true,
+                        &ScrollLimits::default(),
+                    )?;
                 }
                 memb_scroll::should_inject_and_mark(db, "cc_sess1", 5, 7)?;
                 // 90 messages make a chunk.
                 for i in 0..90 {
-                    memb_scroll::append_message_with(db, "cc_sess2", "cc", Role::User, format!("{CHAT_MARKER} chunk {i}"), true, &ScrollLimits::default())?;
+                    memb_scroll::append_message_with(
+                        db,
+                        "cc_sess2",
+                        "cc",
+                        Role::User,
+                        format!("{CHAT_MARKER} chunk {i}"),
+                        true,
+                        &ScrollLimits::default(),
+                    )?;
                 }
                 Ok(())
             })
@@ -97,18 +113,42 @@ fn inspect_session_shows_counts_epoch_and_injected_nodes_but_no_text() {
         assert!(o.status.success(), "{}", err(&o));
         let v: Value = serde_json::from_str(out(&o).lines().next().unwrap()).unwrap();
         assert_eq!(v["session_key"], "cc_sess1");
-        assert_eq!((v["messages"].as_u64(), v["max_messages"].as_u64()), (Some(3), Some(90)));
-        assert_eq!((v["total_chunks"].as_u64(), v["dedup_epoch"].as_u64()), (Some(0), Some(0)));
+        assert_eq!(
+            (v["messages"].as_u64(), v["max_messages"].as_u64()),
+            (Some(3), Some(90))
+        );
+        assert_eq!(
+            (v["total_chunks"].as_u64(), v["dedup_epoch"].as_u64()),
+            (Some(0), Some(0))
+        );
         assert_eq!(v["injected_node_ids"], serde_json::json!([5]));
         assert!(!out(&o).contains(CHAT_MARKER) && !err(&o).contains(CHAT_MARKER));
     }
     // sess2 rolled over once (90 messages): one chunk, ten messages kept.
-    let v: Value = serde_json::from_str(out(&e.run(&["inspect", "session", "sess2"], &[])).lines().next().unwrap()).unwrap();
-    assert_eq!((v["messages"].as_u64(), v["total_chunks"].as_u64()), (Some(10), Some(1)));
+    let v: Value = serde_json::from_str(
+        out(&e.run(&["inspect", "session", "sess2"], &[]))
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (v["messages"].as_u64(), v["total_chunks"].as_u64()),
+        (Some(10), Some(1))
+    );
     // Unknown and malformed ids fail without echoing anything stored.
-    assert_eq!(e.run(&["inspect", "session", "nope"], &[]).status.code(), Some(1));
-    assert_eq!(e.run(&["inspect", "session", "../x"], &[]).status.code(), Some(1));
-    assert_eq!(e.run(&["inspect", "bogus", "x"], &[]).status.code(), Some(2));
+    assert_eq!(
+        e.run(&["inspect", "session", "nope"], &[]).status.code(),
+        Some(1)
+    );
+    assert_eq!(
+        e.run(&["inspect", "session", "../x"], &[]).status.code(),
+        Some(1)
+    );
+    assert_eq!(
+        e.run(&["inspect", "bogus", "x"], &[]).status.code(),
+        Some(2)
+    );
     assert_eq!(e.run(&["inspect"], &[]).status.code(), Some(2));
 }
 
@@ -122,20 +162,53 @@ fn chunk_read_is_gated_like_the_scroll_tool() {
     assert_eq!(off.status.code(), Some(1));
     assert!(out(&off).is_empty() && !err(&off).contains(CHAT_MARKER));
     // The kill switch wins even with capture on.
-    let killed = e.run(&["chunk", "read", chunk], &[("MEMB_SCROLL_CAPTURE", "1"), ("MEMB_NO_MEMORY", "1")]);
+    let killed = e.run(
+        &["chunk", "read", chunk],
+        &[("MEMB_SCROLL_CAPTURE", "1"), ("MEMB_NO_MEMORY", "1")],
+    );
     assert_eq!(killed.status.code(), Some(1));
     assert!(out(&killed).is_empty());
     // Opted in: a bounded page of the chunk.
-    let on = e.run(&["chunk", "read", chunk, "--offset", "2", "--limit", "3"], &[("MEMB_SCROLL_CAPTURE", "1")]);
+    let on = e.run(
+        &["chunk", "read", chunk, "--offset", "2", "--limit", "3"],
+        &[("MEMB_SCROLL_CAPTURE", "1")],
+    );
     assert!(on.status.success(), "{}", err(&on));
     let v: Value = serde_json::from_str(out(&on).trim()).unwrap();
-    assert_eq!((v["total_messages"].as_u64(), v["offset"].as_u64()), (Some(90), Some(2)));
+    assert_eq!(
+        (v["total_messages"].as_u64(), v["offset"].as_u64()),
+        (Some(90), Some(2))
+    );
     assert_eq!(v["messages"].as_array().unwrap().len(), 3);
     assert!(out(&on).contains(CHAT_MARKER));
     // Unknown chunk, bad id and bad flags.
-    assert_eq!(e.run(&["chunk", "read", "chk_nope"], &[("MEMB_SCROLL_CAPTURE", "1")]).status.code(), Some(1));
-    assert_eq!(e.run(&["chunk", "read", "../etc"], &[("MEMB_SCROLL_CAPTURE", "1")]).status.code(), Some(2));
-    assert_eq!(e.run(&["chunk", "read", chunk, "--limit", "51"], &[("MEMB_SCROLL_CAPTURE", "1")]).status.code(), Some(2));
+    assert_eq!(
+        e.run(
+            &["chunk", "read", "chk_nope"],
+            &[("MEMB_SCROLL_CAPTURE", "1")]
+        )
+        .status
+        .code(),
+        Some(1)
+    );
+    assert_eq!(
+        e.run(
+            &["chunk", "read", "../etc"],
+            &[("MEMB_SCROLL_CAPTURE", "1")]
+        )
+        .status
+        .code(),
+        Some(2)
+    );
+    assert_eq!(
+        e.run(
+            &["chunk", "read", chunk, "--limit", "51"],
+            &[("MEMB_SCROLL_CAPTURE", "1")]
+        )
+        .status
+        .code(),
+        Some(2)
+    );
     assert_eq!(e.run(&["chunk", "list"], &[]).status.code(), Some(2));
 }
 
@@ -148,9 +221,18 @@ fn history_is_the_revisions_command_under_its_phase_4_name() {
     assert!(history.status.success(), "{}", err(&history));
     assert_eq!(out(&history), out(&revisions));
     let line: Value = serde_json::from_str(out(&history).lines().next().unwrap()).unwrap();
-    assert!(line.get("revision").is_some() && line.get("op").is_some(), "{line}");
-    assert!(!out(&history).contains(NODE_MARKER), "revision lines carry metadata, not node text");
-    assert_eq!(e.run(&["history", "--limit", "0"], &[]).status.code(), Some(2));
+    assert!(
+        line.get("revision").is_some() && line.get("op").is_some(),
+        "{line}"
+    );
+    assert!(
+        !out(&history).contains(NODE_MARKER),
+        "revision lines carry metadata, not node text"
+    );
+    assert_eq!(
+        e.run(&["history", "--limit", "0"], &[]).status.code(),
+        Some(2)
+    );
 }
 
 #[test]
@@ -179,24 +261,49 @@ fn doctor_reports_health_without_any_node_or_chat_text() {
     let o = e.run(&["doctor"], &[]);
     let text = out(&o);
     assert!(o.status.success(), "{text}\n{}", err(&o));
-    for needle in ["ok   version: memb ", "ok   data dir:", "ok   database:", "ok   config:", "resources:", "hook files:", "scheduled task:", "curation model:", "check(s), 0 failed"] {
+    for needle in [
+        "ok   version: memb ",
+        "ok   data dir:",
+        "ok   database:",
+        "ok   config:",
+        "resources:",
+        "hook files:",
+        "scheduled task:",
+        "curation model:",
+        "check(s), 0 failed",
+    ] {
         assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
     }
     assert!(text.contains("1 nodes"), "{text}");
     for private in [NODE_MARKER, CHAT_MARKER] {
-        assert!(!text.contains(private) && !err(&o).contains(private), "doctor printed private text");
+        assert!(
+            !text.contains(private) && !err(&o).contains(private),
+            "doctor printed private text"
+        );
     }
     // A bad config is a failure that names the setting's file, never the value.
-    std::fs::write(e.data.join("config.toml"), "[storage]\nmax_nodes = \"HUNTER2-VALUE\"\n").unwrap();
+    std::fs::write(
+        e.data.join("config.toml"),
+        "[storage]\nmax_nodes = \"HUNTER2-VALUE\"\n",
+    )
+    .unwrap();
     let bad = e.run(&["doctor"], &[]);
     assert_eq!(bad.status.code(), Some(1));
     assert!(out(&bad).contains("FAIL config:"), "{}", out(&bad));
     assert!(!out(&bad).contains("HUNTER2-VALUE") && !err(&bad).contains("HUNTER2-VALUE"));
     // A model command that does not exist is a warning, not a failure.
-    std::fs::write(e.data.join("config.toml"), "[curator]\ncli_command = \"memb-no-such-model-xyz -p\"\nfallback_command = \"\"\n").unwrap();
+    std::fs::write(
+        e.data.join("config.toml"),
+        "[curator]\ncli_command = \"memb-no-such-model-xyz -p\"\nfallback_command = \"\"\n",
+    )
+    .unwrap();
     let warn = e.run(&["doctor"], &[]);
     assert!(warn.status.success(), "{}", out(&warn));
-    assert!(out(&warn).contains("warn curation model:") && out(&warn).contains("was not found on PATH"), "{}", out(&warn));
+    assert!(
+        out(&warn).contains("warn curation model:") && out(&warn).contains("was not found on PATH"),
+        "{}",
+        out(&warn)
+    );
     // Extra arguments are a usage error.
     assert_eq!(e.run(&["doctor", "--json"], &[]).status.code(), Some(2));
 }
@@ -208,15 +315,35 @@ fn doctor_warns_about_an_app_package_data_folder_and_not_about_a_fixed_one() {
     // A fixed folder given by MEMB_DATA_DIR: no data folder warning.
     let fixed = e.run(&["doctor"], &[]);
     assert!(fixed.status.success(), "{}", out(&fixed));
-    assert!(!out(&fixed).contains("data dir location"), "{}", out(&fixed));
+    assert!(
+        !out(&fixed).contains("data dir location"),
+        "{}",
+        out(&fixed)
+    );
     // A folder inside an app package (what the Claude desktop app sees): a warning with the fix,
     // and still a success, because the store itself works.
-    let packaged = e.root.join("Packages").join("Claude_x").join("LocalCache").join("Local").join("memberBerries");
+    let packaged = e
+        .root
+        .join("Packages")
+        .join("Claude_x")
+        .join("LocalCache")
+        .join("Local")
+        .join("memberBerries");
     std::fs::create_dir_all(&packaged).unwrap();
-    let warned = e.run(&["doctor"], &[("MEMB_DATA_DIR", packaged.to_str().unwrap())]);
+    let warned = e.run(
+        &["doctor"],
+        &[("MEMB_DATA_DIR", packaged.to_str().unwrap())],
+    );
     let text = out(&warned);
     assert!(warned.status.success(), "{text}");
-    assert!(text.contains("warn data dir location:") && text.contains("inside an app package"), "{text}");
-    assert!(text.contains("point MEMB_DATA_DIR at a folder outside AppData") && text.contains("restart every host"), "{text}");
+    assert!(
+        text.contains("warn data dir location:") && text.contains("inside an app package"),
+        "{text}"
+    );
+    assert!(
+        text.contains("point MEMB_DATA_DIR at a folder outside AppData")
+            && text.contains("restart every host"),
+        "{text}"
+    );
     assert!(text.contains("1 warning(s)"), "{text}");
 }

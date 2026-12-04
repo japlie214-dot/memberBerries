@@ -160,14 +160,19 @@ impl Backend {
             .take()
             .ok_or("curation command has no stdout")?;
         let input = if self.agy_home.is_some() {
-            let mut line = serde_json::json!({"event": "user", "message": {"content": prompt}}).to_string();
+            let mut line =
+                serde_json::json!({"event": "user", "message": {"content": prompt}}).to_string();
             line.push('\n');
             line.into_bytes()
         } else {
             prompt.as_bytes().to_vec()
         };
         // The stream protocol repeats the answer in its events, so it may be bigger on the wire.
-        let read_cap = if self.agy_home.is_some() { MAX_OUTPUT_BYTES * 3 } else { MAX_OUTPUT_BYTES };
+        let read_cap = if self.agy_home.is_some() {
+            MAX_OUTPUT_BYTES * 3
+        } else {
+            MAX_OUTPUT_BYTES
+        };
         let writer = std::thread::spawn(move || {
             // A command that exits without reading its input breaks the pipe; that is
             // judged by its exit status and output, not here.
@@ -251,7 +256,11 @@ impl Backend {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as u64);
-                RunError::Quota(quota::parse_reset(&all, now, memb_win::local_utc_offset_minutes()))
+                RunError::Quota(quota::parse_reset(
+                    &all,
+                    now,
+                    memb_win::local_utc_offset_minutes(),
+                ))
             })
         };
         match status {
@@ -307,11 +316,16 @@ impl From<RunError> for String {
 /// The final answer of an `agy --output-format stream-json` run: the `result` event.
 pub fn parse_agy_stream(text: &str) -> Result<String, String> {
     for line in text.lines().rev() {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
         if v["event"] != "result" {
             continue;
         }
-        return match (v["result"]["status"].as_str(), v["result"]["response"].as_str()) {
+        return match (
+            v["result"]["status"].as_str(),
+            v["result"]["response"].as_str(),
+        ) {
             (Some("SUCCESS"), Some(r)) if r.len() <= MAX_OUTPUT_BYTES => Ok(r.to_string()),
             (Some("SUCCESS"), Some(_)) => Err("curation command wrote too much output".into()),
             _ => Err("the model run did not succeed".into()),
@@ -389,7 +403,9 @@ pub fn build_prompt(chunks: &[PromptChunk], nodes: &[PromptNode]) -> (String, Ve
 }
 
 fn clean(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control() || *c == '\n').collect()
+    text.chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .collect()
 }
 
 /// Builds the curation prompt from evidence packets (Layer 2) within
@@ -411,7 +427,10 @@ pub fn build_packet_prompt(
             p.conflict_hint
         );
         if !p.shared_entities.is_empty() {
-            s.push_str(&format!("shared entities: {}\n", clean(&p.shared_entities.join(", "))));
+            s.push_str(&format!(
+                "shared entities: {}\n",
+                clean(&p.shared_entities.join(", "))
+            ));
         }
         if !p.related_nodes.is_empty() {
             s.push_str("related nodes (id form title: description, similarity):\n");
@@ -432,13 +451,18 @@ pub fn build_packet_prompt(
                 "- chunk {} (session {}){}\n",
                 c.chunk_id,
                 c.session_id,
-                if c.explicit_directive { " [explicit directive]" } else { "" }
+                if c.explicit_directive {
+                    " [explicit directive]"
+                } else {
+                    ""
+                }
             ));
             match (&c.summary, &c.excerpt) {
                 (Some(summary), _) => s.push_str(&format!("{}\n", clean(summary))),
-                (None, Some(excerpt)) => {
-                    s.push_str(&format!("  (no summary) the user wrote:\n{}\n", clean(excerpt)))
-                }
+                (None, Some(excerpt)) => s.push_str(&format!(
+                    "  (no summary) the user wrote:\n{}\n",
+                    clean(excerpt)
+                )),
                 (None, None) => {}
             }
         }
@@ -545,17 +569,18 @@ pub fn parse_response(
         }
         let mut sources = Vec::new();
         let cited_ok = match cited {
-            Some(Value::Array(ids)) if !ids.is_empty() && ids.len() <= 16 => {
-                ids.iter().all(|id| {
-                    match id.as_str().and_then(|id| allowed.get(id).map(|s| (s.clone(), id.to_owned()))) {
-                        Some(pair) => {
-                            sources.push(pair);
-                            true
-                        }
-                        None => false,
+            Some(Value::Array(ids)) if !ids.is_empty() && ids.len() <= 16 => ids.iter().all(|id| {
+                match id
+                    .as_str()
+                    .and_then(|id| allowed.get(id).map(|s| (s.clone(), id.to_owned())))
+                {
+                    Some(pair) => {
+                        sources.push(pair);
+                        true
                     }
-                })
-            }
+                    None => false,
+                }
+            }),
             _ => false,
         };
         if !cited_ok || proposals.len() >= MAX_PROPOSALS_PER_RUN {
@@ -584,9 +609,12 @@ mod tests {
     #[test]
     fn agy_stream_result_is_read_strictly() {
         let ok = concat!(
-            r#"{"event":"init"}"#, "\n",
-            r#"{"event":"step_update","step_update":{}}"#, "\n",
-            r#"{"event":"result","result":{"status":"SUCCESS","response":"{\"a\":1}\n"}}"#, "\n",
+            r#"{"event":"init"}"#,
+            "\n",
+            r#"{"event":"step_update","step_update":{}}"#,
+            "\n",
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"{\"a\":1}\n"}}"#,
+            "\n",
         );
         assert_eq!(parse_agy_stream(ok).unwrap(), "{\"a\":1}\n");
         let err = r#"{"event":"result","result":{"status":"ERROR","response":"","error":"secret detail"}}"#;
@@ -661,11 +689,23 @@ mod tests {
 
     #[test]
     fn summaries_are_parsed_strictly_and_the_prompt_is_bounded() {
-        assert!(!parse_summary(r#"{"summary":["a"],"explicit_signal":null}"#).unwrap().1);
-        let (text, explicit) = parse_summary(r#"{"summary":["Uses redb","Prefers\nlexical fallback"],"explicit_signal":true}"#).unwrap();
+        assert!(
+            !parse_summary(r#"{"summary":["a"],"explicit_signal":null}"#)
+                .unwrap()
+                .1
+        );
+        let (text, explicit) = parse_summary(
+            r#"{"summary":["Uses redb","Prefers\nlexical fallback"],"explicit_signal":true}"#,
+        )
+        .unwrap();
         assert_eq!(text, "- Uses redb\n- Prefers lexical fallback");
         assert!(explicit);
-        assert!(!parse_summary("```json\n{\"summary\":[\"a\"]}\n```").unwrap().1, "the flag defaults to false");
+        assert!(
+            !parse_summary("```json\n{\"summary\":[\"a\"]}\n```")
+                .unwrap()
+                .1,
+            "the flag defaults to false"
+        );
         for bad in [
             "not json",
             r#"{"summary":[]}"#,
@@ -676,7 +716,7 @@ mod tests {
         ] {
             assert!(parse_summary(bad).is_err(), "{bad}");
         }
-        let eleven = format!(r#"{{"summary":[{}]}}"#, vec!["\"b\""; 11].join(","));
+        let eleven = format!(r#"{{"summary":[{}]}}"#, ["\"b\""; 11].join(","));
         assert!(parse_summary(&eleven).is_err());
         let long = format!(r#"{{"summary":["{}"]}}"#, "x".repeat(301));
         assert!(parse_summary(&long).is_err());
@@ -690,15 +730,29 @@ mod tests {
     #[test]
     fn the_command_gets_stdin_and_memb_internal_and_cannot_flood_or_hang() {
         let echo = Backend::from_command("findstr ^").unwrap();
-        assert_eq!(echo.run("hello\r\nworld\r\n").unwrap().trim(), "hello\r\nworld");
+        assert_eq!(
+            echo.run("hello\r\nworld\r\n").unwrap().trim(),
+            "hello\r\nworld"
+        );
         let env = Backend::from_command("cmd /C echo %MEMB_INTERNAL%").unwrap();
         assert_eq!(env.run("").unwrap().trim(), "1");
         // The command starts in the directory it is given, not in the caller's.
-        let sandbox = std::env::temp_dir().join(format!("memb-sandbox-test-{}", std::process::id()));
+        let sandbox =
+            std::env::temp_dir().join(format!("memb-sandbox-test-{}", std::process::id()));
         std::fs::create_dir_all(&sandbox).unwrap();
-        let in_sandbox = Backend::from_command("cmd /C cd").unwrap().with_cwd(sandbox.clone());
+        let in_sandbox = Backend::from_command("cmd /C cd")
+            .unwrap()
+            .with_cwd(sandbox.clone());
         let shown = in_sandbox.run("").unwrap();
-        assert_eq!(shown.trim().to_lowercase(), sandbox.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_lowercase());
+        assert_eq!(
+            shown.trim().to_lowercase(),
+            sandbox
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .to_lowercase()
+        );
         let _ = std::fs::remove_dir_all(&sandbox);
         let fail = Backend::from_command("cmd /C exit 3").unwrap();
         assert!(fail.run("").unwrap_err().contains("exit 3"));
@@ -716,7 +770,11 @@ mod tests {
             .with_timeout(Duration::from_millis(600));
         let started = Instant::now();
         assert!(wrapped.run("").unwrap_err().contains("timed out"));
-        assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            started.elapsed()
+        );
         let flood_wrapped = Backend::from_command("cmd /C ping -n 30 127.0.0.1 -t")
             .unwrap()
             .with_timeout(Duration::from_millis(300));
@@ -727,15 +785,26 @@ mod tests {
             .with_timeout(Duration::from_secs(20));
         let started = Instant::now();
         left.run("").unwrap();
-        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
         std::thread::sleep(Duration::from_millis(800));
         let alive = std::process::Command::new("powershell")
             .args(["-NoProfile", "-Command", "(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'PING.EXE' -and $_.CommandLine -like '*-n 37 *' }).Count"])
             .output()
             .unwrap();
-        assert!(String::from_utf8_lossy(&alive.stdout).trim().is_empty() || String::from_utf8_lossy(&alive.stdout).trim() == "0", "left-over ping: {}", String::from_utf8_lossy(&alive.stdout));
-        let flood = Backend::from_command("cmd /C for /L %i in (1,1,20000) do @echo 0123456789012345678901234567890123456789")
-            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&alive.stdout).trim().is_empty()
+                || String::from_utf8_lossy(&alive.stdout).trim() == "0",
+            "left-over ping: {}",
+            String::from_utf8_lossy(&alive.stdout)
+        );
+        let flood = Backend::from_command(
+            "cmd /C for /L %i in (1,1,20000) do @echo 0123456789012345678901234567890123456789",
+        )
+        .unwrap();
         assert!(flood.run("").unwrap_err().contains("too much output"));
     }
 }

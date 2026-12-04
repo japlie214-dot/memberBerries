@@ -31,7 +31,12 @@ pub struct Signals {
 
 impl Signals {
     /// The fixed machine-readable flag names, in this order: the order of `degraded` in a reply.
-    pub const NAMES: [&'static str; 4] = ["embed_offline", "embed_pending", "edges_capped", "claims_capped"];
+    pub const NAMES: [&'static str; 4] = [
+        "embed_offline",
+        "embed_pending",
+        "edges_capped",
+        "claims_capped",
+    ];
 
     /// True exactly when some flag is raised.
     pub fn partial(&self) -> bool {
@@ -40,11 +45,16 @@ impl Signals {
 
     /// The raised flags by name, in the fixed order of `NAMES`.
     pub fn degraded(&self) -> Vec<&'static str> {
-        [self.embed_offline, self.embed_pending, self.edges_capped, self.claims_capped]
-            .iter()
-            .zip(Self::NAMES)
-            .filter_map(|(on, name)| on.then_some(name))
-            .collect()
+        [
+            self.embed_offline,
+            self.embed_pending,
+            self.edges_capped,
+            self.claims_capped,
+        ]
+        .iter()
+        .zip(Self::NAMES)
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect()
     }
 }
 
@@ -78,14 +88,31 @@ fn set_trace(trace: Trace) {
 }
 
 /// The trace of keyword and vector candidates with the scores the ranking used.
-fn trace_of(lexical: &[(u64, f64)], vectors: &[(u64, f32)], scores: &[(u64, f64)], min_lex: Option<f64>) -> Trace {
-    let keyword: std::collections::BTreeSet<u64> =
-        lexical.iter().filter(|(_, s)| min_lex.is_none_or(|m| *s >= m)).map(|(id, _)| *id).collect();
+fn trace_of(
+    lexical: &[(u64, f64)],
+    vectors: &[(u64, f32)],
+    scores: &[(u64, f64)],
+    min_lex: Option<f64>,
+) -> Trace {
+    let keyword: std::collections::BTreeSet<u64> = lexical
+        .iter()
+        .filter(|(_, s)| min_lex.is_none_or(|m| *s >= m))
+        .map(|(id, _)| *id)
+        .collect();
     let meaning: std::collections::BTreeSet<u64> = vectors.iter().map(|(id, _)| *id).collect();
     scores
         .iter()
         .filter(|(id, _)| keyword.contains(id) || meaning.contains(id))
-        .map(|(id, score)| (*id, HitTrace { keyword: keyword.contains(id), meaning: meaning.contains(id), score: *score }))
+        .map(|(id, score)| {
+            (
+                *id,
+                HitTrace {
+                    keyword: keyword.contains(id),
+                    meaning: meaning.contains(id),
+                    score: *score,
+                },
+            )
+        })
         .collect()
 }
 
@@ -215,10 +242,17 @@ pub fn call_deadline(mode: StartMode) -> std::time::Duration {
 /// Embeds through the shared service. `Err` means "no vector now": the callers fall back
 /// to lexical search, they never load the model themselves.
 #[cfg(windows)]
-fn service_embed(config: &ServiceConfig, text: &str, is_query: bool) -> Result<(String, Vec<f32>), String> {
+fn service_embed(
+    config: &ServiceConfig,
+    text: &str,
+    is_query: bool,
+) -> Result<(String, Vec<f32>), String> {
     use memb_embed::service::{call, CallError, Request};
     use std::time::{Duration, Instant};
-    let request = Request::Embed { text: text.to_owned(), query: is_query };
+    let request = Request::Embed {
+        text: text.to_owned(),
+        query: is_query,
+    };
     let answer = |r: memb_embed::service::Response| {
         if r.ok {
             match (r.tag, r.vector) {
@@ -226,18 +260,27 @@ fn service_embed(config: &ServiceConfig, text: &str, is_query: bool) -> Result<(
                 _ => Err("the embedding service answered without a vector".to_string()),
             }
         } else {
-            Err(r.error.unwrap_or_else(|| "the embedding service failed".into()))
+            Err(r
+                .error
+                .unwrap_or_else(|| "the embedding service failed".into()))
         }
     };
     // A hook embeds several texts; once one request has failed or timed out the rest would each
     // wait the full deadline again, so they are answered lexically at once.
-    if config.start == StartMode::Kick && SERVICE_GAVE_UP.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err("the embedding service is not answering in time; lexical search for now".into());
+    if config.start == StartMode::Kick && SERVICE_GAVE_UP.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return Err(
+            "the embedding service is not answering in time; lexical search for now".into(),
+        );
     }
     // A node being written (see `embed_after_write`) waits a short bound for a running service
     // and never starts one.
     let at_write = WRITE_EMBED.with(|c| c.get());
-    let deadline = if at_write { WRITE_EMBED_BOUND } else { call_deadline(config.start) };
+    let deadline = if at_write {
+        WRITE_EMBED_BOUND
+    } else {
+        call_deadline(config.start)
+    };
     match call(&config.name, &request, deadline) {
         Ok(r) => answer(r),
         Err(CallError::Failed(reason)) => {
@@ -246,11 +289,16 @@ fn service_embed(config: &ServiceConfig, text: &str, is_query: bool) -> Result<(
             }
             Err(reason)
         }
-        Err(CallError::NotRunning) if at_write => Err("the embedding service is not running".into()),
+        Err(CallError::NotRunning) if at_write => {
+            Err("the embedding service is not running".into())
+        }
         Err(CallError::NotRunning) => {
-            start_service(&config.exe).map_err(|e| format!("cannot start the embedding service: {e}"))?;
+            start_service(&config.exe)
+                .map_err(|e| format!("cannot start the embedding service: {e}"))?;
             if config.start == StartMode::Kick {
-                return Err("the embedding service was just started; lexical search for now".into());
+                return Err(
+                    "the embedding service was just started; lexical search for now".into(),
+                );
             }
             // The pipe appears within a moment; the first embedding then waits for the model to load.
             let deadline = Instant::now() + Duration::from_secs(20);
@@ -270,7 +318,11 @@ fn service_embed(config: &ServiceConfig, text: &str, is_query: bool) -> Result<(
 /// One embedding by the local model: through the service when this process was configured
 /// for it (and is not the service itself), otherwise in this process (the service, tests,
 /// `MEMB_EMBED_SERVICE=0`).
-fn gemma_embed(directory: &std::path::Path, text: &str, is_query: bool) -> Result<(String, Vec<f32>), String> {
+fn gemma_embed(
+    directory: &std::path::Path,
+    text: &str,
+    is_query: bool,
+) -> Result<(String, Vec<f32>), String> {
     let in_process = std::env::var("MEMB_IN_SERVICE").ok().as_deref() == Some("1")
         || std::env::var("MEMB_EMBED_SERVICE").ok().as_deref() == Some("0");
     #[cfg(windows)]
@@ -280,7 +332,9 @@ fn gemma_embed(directory: &std::path::Path, text: &str, is_query: bool) -> Resul
         }
     }
     let _ = in_process;
-    gemma_model(directory.to_path_buf()).ok_or("embedding model unavailable")?.embed_tagged(text, is_query)
+    gemma_model(directory.to_path_buf())
+        .ok_or("embedding model unavailable")?
+        .embed_tagged(text, is_query)
 }
 
 fn model_map() -> &'static ModelMap {
@@ -289,8 +343,10 @@ fn model_map() -> &'static ModelMap {
 }
 
 fn query_cache() -> &'static std::sync::Mutex<memb_embed::QueryLru> {
-    static QUERIES: std::sync::OnceLock<std::sync::Mutex<memb_embed::QueryLru>> = std::sync::OnceLock::new();
-    QUERIES.get_or_init(|| std::sync::Mutex::new(memb_embed::QueryLru::new(memb_embed::QUERY_LRU_CAP)))
+    static QUERIES: std::sync::OnceLock<std::sync::Mutex<memb_embed::QueryLru>> =
+        std::sync::OnceLock::new();
+    QUERIES
+        .get_or_init(|| std::sync::Mutex::new(memb_embed::QueryLru::new(memb_embed::QUERY_LRU_CAP)))
 }
 
 fn clear_query_cache() {
@@ -302,7 +358,9 @@ fn clear_query_cache() {
 /// Drops every in-process embedding model that has been unused for `idle` (the memory is
 /// returned; the next search loads it again). Returns how many were dropped.
 pub fn unload_idle_models(idle: std::time::Duration) -> usize {
-    let Ok(models) = model_map().lock() else { return 0 };
+    let Ok(models) = model_map().lock() else {
+        return 0;
+    };
     models.values().filter(|m| m.unload_if_idle(idle)).count()
 }
 
@@ -373,24 +431,42 @@ pub fn embed_text(text: &str, is_query: bool) -> Result<Option<(String, Quantize
         _ => match snowflake_client()? {
             Some(client) => {
                 let mrl = memb_embed::mrl_dim_from_env()?;
-                let sent = if is_query { format!("{}{text}", memb_embed::snowflake::query_prefix(client.model())) } else { text.to_owned() };
-                let v = embed_snowflake(&client, &[sent], mrl)?.pop().ok_or("Snowflake returned no vector")?;
-                Ok(Some((memb_embed::mrl_tag(&memb_embed::snowflake::identity(client.model()), mrl), v)))
+                let sent = if is_query {
+                    format!(
+                        "{}{text}",
+                        memb_embed::snowflake::query_prefix(client.model())
+                    )
+                } else {
+                    text.to_owned()
+                };
+                let v = embed_snowflake(&client, &[sent], mrl)?
+                    .pop()
+                    .ok_or("Snowflake returned no vector")?;
+                Ok(Some((
+                    memb_embed::mrl_tag(&memb_embed::snowflake::identity(client.model()), mrl),
+                    v,
+                )))
             }
             None => Ok(None),
         },
     }
 }
 
-type SnowflakeSlot = std::sync::Mutex<Option<(String, std::sync::Arc<memb_embed::snowflake::Client>)>>;
+type SnowflakeSlot =
+    std::sync::Mutex<Option<(String, std::sync::Arc<memb_embed::snowflake::Client>)>>;
 
 /// The Snowflake client for this process (the key is read once), or `None` when Snowflake is
 /// not configured. A broken configuration is an error.
 fn snowflake_client() -> Result<Option<std::sync::Arc<memb_embed::snowflake::Client>>, String> {
     static CLIENT: std::sync::OnceLock<SnowflakeSlot> = std::sync::OnceLock::new();
-    let Some(cfg) = memb_embed::snowflake::config_from_env()? else { return Ok(None) };
+    let Some(cfg) = memb_embed::snowflake::config_from_env()? else {
+        return Ok(None);
+    };
     let id = format!("{cfg:?}");
-    let mut guard = CLIENT.get_or_init(Default::default).lock().map_err(|_| "snowflake client lock poisoned".to_string())?;
+    let mut guard = CLIENT
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|_| "snowflake client lock poisoned".to_string())?;
     if let Some((key, client)) = guard.as_ref() {
         if *key == id {
             return Ok(Some(client.clone()));
@@ -428,8 +504,14 @@ fn search_with_snowflake(
     let q = match cached {
         Some(v) => v,
         None => {
-            let sent = format!("{}{query}", memb_embed::snowflake::query_prefix(client.model()));
-            match embed_snowflake(client, &[sent], mrl).ok().and_then(|mut v| v.pop()) {
+            let sent = format!(
+                "{}{query}",
+                memb_embed::snowflake::query_prefix(client.model())
+            );
+            match embed_snowflake(client, &[sent], mrl)
+                .ok()
+                .and_then(|mut v| v.pop())
+            {
                 Some(v) => v,
                 None => return lexical_fallback(store, query),
             }
@@ -441,10 +523,21 @@ fn search_with_snowflake(
     // Nodes that are not cached yet go out in batches (one statement per 16), not one by one.
     let (client, width) = (client.clone(), q.data.len());
     let embed: NodeEmbedder = std::sync::Arc::new(move |nodes: &[&Node]| {
-        let texts: Vec<String> = nodes.iter().map(|n| memb_embed::snowflake::document_text(&n.title, &n.desc)).collect();
-        embed_snowflake(&client, &texts, mrl).ok().filter(|v| v.iter().all(|x| x.data.len() == width))
+        let texts: Vec<String> = nodes
+            .iter()
+            .map(|n| memb_embed::snowflake::document_text(&n.title, &n.desc))
+            .collect();
+        embed_snowflake(&client, &texts, mrl)
+            .ok()
+            .filter(|v| v.iter().all(|x| x.data.len() == width))
     });
-    search_with_index(store, query, &q, Backend::Snowflake, hot_set_nowait_with(store, &tag, TextRecipe::from_env(), embed)?)
+    search_with_index(
+        store,
+        query,
+        &q,
+        Backend::Snowflake,
+        hot_set_nowait_with(store, &tag, TextRecipe::from_env(), embed)?,
+    )
 }
 
 thread_local! {
@@ -490,8 +583,12 @@ pub fn embed_after_write_within(store: &Store, id: u64, bound: std::time::Durati
 }
 
 fn embed_written(store: &Store, id: u64) -> WriteEmbed {
-    let Ok(nodes) = store.load_all_nodes() else { return WriteEmbed::Pending };
-    let Some(node) = nodes.get(&id) else { return WriteEmbed::Pending };
+    let Ok(nodes) = store.load_all_nodes() else {
+        return WriteEmbed::Pending;
+    };
+    let Some(node) = nodes.get(&id) else {
+        return WriteEmbed::Pending;
+    };
     if node.status != memb_core::NodeStatus::Active {
         return WriteEmbed::Embedded;
     }
@@ -516,21 +613,31 @@ fn embed_written(store: &Store, id: u64) -> WriteEmbed {
 /// `Ok(None)` when no embedding backend is configured.
 pub fn embed_node(title: &str, desc: &str) -> Result<Option<(String, QuantizedVec)>, String> {
     let local = std::env::var_os("MEMB_GEMMA_MODEL_DIR").is_some_and(|p| !p.is_empty())
-        || std::env::var("MEMB_EMBED_PORT").ok().and_then(|p| p.parse::<u16>().ok()).is_some_and(|p| p != 0);
-    if !local && std::env::var("MEMB_EMBED_DISABLE").ok().as_deref() != Some("1") {
-        if snowflake_client()?.is_some() {
-            return embed_text(&memb_embed::snowflake::document_text(title, desc), false);
-        }
+        || std::env::var("MEMB_EMBED_PORT")
+            .ok()
+            .and_then(|p| p.parse::<u16>().ok())
+            .is_some_and(|p| p != 0);
+    if !local
+        && std::env::var("MEMB_EMBED_DISABLE").ok().as_deref() != Some("1")
+        && snowflake_client()?.is_some()
+    {
+        return embed_text(&memb_embed::snowflake::document_text(title, desc), false);
     }
     embed_text(&memb_embed::document_text(title, desc), false)
 }
+
+/// The model tag and the `(node id, vector)` pairs `node_vectors` returns.
+pub type NodeVectors = (String, Vec<(u64, QuantizedVec)>);
+
+/// Embeds a batch of nodes, or answers `None` when the backend gave nothing.
+pub type DocEmbedder = std::sync::Arc<dyn Fn(&[&Node]) -> Option<Vec<QuantizedVec>> + Send + Sync>;
 
 /// Vectors of every active knowledge and claim node, embedded with the configured
 /// backend, for linking chunks to nodes. Uses and fills the same durable document cache
 /// as search, so unchanged nodes are never embedded twice. Returns the model tag the
 /// vectors carry (chunk summary vectors with the same tag are comparable), or `Ok(None)`
 /// when no embedding backend is configured. A node that fails to embed is skipped.
-pub fn node_vectors(store: &Store) -> Result<Option<(String, Vec<(u64, QuantizedVec)>)>, String> {
+pub fn node_vectors(store: &Store) -> Result<Option<NodeVectors>, String> {
     // The tag depends on the model and truncation, so ask the backend once with a tiny text.
     let Some((tag, probe)) = embed_text("memb", false)? else {
         return Ok(None);
@@ -572,7 +679,8 @@ pub fn node_vectors(store: &Store) -> Result<Option<(String, Vec<(u64, Quantized
 }
 
 type HotVectors = std::sync::Arc<Vec<(u64, QuantizedVec)>>;
-type HotCache = std::sync::Mutex<std::collections::HashMap<(std::path::PathBuf, String), (u64, HotVectors)>>;
+type HotCache =
+    std::sync::Mutex<std::collections::HashMap<(std::path::PathBuf, String), (u64, HotVectors)>>;
 
 fn hot_cache() -> &'static HotCache {
     static HOT: std::sync::OnceLock<HotCache> = std::sync::OnceLock::new();
@@ -613,7 +721,12 @@ pub fn hot_set(
     tag: &str,
     mut embed_doc: impl FnMut(&Node) -> Option<QuantizedVec>,
 ) -> Result<Option<(HotVectors, HotSource)>, String> {
-    hot_set_batch(store, tag, |nodes| nodes.iter().map(|n| embed_doc(n)).collect::<Option<Vec<_>>>())
+    hot_set_batch(store, tag, |nodes| {
+        nodes
+            .iter()
+            .map(|n| embed_doc(n))
+            .collect::<Option<Vec<_>>>()
+    })
 }
 
 /// Like `hot_set`, but the nodes that are not cached are handed over in one list, so a
@@ -640,7 +753,11 @@ pub enum TextRecipe {
 impl TextRecipe {
     /// The recipe the configuration asks for (`retrieval.edge_text`).
     pub fn from_env() -> TextRecipe {
-        if EdgeSearch::from_env().text { TextRecipe::Edges } else { TextRecipe::Plain }
+        if EdgeSearch::from_env().text {
+            TextRecipe::Edges
+        } else {
+            TextRecipe::Plain
+        }
     }
 
     /// The tag the hot set of this recipe is stored under.
@@ -654,7 +771,10 @@ impl TextRecipe {
 
 /// The active nodes as they are indexed under `recipe`: a node with edge words carries them in
 /// its description (a copy; nothing is stored), every other node is the stored node itself.
-fn indexed_nodes<'a>(nodes: &'a std::collections::BTreeMap<u64, Node>, recipe: TextRecipe) -> Vec<std::borrow::Cow<'a, Node>> {
+fn indexed_nodes<'a>(
+    nodes: &'a std::collections::BTreeMap<u64, Node>,
+    recipe: TextRecipe,
+) -> Vec<std::borrow::Cow<'a, Node>> {
     nodes
         .values()
         .filter(|n| n.status == memb_core::NodeStatus::Active)
@@ -720,15 +840,22 @@ pub fn hot_set_batch_with(
             Some(v) if v.len() == chunk.len() => v,
             _ => return Ok(None),
         };
-        let done: Vec<([u8; 32], QuantizedVec)> = chunk.iter().map(|(_, k)| *k).zip(vectors).collect();
+        let done: Vec<([u8; 32], QuantizedVec)> =
+            chunk.iter().map(|(_, k)| *k).zip(vectors).collect();
         let _ = store.with_db(|db| memb_embed::put_document_vectors(db, &done));
         embedded += done.len();
         all.extend(done);
     }
     let mut entries: Vec<(u64, QuantizedVec)> = Vec::new();
     for (node, key) in active.iter().zip(&keys) {
-        let vector = all.get(key).ok_or("batch embedding ran out of vectors")?.clone();
-        if entries.first().is_some_and(|(_, f)| f.data.len() != vector.data.len()) {
+        let vector = all
+            .get(key)
+            .ok_or("batch embedding ran out of vectors")?
+            .clone();
+        if entries
+            .first()
+            .is_some_and(|(_, f)| f.data.len() != vector.data.len())
+        {
             return Ok(None);
         }
         entries.push((node.id, vector));
@@ -774,13 +901,19 @@ impl IndexHealth {
     /// node that is not active, or lacks one for an active node. (A set built at an older
     /// version is only behind: any write makes every set older until the next build.)
     pub fn disagrees(&self) -> bool {
-        self.rows.iter().any(|r| r.current && (r.orphans > 0 || r.missing > 0))
+        self.rows
+            .iter()
+            .any(|r| r.current && (r.orphans > 0 || r.missing > 0))
     }
 
     /// Active nodes that still need a vector, by the most complete row (0 when a current set
     /// covers them all).
     pub fn pending(&self) -> usize {
-        self.rows.iter().map(|r| r.pending).min().unwrap_or(self.active)
+        self.rows
+            .iter()
+            .map(|r| r.pending)
+            .min()
+            .unwrap_or(self.active)
     }
 }
 
@@ -789,20 +922,35 @@ pub fn index_health(store: &Store) -> Result<IndexHealth, String> {
     let kb_version = store.kb_version()?;
     let status = store.with_db(memb_embed::index_status)?;
     let nodes = store.load_all_nodes()?;
-    let active: std::collections::BTreeSet<u64> = nodes.values().filter(|n| n.status == memb_core::NodeStatus::Active).map(|n| n.id).collect();
-    let mut health = IndexHealth { kb_version, active: active.len(), cached_vectors: status.cached_vectors, rows: Vec::new() };
+    let active: std::collections::BTreeSet<u64> = nodes
+        .values()
+        .filter(|n| n.status == memb_core::NodeStatus::Active)
+        .map(|n| n.id)
+        .collect();
+    let mut health = IndexHealth {
+        kb_version,
+        active: active.len(),
+        cached_vectors: status.cached_vectors,
+        rows: Vec::new(),
+    };
     for (tag, built_version, entries) in &status.hot_sets {
         let (recipe, model_tag) = match tag.strip_suffix(&format!("|{}", edges::TEXT_RECIPE)) {
             Some(base) => (TextRecipe::Edges, base),
             None => (TextRecipe::Plain, tag.as_str()),
         };
-        let ids: std::collections::BTreeSet<u64> = match store.with_db(|db| memb_embed::read_hot_set(db, tag))? {
-            Some((_, vectors)) => vectors.iter().map(|(id, _)| *id).collect(),
-            None => std::collections::BTreeSet::new(),
-        };
+        let ids: std::collections::BTreeSet<u64> =
+            match store.with_db(|db| memb_embed::read_hot_set(db, tag))? {
+                Some((_, vectors)) => vectors.iter().map(|(id, _)| *id).collect(),
+                None => std::collections::BTreeSet::new(),
+            };
         let indexed = indexed_nodes(&nodes, recipe);
-        let keys: Vec<[u8; 32]> = indexed.iter().map(|n| memb_embed::document_key(model_tag, &n.title, &n.desc)).collect();
-        let cached = store.with_db(|db| memb_embed::get_document_vectors(db, &keys)).unwrap_or_default();
+        let keys: Vec<[u8; 32]> = indexed
+            .iter()
+            .map(|n| memb_embed::document_key(model_tag, &n.title, &n.desc))
+            .collect();
+        let cached = store
+            .with_db(|db| memb_embed::get_document_vectors(db, &keys))
+            .unwrap_or_default();
         health.rows.push(IndexRow {
             tag: tag.clone(),
             built_version: *built_version,
@@ -840,7 +988,11 @@ fn builds_in_progress() -> &'static BuildGuard {
 pub fn wait_for_background_builds(timeout: std::time::Duration) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        if builds_in_progress().lock().map(|b| b.is_empty()).unwrap_or(true) {
+        if builds_in_progress()
+            .lock()
+            .map(|b| b.is_empty())
+            .unwrap_or(true)
+        {
             return true;
         }
         if std::time::Instant::now() >= deadline {
@@ -852,7 +1004,10 @@ pub fn wait_for_background_builds(timeout: std::time::Duration) -> bool {
 
 /// Whether a background build of this set is running in this process.
 pub fn build_in_progress(root: &std::path::Path, tag: &str) -> bool {
-    builds_in_progress().lock().map(|b| b.contains(&(root.to_path_buf(), tag.to_owned()))).unwrap_or(false)
+    builds_in_progress()
+        .lock()
+        .map(|b| b.contains(&(root.to_path_buf(), tag.to_owned())))
+        .unwrap_or(false)
 }
 
 /// What `hot_set_nowait` could give a search right now.
@@ -861,7 +1016,12 @@ pub enum HotAnswer {
     Complete(HotVectors, HotSource),
     /// The vectors that exist already (nodes not embedded yet are missing): rank with these
     /// plus lexical search. `building` says whether a background build is running.
-    Partial { vectors: HotVectors, embedded: usize, total: usize, building: bool },
+    Partial {
+        vectors: HotVectors,
+        embedded: usize,
+        total: usize,
+        building: bool,
+    },
 }
 
 /// Like `hot_set_batch`, but it never embeds on the caller's thread. A complete set (memory,
@@ -871,7 +1031,7 @@ pub enum HotAnswer {
 pub fn hot_set_nowait(
     store: &Store,
     tag: &str,
-    embed_docs: std::sync::Arc<dyn Fn(&[&Node]) -> Option<Vec<QuantizedVec>> + Send + Sync>,
+    embed_docs: DocEmbedder,
 ) -> Result<HotAnswer, String> {
     hot_set_nowait_with(store, tag, TextRecipe::Plain, embed_docs)
 }
@@ -887,7 +1047,7 @@ pub fn hot_set_nowait_with(
     store: &Store,
     tag: &str,
     recipe: TextRecipe,
-    embed_docs: std::sync::Arc<dyn Fn(&[&Node]) -> Option<Vec<QuantizedVec>> + Send + Sync>,
+    embed_docs: DocEmbedder,
 ) -> Result<HotAnswer, String> {
     let row = recipe.row_tag(tag);
     let version = store.kb_version()?;
@@ -904,8 +1064,13 @@ pub fn hot_set_nowait_with(
     let nodes = store.load_all_nodes()?;
     let indexed = indexed_nodes(&nodes, recipe);
     let active: Vec<&Node> = indexed.iter().map(|c| c.as_ref()).collect();
-    let keys: Vec<[u8; 32]> = active.iter().map(|n| memb_embed::document_key(tag, &n.title, &n.desc)).collect();
-    let cached = store.with_db(|db| memb_embed::get_document_vectors(db, &keys)).unwrap_or_default();
+    let keys: Vec<[u8; 32]> = active
+        .iter()
+        .map(|n| memb_embed::document_key(tag, &n.title, &n.desc))
+        .collect();
+    let cached = store
+        .with_db(|db| memb_embed::get_document_vectors(db, &keys))
+        .unwrap_or_default();
     if cached.len() >= active.len() && keys.iter().all(|k| cached.contains_key(k)) {
         // Nothing to embed (a node was retracted, or reworded to text that is already cached):
         // assembling the set embeds nothing, so the embedder is never called.
@@ -923,7 +1088,10 @@ pub fn hot_set_nowait_with(
                 // Under the edge recipe a node whose text gained edge words still has the vector
                 // of its plain text: use it until the current one exists.
                 if let Some(plain) = nodes.get(&node.id).filter(|p| p.desc != node.desc) {
-                    stale.push((node.id, memb_embed::document_key(tag, &plain.title, &plain.desc)));
+                    stale.push((
+                        node.id,
+                        memb_embed::document_key(tag, &plain.title, &plain.desc),
+                    ));
                 }
             }
         }
@@ -931,7 +1099,9 @@ pub fn hot_set_nowait_with(
     let embedded = entries.len();
     if !stale.is_empty() {
         let plain_keys: Vec<[u8; 32]> = stale.iter().map(|(_, k)| *k).collect();
-        let older = store.with_db(|db| memb_embed::get_document_vectors(db, &plain_keys)).unwrap_or_default();
+        let older = store
+            .with_db(|db| memb_embed::get_document_vectors(db, &plain_keys))
+            .unwrap_or_default();
         for (id, k) in stale {
             if let Some(v) = older.get(&k) {
                 entries.push((id, v.clone()));
@@ -942,7 +1112,10 @@ pub fn hot_set_nowait_with(
     let mut building = build_in_progress(store.root(), &row);
     if !building && BACKGROUND_BUILD.load(std::sync::atomic::Ordering::Relaxed) {
         let key = (store.root().to_path_buf(), row.clone());
-        let started = builds_in_progress().lock().map(|mut b| b.insert(key.clone())).unwrap_or(false);
+        let started = builds_in_progress()
+            .lock()
+            .map(|mut b| b.insert(key.clone()))
+            .unwrap_or(false);
         if started {
             building = true;
             let (store, tag) = (store.clone(), tag.to_owned());
@@ -960,7 +1133,12 @@ pub fn hot_set_nowait_with(
             });
         }
     }
-    Ok(HotAnswer::Partial { vectors: std::sync::Arc::new(entries), embedded, total, building })
+    Ok(HotAnswer::Partial {
+        vectors: std::sync::Arc::new(entries),
+        embedded,
+        total,
+        building,
+    })
 }
 
 fn search_with_gemma(
@@ -973,7 +1151,10 @@ fn search_with_gemma(
         return lexical_fallback(store, query);
     };
     let (tag, q) = match gemma_embed(&directory, query, true).and_then(|(tag, v)| {
-        Ok((memb_embed::mrl_tag(&tag, mrl), memb_embed::apply_mrl(v, mrl)?))
+        Ok((
+            memb_embed::mrl_tag(&tag, mrl),
+            memb_embed::apply_mrl(v, mrl)?,
+        ))
     }) {
         Ok((tag, v)) => (tag, QuantizedVec::from_f32(&v)),
         Err(_) => return lexical_fallback(store, query),
@@ -984,14 +1165,26 @@ fn search_with_gemma(
             nodes
                 .iter()
                 .map(|node| {
-                    let (doc_tag, v) = gemma_embed(&directory, &memb_embed::document_text(&node.title, &node.desc), false).ok()?;
+                    let (doc_tag, v) = gemma_embed(
+                        &directory,
+                        &memb_embed::document_text(&node.title, &node.desc),
+                        false,
+                    )
+                    .ok()?;
                     let v = memb_embed::apply_mrl(v, mrl).ok()?;
-                    (memb_embed::mrl_tag(&doc_tag, mrl) == tag && v.len() == width).then(|| QuantizedVec::from_f32(&v))
+                    (memb_embed::mrl_tag(&doc_tag, mrl) == tag && v.len() == width)
+                        .then(|| QuantizedVec::from_f32(&v))
                 })
                 .collect()
         })
     };
-    search_with_index(store, query, &q, Backend::Gemma, hot_set_nowait_with(store, &tag, TextRecipe::from_env(), embed)?)
+    search_with_index(
+        store,
+        query,
+        &q,
+        Backend::Gemma,
+        hot_set_nowait_with(store, &tag, TextRecipe::from_env(), embed)?,
+    )
 }
 
 /// Embeds a list of nodes; `None` when any of them cannot be embedded.
@@ -999,10 +1192,21 @@ type NodeEmbedder = std::sync::Arc<dyn Fn(&[&Node]) -> Option<Vec<QuantizedVec>>
 
 /// Ranks with whatever vectors exist: the complete set, or the cached part of one that is
 /// still being built (the rest is found by lexical search until the build finishes).
-fn search_with_index(store: &Store, query: &str, q: &QuantizedVec, backend: Backend, hot: HotAnswer) -> Result<Vec<Node>, String> {
+fn search_with_index(
+    store: &Store,
+    query: &str,
+    q: &QuantizedVec,
+    backend: Backend,
+    hot: HotAnswer,
+) -> Result<Vec<Node>, String> {
     match hot {
         HotAnswer::Complete(index, _) => fuse(store, query, Some(q), &index, true, backend),
-        HotAnswer::Partial { vectors: index, embedded, total, .. } => {
+        HotAnswer::Partial {
+            vectors: index,
+            embedded,
+            total,
+            ..
+        } => {
             // Some nodes have no vector under the current recipe yet (T069).
             if embedded < total {
                 raise(|s| s.embed_pending = true);
@@ -1036,7 +1240,9 @@ fn search_with_server(
     let cache = query_cache();
     let key = format!("{port}:{tag}:{}:{query}", query.len());
     let cached = cache.lock().ok().and_then(|mut c| c.get(&key).cloned());
-    let query_vec = match cached.or_else(|| memb_embed::local_embedding(port, &memb_embed::server_query_text(query)).ok()) {
+    let query_vec = match cached
+        .or_else(|| memb_embed::local_embedding(port, &memb_embed::server_query_text(query)).ok())
+    {
         Some(v) => v,
         None => return lexical_fallback(store, query),
     };
@@ -1048,13 +1254,22 @@ fn search_with_server(
         nodes
             .iter()
             .map(|node| {
-                memb_embed::local_embedding(port, &memb_embed::server_document_text(&node.title, &node.desc))
-                    .ok()
-                    .filter(|v| v.data.len() == width)
+                memb_embed::local_embedding(
+                    port,
+                    &memb_embed::server_document_text(&node.title, &node.desc),
+                )
+                .ok()
+                .filter(|v| v.data.len() == width)
             })
             .collect()
     });
-    search_with_index(store, query, &query_vec, Backend::Loopback, hot_set_nowait_with(store, &tag, TextRecipe::from_env(), embed)?)
+    search_with_index(
+        store,
+        query,
+        &query_vec,
+        Backend::Loopback,
+        hot_set_nowait_with(store, &tag, TextRecipe::from_env(), embed)?,
+    )
 }
 
 /// Hybrid retrieval combining lexical ranking + quantized vector scan by weighted score (`FusionParams`) + 1-hop graph expansion.
@@ -1151,9 +1366,26 @@ fn fuse(
     let (top_k, floor) = retrieval_params(backend);
     let edges = EdgeSearch::from_env();
     if edges.is_active() {
-        return fuse_edges(store, query, query_vec, hot_index, top_k, floor, &FusionParams::default(), &edges);
+        return fuse_edges(
+            store,
+            query,
+            query_vec,
+            hot_index,
+            top_k,
+            floor,
+            &FusionParams::default(),
+            &edges,
+        );
     }
-    fuse_with(store, query, query_vec, hot_index, index_is_active, top_k, floor)
+    fuse_with(
+        store,
+        query,
+        query_vec,
+        hot_index,
+        index_is_active,
+        top_k,
+        floor,
+    )
 }
 
 /// `hybrid_search_with` with the edge layers of `edges` (T067): the keyword search also sees
@@ -1172,9 +1404,13 @@ pub fn hybrid_search_edges(
     edges: &EdgeSearch,
 ) -> Result<Vec<Node>, String> {
     if edges.is_active() {
-        fuse_edges(store, query, query_vec, hot_index, top_k, floor, params, edges)
+        fuse_edges(
+            store, query, query_vec, hot_index, top_k, floor, params, edges,
+        )
     } else {
-        fuse_with_params(store, query, query_vec, hot_index, false, top_k, floor, params)
+        fuse_with_params(
+            store, query, query_vec, hot_index, false, top_k, floor, params,
+        )
     }
 }
 
@@ -1197,7 +1433,10 @@ fn fuse_edges(
     let all = store.load_all_nodes()?;
     let mentions = es.text.then(|| edges::mention_map(&all));
     let lexical = Store::lexical_scored_in(&all, query, 10, mentions.as_ref())?;
-    let is_active = |id: &u64| all.get(id).is_some_and(|n| n.status == memb_core::NodeStatus::Active);
+    let is_active = |id: &u64| {
+        all.get(id)
+            .is_some_and(|n| n.status == memb_core::NodeStatus::Active)
+    };
     let mut vectors: Vec<(u64, f32)> = Vec::new();
     let base: std::collections::BTreeMap<u64, f64> = match query_vec {
         Some(qv) => {
@@ -1217,8 +1456,17 @@ fn fuse_edges(
     };
     let adj = edges::adjacency(store, &all, version);
     // The scores the ranking used: with the boost, what arrows from other candidates passed on.
-    let ranked = if es.boost > 0.0 { edges::boosted(&base, &adj, es.boost) } else { edges::rank(&base) };
-    set_trace(trace_of(&lexical, &vectors, &ranked, query_vec.map(|_| params.min_lex_score)));
+    let ranked = if es.boost > 0.0 {
+        edges::boosted(&base, &adj, es.boost)
+    } else {
+        edges::rank(&base)
+    };
+    set_trace(trace_of(
+        &lexical,
+        &vectors,
+        &ranked,
+        query_vec.map(|_| params.min_lex_score),
+    ));
     let (nodes, caps) = edges::select_report(&all, &adj, &base, es, top_k);
     raise(|s| {
         s.edges_capped |= caps.edges;
@@ -1246,19 +1494,31 @@ pub struct FusionParams {
 
 impl Default for FusionParams {
     fn default() -> Self {
-        FusionParams { vec_weight: 1.0, lex_weight: 0.6, min_lex_score: 0.5, graph_weight: 0.0, graph_adds_nodes: false }
+        FusionParams {
+            vec_weight: 1.0,
+            lex_weight: 0.6,
+            min_lex_score: 0.5,
+            graph_weight: 0.0,
+            graph_adds_nodes: false,
+        }
     }
 }
 
 /// Combines a scored lexical list (scores 0..1) and a scored vector list (cosines above the
 /// floor), both best first, into one score per candidate.
-pub fn fuse_scores(lexical: &[(u64, f64)], vectors: &[(u64, f32)], floor: f32, p: &FusionParams) -> std::collections::BTreeMap<u64, f64> {
+pub fn fuse_scores(
+    lexical: &[(u64, f64)],
+    vectors: &[(u64, f32)],
+    floor: f32,
+    p: &FusionParams,
+) -> std::collections::BTreeMap<u64, f64> {
     let mut scores: std::collections::BTreeMap<u64, f64> = std::collections::BTreeMap::new();
     for (id, score) in lexical.iter().filter(|(_, s)| *s >= p.min_lex_score) {
         *scores.entry(*id).or_default() += p.lex_weight * score;
     }
     for (id, cosine) in vectors {
-        *scores.entry(*id).or_default() += p.vec_weight * f64::from((cosine - floor).max(0.0)) / f64::from((1.0 - floor).max(0.05));
+        *scores.entry(*id).or_default() += p.vec_weight * f64::from((cosine - floor).max(0.0))
+            / f64::from((1.0 - floor).max(0.05));
     }
     scores
 }
@@ -1295,7 +1555,16 @@ fn fuse_with(
     top_k: usize,
     floor: f32,
 ) -> Result<Vec<Node>, String> {
-    fuse_with_params(store, query, query_vec, hot_index, index_is_active, top_k, floor, &FusionParams::default())
+    fuse_with_params(
+        store,
+        query,
+        query_vec,
+        hot_index,
+        index_is_active,
+        top_k,
+        floor,
+        &FusionParams::default(),
+    )
 }
 
 /// `hybrid_search` with every knob given: the seeds are the `top_k` best nodes by
@@ -1309,7 +1578,9 @@ pub fn hybrid_search_with(
     floor: f32,
     params: &FusionParams,
 ) -> Result<Vec<Node>, String> {
-    fuse_with_params(store, query, query_vec, hot_index, false, top_k, floor, params)
+    fuse_with_params(
+        store, query, query_vec, hot_index, false, top_k, floor, params,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1325,12 +1596,17 @@ fn fuse_with_params(
 ) -> Result<Vec<Node>, String> {
     let lexical = store.search_lexical_scored(query, 10)?;
     let fused_seeds: Vec<u64> = if let Some(qv) = query_vec {
-        let all = if index_is_active { None } else { Some(store.load_all_nodes()?) };
+        let all = if index_is_active {
+            None
+        } else {
+            Some(store.load_all_nodes()?)
+        };
         let mut vec_scored: Vec<(f32, u64)> = hot_index
             .iter()
             .filter(|(id, _)| {
                 all.as_ref().is_none_or(|all| {
-                    all.get(id).is_some_and(|n| n.status == memb_core::NodeStatus::Active)
+                    all.get(id)
+                        .is_some_and(|n| n.status == memb_core::NodeStatus::Active)
                 })
             })
             .map(|(id, nv)| (qv.cosine(nv), *id))
@@ -1341,16 +1617,30 @@ fn fuse_with_params(
         // A node retracted after the hot set was built must not take a seed slot.
         let vectors: Vec<(u64, f32)> = if index_is_active {
             let ids: Vec<u64> = vec_scored.iter().map(|(_, id)| *id).collect();
-            let active: std::collections::BTreeSet<u64> = store.filter_active(&ids)?.into_iter().collect();
-            vec_scored.into_iter().filter(|(_, id)| active.contains(id)).map(|(s, id)| (id, s)).collect()
+            let active: std::collections::BTreeSet<u64> =
+                store.filter_active(&ids)?.into_iter().collect();
+            vec_scored
+                .into_iter()
+                .filter(|(_, id)| active.contains(id))
+                .map(|(s, id)| (id, s))
+                .collect()
         } else {
             vec_scored.into_iter().map(|(s, id)| (id, s)).collect()
         };
         let base = fuse_scores(&lexical, &vectors, floor, params);
         let ids: Vec<u64> = base.keys().copied().collect();
-        let neighbors = if params.graph_weight > 0.0 { store.graph_neighbors(&ids)? } else { Default::default() };
+        let neighbors = if params.graph_weight > 0.0 {
+            store.graph_neighbors(&ids)?
+        } else {
+            Default::default()
+        };
         let ranked = apply_graph(&base, &neighbors, params);
-        set_trace(trace_of(&lexical, &vectors, &ranked, Some(params.min_lex_score)));
+        set_trace(trace_of(
+            &lexical,
+            &vectors,
+            &ranked,
+            Some(params.min_lex_score),
+        ));
         ranked.into_iter().take(top_k).map(|(id, _)| id).collect()
     } else {
         set_trace(trace_of(&lexical, &[], &lexical, None));
@@ -1380,7 +1670,10 @@ mod tests {
         let weak = fuse_scores(&[(3, 0.3)], &vectors, floor, &p);
         assert!(!weak.contains_key(&3), "below the gate: ignored");
         let strong = fuse_scores(&[(3, 0.9)], &vectors, floor, &p);
-        assert!(strong[&3] > strong[&2] && strong[&3] < strong[&1], "{strong:?}");
+        assert!(
+            strong[&3] > strong[&2] && strong[&3] < strong[&1],
+            "{strong:?}"
+        );
         // With no vectors (no backend) a lexical hit above the gate still ranks.
         assert!(fuse_scores(&[(3, 0.9)], &[], floor, &p).contains_key(&3));
         // A vector at or below the floor contributes nothing.
@@ -1393,21 +1686,51 @@ mod tests {
         let base: BTreeMap<u64, f64> = [(1, 0.5), (2, 0.4)].into_iter().collect();
         let near: BTreeMap<u64, Vec<u64>> = [(1, vec![2, 9])].into_iter().collect();
         let off = FusionParams::default();
-        assert_eq!(off.graph_weight, 0.0, "measured: graph scoring lowered recall@1 (evidence/t039-hybrid-fusion.md)");
-        assert_eq!(apply_graph(&base, &near, &off).iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![1, 2]);
-        let candidates_only = FusionParams { graph_weight: 0.5, ..off };
+        assert_eq!(
+            off.graph_weight, 0.0,
+            "measured: graph scoring lowered recall@1 (evidence/t039-hybrid-fusion.md)"
+        );
+        assert_eq!(
+            apply_graph(&base, &near, &off)
+                .iter()
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        let candidates_only = FusionParams {
+            graph_weight: 0.5,
+            ..off
+        };
         let ranked = apply_graph(&base, &near, &candidates_only);
-        assert_eq!(ranked.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![2, 1], "9 is not a candidate; node 2 passed node 1");
-        assert!((ranked[0].1 - 0.65).abs() < 1e-9, "node 2 got half of node 1's score: {ranked:?}");
-        let adds = FusionParams { graph_adds_nodes: true, ..candidates_only };
-        assert!(apply_graph(&base, &near, &adds).iter().any(|(id, _)| *id == 9));
+        assert_eq!(
+            ranked.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![2, 1],
+            "9 is not a candidate; node 2 passed node 1"
+        );
+        assert!(
+            (ranked[0].1 - 0.65).abs() < 1e-9,
+            "node 2 got half of node 1's score: {ranked:?}"
+        );
+        let adds = FusionParams {
+            graph_adds_nodes: true,
+            ..candidates_only
+        };
+        assert!(apply_graph(&base, &near, &adds)
+            .iter()
+            .any(|(id, _)| *id == 9));
     }
 
     #[test]
     fn a_hook_gives_up_on_a_slow_service_far_sooner_than_the_hook_timeout() {
         let hook = call_deadline(StartMode::Kick);
-        assert!(hook <= std::time::Duration::from_secs(3), "well inside the 10 s hook timeout");
-        assert!(call_deadline(StartMode::Wait) >= std::time::Duration::from_secs(60), "a search waits for the model to load");
+        assert!(
+            hook <= std::time::Duration::from_secs(3),
+            "well inside the 10 s hook timeout"
+        );
+        assert!(
+            call_deadline(StartMode::Wait) >= std::time::Duration::from_secs(60),
+            "a search waits for the model to load"
+        );
     }
 
     /// A real pipe service whose model "takes 3 s to load": a hook (kick mode) must give up
@@ -1418,18 +1741,32 @@ mod tests {
     fn a_slow_service_makes_a_hook_give_up_after_the_deadline_and_a_search_wait_for_the_answer() {
         use memb_embed::service::{call, serve, Request, Response};
         use std::time::{Duration, Instant};
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let name = format!("memb-rag-slow-{}-{nanos}", std::process::id());
         let slow = |request: Request| match request {
             Request::Embed { query, .. } => {
                 std::thread::sleep(Duration::from_secs(3));
-                Response { ok: true, tag: Some(if query { "slow|query" } else { "slow|doc" }.into()), vector: Some(vec![1.0, 2.0]), ..Response::default() }
+                Response {
+                    ok: true,
+                    tag: Some(if query { "slow|query" } else { "slow|doc" }.into()),
+                    vector: Some(vec![1.0, 2.0]),
+                    ..Response::default()
+                }
             }
-            _ => Response { ok: true, version: Some("test".into()), ..Response::default() },
+            _ => Response {
+                ok: true,
+                version: Some("test".into()),
+                ..Response::default()
+            },
         };
         let server = {
             let name = name.clone();
-            std::thread::spawn(move || serve(&name, std::sync::Arc::new(slow), Duration::from_secs(5)))
+            std::thread::spawn(move || {
+                serve(&name, std::sync::Arc::new(slow), Duration::from_secs(5))
+            })
         };
         let mut up = false;
         for _ in 0..100 {
@@ -1440,25 +1777,44 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(up, "the test service came up");
-        let config = |start| ServiceConfig { name: name.clone(), exe: std::path::PathBuf::from("not-started-by-this-test"), start };
+        let config = |start| ServiceConfig {
+            name: name.clone(),
+            exe: std::path::PathBuf::from("not-started-by-this-test"),
+            start,
+        };
 
         SERVICE_GAVE_UP.store(false, std::sync::atomic::Ordering::Relaxed);
         let started = Instant::now();
         let first = service_embed(&config(StartMode::Kick), "hello", true);
         let first_took = started.elapsed();
-        assert!(first.is_err(), "a hook does not wait for the slow service: {first:?}");
-        assert!(first_took >= Duration::from_millis(1800) && first_took < Duration::from_millis(2900), "it gave up at its 2 s deadline, took {first_took:?}");
+        assert!(
+            first.is_err(),
+            "a hook does not wait for the slow service: {first:?}"
+        );
+        assert!(
+            first_took >= Duration::from_millis(1800) && first_took < Duration::from_millis(2900),
+            "it gave up at its 2 s deadline, took {first_took:?}"
+        );
 
         let started = Instant::now();
         let second = service_embed(&config(StartMode::Kick), "world", false);
         assert!(second.is_err());
-        assert!(started.elapsed() < Duration::from_millis(300), "after the first failure the rest of the hook skips the service, took {:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_millis(300),
+            "after the first failure the rest of the hook skips the service, took {:?}",
+            started.elapsed()
+        );
         SERVICE_GAVE_UP.store(false, std::sync::atomic::Ordering::Relaxed);
 
         let started = Instant::now();
-        let waited = service_embed(&config(StartMode::Wait), "hello", true).expect("a search waits for the answer");
+        let waited = service_embed(&config(StartMode::Wait), "hello", true)
+            .expect("a search waits for the answer");
         assert_eq!(waited, ("slow|query".to_string(), vec![1.0, 2.0]));
-        assert!(started.elapsed() >= Duration::from_millis(2900), "it really waited for the slow handler, took {:?}", started.elapsed());
+        assert!(
+            started.elapsed() >= Duration::from_millis(2900),
+            "it really waited for the slow handler, took {:?}",
+            started.elapsed()
+        );
         drop(server);
     }
 
@@ -1472,8 +1828,15 @@ mod tests {
 
     fn wait_for_builds_within(seconds: u64) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
-        while builds_in_progress().lock().map(|b| !b.is_empty()).unwrap_or(false) {
-            assert!(std::time::Instant::now() < deadline, "a background build did not finish");
+        while builds_in_progress()
+            .lock()
+            .map(|b| !b.is_empty())
+            .unwrap_or(false)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a background build did not finish"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
@@ -1483,22 +1846,41 @@ mod tests {
         let root = std::env::temp_dir().join(format!(
             "memb-rag-{label}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&root).unwrap();
         let store = Store::open(&root).unwrap();
-        let draft = |title: String, desc: String, form: Form, parents: Vec<u64>| Draft { title, desc, form, edges: memb_core::edges_to(&parents), properties: BTreeMap::new() };
-        let topic = store.remember(draft("topic".into(), "root".into(), Form::Topic, vec![])).unwrap();
+        let draft = |title: String, desc: String, form: Form, parents: Vec<u64>| Draft {
+            title,
+            desc,
+            form,
+            edges: memb_core::edges_to(&parents),
+            properties: BTreeMap::new(),
+        };
+        let topic = store
+            .remember(draft("topic".into(), "root".into(), Form::Topic, vec![]))
+            .unwrap();
         for i in 0..n {
             store
-                .remember(draft(format!("node {i}"), format!("description of node {i} about subject {}", i % 7), Form::Fact, vec![topic.id]))
+                .remember(draft(
+                    format!("node {i}"),
+                    format!("description of node {i} about subject {}", i % 7),
+                    Form::Fact,
+                    vec![topic.id],
+                ))
                 .unwrap();
         }
         store
     }
 
     /// A node embedder that takes `delay` per node and counts the nodes it was asked for.
-    fn slow_embedder(delay: std::time::Duration, count: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> NodeEmbedder {
+    fn slow_embedder(
+        delay: std::time::Duration,
+        count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> NodeEmbedder {
         std::sync::Arc::new(move |nodes: &[&Node]| {
             let mut out = Vec::new();
             for n in nodes {
@@ -1514,44 +1896,97 @@ mod tests {
     fn index_health_compares_the_saved_sets_with_the_nodes_and_never_embeds() {
         let store = store_with_nodes("health", 3); // topic 1, facts 2 to 4
         let none = index_health(&store).unwrap();
-        assert_eq!((none.active, none.cached_vectors, none.rows.len()), (4, 0, 0));
-        assert!(!none.disagrees() && none.pending() == 4, "nothing built: everything is pending, nothing disagrees");
+        assert_eq!(
+            (none.active, none.cached_vectors, none.rows.len()),
+            (4, 0, 0)
+        );
+        assert!(
+            !none.disagrees() && none.pending() == 4,
+            "nothing built: everything is pending, nothing disagrees"
+        );
 
         let version = store.kb_version().unwrap();
         let v = QuantizedVec::from_f32(&[1.0, 0.0]);
         // A set at the current version that lists the topic and two facts, and a node that is not active.
-        let entries = vec![(1, v.clone()), (2, v.clone()), (3, v.clone()), (99, v.clone())];
-        store.with_db(|db| memb_embed::write_hot_set(db, "m|2", version, &entries)).unwrap();
+        let entries = vec![
+            (1, v.clone()),
+            (2, v.clone()),
+            (3, v.clone()),
+            (99, v.clone()),
+        ];
+        store
+            .with_db(|db| memb_embed::write_hot_set(db, "m|2", version, &entries))
+            .unwrap();
         // Document vectors for two of the four nodes (plain text recipe).
         let nodes = store.load_all_nodes().unwrap();
-        let keys: Vec<([u8; 32], QuantizedVec)> = [1u64, 2].iter().map(|id| (memb_embed::document_key("m|2", &nodes[id].title, &nodes[id].desc), v.clone())).collect();
-        store.with_db(|db| memb_embed::put_document_vectors(db, &keys)).unwrap();
+        let keys: Vec<([u8; 32], QuantizedVec)> = [1u64, 2]
+            .iter()
+            .map(|id| {
+                (
+                    memb_embed::document_key("m|2", &nodes[id].title, &nodes[id].desc),
+                    v.clone(),
+                )
+            })
+            .collect();
+        store
+            .with_db(|db| memb_embed::put_document_vectors(db, &keys))
+            .unwrap();
         let h = index_health(&store).unwrap();
         assert_eq!(h.rows.len(), 1);
         let row = &h.rows[0];
-        assert_eq!((row.tag.as_str(), row.current, row.entries), ("m|2", true, 4));
-        assert_eq!((row.orphans, row.missing, row.pending), (1, 1, 2), "99 is no active node, node 4 has no vector, two nodes have no saved document vector");
+        assert_eq!(
+            (row.tag.as_str(), row.current, row.entries),
+            ("m|2", true, 4)
+        );
+        assert_eq!(
+            (row.orphans, row.missing, row.pending),
+            (1, 1, 2),
+            "99 is no active node, node 4 has no vector, two nodes have no saved document vector"
+        );
         assert!(h.disagrees());
         assert_eq!((h.cached_vectors, h.pending()), (2, 2));
 
         // The same set one version behind is only behind: it never counts as a disagreement.
-        store.with_db(|db| memb_embed::write_hot_set(db, "m|2", version - 1, &entries)).unwrap();
+        store
+            .with_db(|db| memb_embed::write_hot_set(db, "m|2", version - 1, &entries))
+            .unwrap();
         let h = index_health(&store).unwrap();
         assert!(!h.rows[0].current && !h.disagrees());
 
         // A set under the edge recipe is read with that recipe's text: the tag suffix says which.
-        store.with_db(|db| memb_embed::write_hot_set(db, &TextRecipe::Edges.row_tag("m|2"), version, &entries[..3])).unwrap();
+        store
+            .with_db(|db| {
+                memb_embed::write_hot_set(
+                    db,
+                    &TextRecipe::Edges.row_tag("m|2"),
+                    version,
+                    &entries[..3],
+                )
+            })
+            .unwrap();
         let h = index_health(&store).unwrap();
         let edge_row = h.rows.iter().find(|r| r.tag.ends_with("|etext1")).unwrap();
-        assert_eq!((edge_row.current, edge_row.orphans, edge_row.missing), (true, 0, 1));
+        assert_eq!(
+            (edge_row.current, edge_row.orphans, edge_row.missing),
+            (true, 0, 1)
+        );
         // The edge words change the facts' indexed text, so the plain vectors saved above do not count for them.
-        assert!(edge_row.pending >= row.pending, "{} vs {}", edge_row.pending, row.pending);
+        assert!(
+            edge_row.pending >= row.pending,
+            "{} vs {}",
+            edge_row.pending,
+            row.pending
+        );
 
         // Dropping the saved sets leaves the document vectors.
         assert_eq!(store.with_db(memb_embed::clear_hot_sets).unwrap(), 2);
         let h = index_health(&store).unwrap();
         assert_eq!((h.rows.len(), h.cached_vectors), (0, 2));
-        assert_eq!(store.with_db(memb_embed::clear_hot_sets).unwrap(), 0, "nothing left to drop");
+        assert_eq!(
+            store.with_db(memb_embed::clear_hot_sets).unwrap(),
+            0,
+            "nothing left to drop"
+        );
     }
 
     #[test]
@@ -1573,11 +2008,25 @@ mod tests {
         // Wall-clock limits are unreliable on a busy machine, so the proof that the search did
         // not wait is the state at the moment it returned: the build is still running and most
         // nodes are not embedded yet (a search that waited would see all 41 done).
-        assert!(count.load(Ordering::SeqCst) < 41, "the build had already finished when the search returned (took {first_took:?})");
-        assert!(build_in_progress(store.root(), tag), "the build runs in the background (took {first_took:?})");
-        assert!(first_took < Duration::from_secs(5), "the first search took far too long: {first_took:?}");
+        assert!(
+            count.load(Ordering::SeqCst) < 41,
+            "the build had already finished when the search returned (took {first_took:?})"
+        );
+        assert!(
+            build_in_progress(store.root(), tag),
+            "the build runs in the background (took {first_took:?})"
+        );
+        assert!(
+            first_took < Duration::from_secs(5),
+            "the first search took far too long: {first_took:?}"
+        );
         match first {
-            HotAnswer::Partial { vectors, embedded, total, building } => {
+            HotAnswer::Partial {
+                vectors,
+                embedded,
+                total,
+                building,
+            } => {
                 assert_eq!((vectors.len(), embedded, total), (0, 0, 41));
                 assert!(building, "the build runs in the background");
             }
@@ -1587,19 +2036,30 @@ mod tests {
         let started = Instant::now();
         let again = hot_set_nowait(&store, tag, embed.clone()).unwrap();
         assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(matches!(again, HotAnswer::Partial { .. } | HotAnswer::Complete(..)));
+        assert!(matches!(
+            again,
+            HotAnswer::Partial { .. } | HotAnswer::Complete(..)
+        ));
 
         // Results improve once the build has finished: the complete set appears.
         let deadline = Instant::now() + Duration::from_secs(60);
         let complete = loop {
             match hot_set_nowait(&store, tag, embed.clone()).unwrap() {
                 HotAnswer::Complete(hot, source) => break (hot, source),
-                HotAnswer::Partial { .. } if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
-                HotAnswer::Partial { embedded, total, .. } => panic!("the build did not finish: {embedded} of {total}"),
+                HotAnswer::Partial { .. } if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(100))
+                }
+                HotAnswer::Partial {
+                    embedded, total, ..
+                } => panic!("the build did not finish: {embedded} of {total}"),
             }
         };
         assert_eq!(complete.0.len(), 41);
-        assert_eq!(count.load(Ordering::SeqCst), 41, "every node was embedded exactly once, by one build");
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            41,
+            "every node was embedded exactly once, by one build"
+        );
         // The set is saved before the build thread's in-progress flag is cleared, so a search can
         // see the complete set an instant before the flag drops: wait for the thread to end.
         wait_for_builds();
@@ -1620,19 +2080,39 @@ mod tests {
         // Part of the nodes are cached already (an earlier, interrupted build).
         let nodes = store.load_all_nodes().unwrap();
         let some: Vec<&Node> = nodes.values().take(8).collect();
-        let keys: Vec<[u8; 32]> = some.iter().map(|n| memb_embed::document_key(tag, &n.title, &n.desc)).collect();
-        let vectors: Vec<QuantizedVec> = some.iter().map(|n| fake_vector(&memb_embed::document_text(&n.title, &n.desc))).collect();
+        let keys: Vec<[u8; 32]> = some
+            .iter()
+            .map(|n| memb_embed::document_key(tag, &n.title, &n.desc))
+            .collect();
+        let vectors: Vec<QuantizedVec> = some
+            .iter()
+            .map(|n| fake_vector(&memb_embed::document_text(&n.title, &n.desc)))
+            .collect();
         let entries: Vec<_> = keys.into_iter().zip(vectors).collect();
-        store.with_db(|db| memb_embed::put_document_vectors(db, &entries)).unwrap();
+        store
+            .with_db(|db| memb_embed::put_document_vectors(db, &entries))
+            .unwrap();
 
         match hot_set_nowait(&store, tag, embed.clone()).unwrap() {
-            HotAnswer::Partial { vectors, embedded, total, building } => {
-                assert_eq!((vectors.len(), embedded, total, building), (8, 8, 21, false));
+            HotAnswer::Partial {
+                vectors,
+                embedded,
+                total,
+                building,
+            } => {
+                assert_eq!(
+                    (vectors.len(), embedded, total, building),
+                    (8, 8, 21, false)
+                );
             }
             HotAnswer::Complete(..) => panic!("13 nodes have no vector"),
         }
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(count.load(Ordering::SeqCst), 0, "a hook or CLI search embeds nothing and starts nothing");
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            0,
+            "a hook or CLI search embeds nothing and starts nothing"
+        );
         assert!(!build_in_progress(store.root(), tag));
     }
 
@@ -1649,31 +2129,64 @@ mod tests {
                 return None;
             }
             done.fetch_add(nodes.len(), Ordering::SeqCst);
-            Some(nodes.iter().map(|n| fake_vector(&memb_embed::document_text(&n.title, &n.desc))).collect())
+            Some(
+                nodes
+                    .iter()
+                    .map(|n| fake_vector(&memb_embed::document_text(&n.title, &n.desc)))
+                    .collect(),
+            )
         })
         .unwrap();
-        assert!(interrupted.is_none(), "an embedding failure leaves no hot set");
-        assert_eq!(done.load(Ordering::SeqCst), HOT_CHUNK, "the first chunk was embedded and saved");
-        assert!(store.with_db(|db| memb_embed::read_hot_set(db, tag)).unwrap().is_none());
+        assert!(
+            interrupted.is_none(),
+            "an embedding failure leaves no hot set"
+        );
+        assert_eq!(
+            done.load(Ordering::SeqCst),
+            HOT_CHUNK,
+            "the first chunk was embedded and saved"
+        );
+        assert!(store
+            .with_db(|db| memb_embed::read_hot_set(db, tag))
+            .unwrap()
+            .is_none());
 
         // The next build only embeds what is still missing.
         let again = AtomicUsize::new(0);
         let (hot, source) = hot_set_batch(&store, tag, |nodes| {
             again.fetch_add(nodes.len(), Ordering::SeqCst);
-            Some(nodes.iter().map(|n| fake_vector(&memb_embed::document_text(&n.title, &n.desc))).collect())
+            Some(
+                nodes
+                    .iter()
+                    .map(|n| fake_vector(&memb_embed::document_text(&n.title, &n.desc)))
+                    .collect(),
+            )
         })
         .unwrap()
         .unwrap();
         assert_eq!(hot.len(), 41);
-        assert_eq!(source, HotSource::Rebuilt { embedded: 41 - HOT_CHUNK });
-        assert_eq!(again.load(Ordering::SeqCst), 41 - HOT_CHUNK, "the finished nodes were not embedded again");
+        assert_eq!(
+            source,
+            HotSource::Rebuilt {
+                embedded: 41 - HOT_CHUNK
+            }
+        );
+        assert_eq!(
+            again.load(Ordering::SeqCst),
+            41 - HOT_CHUNK,
+            "the finished nodes were not embedded again"
+        );
     }
 
     fn fake_vector(text: &str) -> QuantizedVec {
-        let mut x = text.bytes().fold(1469598103934665603u64, |h, b| (h ^ b as u64).wrapping_mul(1099511628211));
+        let mut x = text.bytes().fold(1469598103934665603u64, |h, b| {
+            (h ^ b as u64).wrapping_mul(1099511628211)
+        });
         let v: Vec<f32> = (0..768)
             .map(|_| {
-                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                x = x
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 ((x >> 33) as f32 / (1u64 << 31) as f32) - 0.5
             })
             .collect();
@@ -1688,17 +2201,33 @@ mod tests {
         let root = std::env::temp_dir().join(format!(
             "memb-rag-hot-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&root).unwrap();
         let store = Store::open(&root).unwrap();
-        let draft = |title: String, desc: String, form: Form, parents: Vec<u64>| Draft { title, desc, form, edges: memb_core::edges_to(&parents), properties: BTreeMap::new() };
-        let topic = store.remember(draft("topic".into(), "root".into(), Form::Topic, vec![])).unwrap();
+        let draft = |title: String, desc: String, form: Form, parents: Vec<u64>| Draft {
+            title,
+            desc,
+            form,
+            edges: memb_core::edges_to(&parents),
+            properties: BTreeMap::new(),
+        };
+        let topic = store
+            .remember(draft("topic".into(), "root".into(), Form::Topic, vec![]))
+            .unwrap();
         let mut ids = vec![topic.id];
         for i in 0..300 {
             ids.push(
                 store
-                    .remember(draft(format!("node {i}"), format!("description of node {i} about subject {}", i % 37), Form::Fact, vec![topic.id]))
+                    .remember(draft(
+                        format!("node {i}"),
+                        format!("description of node {i} about subject {}", i % 37),
+                        Form::Fact,
+                        vec![topic.id],
+                    ))
                     .unwrap()
                     .id,
             );
@@ -1715,13 +2244,20 @@ mod tests {
         assert_eq!(source, HotSource::Rebuilt { embedded: 301 });
         assert_eq!((hot.len(), embedded.get()), (301, 301));
         let bytes = memb_embed::hot_set_bytes(hot.len(), 768);
-        eprintln!("T023 hot set: {} nodes x 768 dims = {} bytes ({:.2} MB)", hot.len(), bytes, bytes as f64 / 1e6);
+        eprintln!(
+            "T023 hot set: {} nodes x 768 dims = {} bytes ({:.2} MB)",
+            hot.len(),
+            bytes,
+            bytes as f64 / 1e6
+        );
         assert!(bytes < 5_000_000, "{bytes}");
         // The persisted row is exactly that size plus its 16-byte header.
         let stored = store
             .with_db(|db| {
                 let r = db.begin_read().map_err(|e| e.to_string())?;
-                let t = r.open_table(memb_embed::HOT_SET).map_err(|e| e.to_string())?;
+                let t = r
+                    .open_table(memb_embed::HOT_SET)
+                    .map_err(|e| e.to_string())?;
                 let v = t.get(tag).map_err(|e| e.to_string())?.unwrap();
                 Ok(v.value().len())
             })
@@ -1757,13 +2293,26 @@ mod tests {
         assert_eq!(embedded.get(), 301);
 
         // One node changes: the version moves, and exactly that node is embedded again.
-        store.update(ids[10], NodePatch { desc: Some("rewritten".into()), ..Default::default() }).unwrap();
+        store
+            .update(
+                ids[10],
+                NodePatch {
+                    desc: Some("rewritten".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let (_, source) = hot_set(&store, tag, embed).unwrap().unwrap();
         assert_eq!(source, HotSource::Rebuilt { embedded: 1 });
         assert_eq!(embedded.get(), 302);
         // A new node with the same text as an existing one is a content-hash hit, whatever its id.
         let twin = store
-            .remember(draft("node 20".into(), "description of node 20 about subject 20".into(), Form::Fact, vec![topic.id]))
+            .remember(draft(
+                "node 20".into(),
+                "description of node 20 about subject 20".into(),
+                Form::Fact,
+                vec![topic.id],
+            ))
             .unwrap();
         let (hot, source) = hot_set(&store, tag, embed).unwrap().unwrap();
         assert_eq!(source, HotSource::Rebuilt { embedded: 0 });
@@ -1777,12 +2326,26 @@ mod tests {
         let (_, source) = hot_set(&store, "other-model|768", embed).unwrap().unwrap();
         assert_eq!(source, HotSource::Rebuilt { embedded: 301 });
         // A node that cannot be embedded makes the whole set unavailable (the caller goes lexical).
-        store.remember(draft("fresh".into(), "unembeddable".into(), Form::Fact, vec![topic.id])).unwrap();
+        store
+            .remember(draft(
+                "fresh".into(),
+                "unembeddable".into(),
+                Form::Fact,
+                vec![topic.id],
+            ))
+            .unwrap();
         assert!(hot_set(&store, tag, |_| None).unwrap().is_none());
         // Ranking from the persisted set finds the node by its own vector.
         let (hot, _) = hot_set(&store, tag, embed).unwrap().unwrap();
-        let q = fake_vector(&memb_embed::document_text("node 7", "description of node 7 about subject 7"));
-        let best = hot.iter().max_by(|a, b| q.cosine(&a.1).total_cmp(&q.cosine(&b.1))).unwrap().0;
+        let q = fake_vector(&memb_embed::document_text(
+            "node 7",
+            "description of node 7 about subject 7",
+        ));
+        let best = hot
+            .iter()
+            .max_by(|a, b| q.cosine(&a.1).total_cmp(&q.cosine(&b.1)))
+            .unwrap()
+            .0;
         assert_eq!(best, ids[8]);
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
@@ -1809,20 +2372,33 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let found = search_with_server(&store, "apples", port, None).unwrap();
         assert_eq!(found.len(), 1);
-        assert!(listener.accept().is_err(), "no embedding request may be sent without a model identity");
+        assert!(
+            listener.accept().is_err(),
+            "no embedding request may be sent without a model identity"
+        );
         // Control: with a model identity the same call does connect (and then falls back to lexical).
         let found = search_with_server(&store, "apples", port, Some("m")).unwrap();
         assert_eq!(found.len(), 1);
-        assert!(listener.accept().is_ok(), "the control must reach the listener, or the check above proves nothing");
+        assert!(
+            listener.accept().is_ok(),
+            "the control must reach the listener, or the check above proves nothing"
+        );
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
 
     /// A loopback stand-in for Snowflake's SQL API that "embeds" by hashing words into 64
     /// buckets (so related texts get similar vectors) and records every request body.
-    fn mock_snowflake() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    fn mock_snowflake() -> (
+        u16,
+        std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
         use std::io::{Read, Write};
-        use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let bodies = Arc::new(Mutex::new(Vec::new()));
@@ -1841,26 +2417,50 @@ mod tests {
                     request.extend_from_slice(&buf[..n]);
                     let text = String::from_utf8_lossy(&request).into_owned();
                     if let Some(split) = text.find("\r\n\r\n") {
-                        let length = text[..split].lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length: ").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                        let length = text[..split]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length: ")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
                         if request.len() >= split + 4 + length {
                             break;
                         }
                     }
                 }
                 let text = String::from_utf8_lossy(&request).into_owned();
-                let body: serde_json::Value = text.split("\r\n\r\n").nth(1).and_then(|b| serde_json::from_str(b).ok()).unwrap_or_default();
+                let body: serde_json::Value = text
+                    .split("\r\n\r\n")
+                    .nth(1)
+                    .and_then(|b| serde_json::from_str(b).ok())
+                    .unwrap_or_default();
                 if failing.load(Ordering::SeqCst) {
-                    let _ = stream.write_all(b"HTTP/1.1 500 X\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 500 X\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    );
                     continue;
                 }
                 let mut rows = Vec::new();
                 let count = body["bindings"].as_object().map_or(0, |b| b.len());
                 for i in 1..=count {
-                    let text = body["bindings"][i.to_string()]["value"].as_str().unwrap_or("");
-                    let text = text.strip_prefix("Represent this sentence for searching relevant passages: ").unwrap_or(text);
+                    let text = body["bindings"][i.to_string()]["value"]
+                        .as_str()
+                        .unwrap_or("");
+                    let text = text
+                        .strip_prefix("Represent this sentence for searching relevant passages: ")
+                        .unwrap_or(text);
                     let mut v = vec![0f32; 64];
-                    for word in text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
-                        let bucket = word.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b))) % 64;
+                    for word in text
+                        .to_lowercase()
+                        .split(|c: char| !c.is_alphanumeric())
+                        .filter(|w| !w.is_empty())
+                    {
+                        let bucket = word
+                            .bytes()
+                            .fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)))
+                            % 64;
                         v[bucket as usize] += 1.0;
                     }
                     rows.push(serde_json::json!([serde_json::to_string(&v).unwrap()]));
@@ -1878,7 +2478,20 @@ mod tests {
         use memb_core::{Draft, Form, NodePatch};
         use std::collections::BTreeMap;
         let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let keys = ["MEMB_EMBED_DISABLE", "MEMB_GEMMA_MODEL_DIR", "MEMB_EMBED_PORT", "MEMB_EMBED_MODEL_ID", "MEMB_EMBED_MRL_DIM", "MEMB_SNOWFLAKE_ACCOUNT", "MEMB_SNOWFLAKE_USER", "MEMB_SNOWFLAKE_ROLE", "MEMB_SNOWFLAKE_WAREHOUSE", "MEMB_SNOWFLAKE_MODEL", "MEMB_SNOWFLAKE_KEY", "MEMB_SNOWFLAKE_BASE_URL"];
+        let keys = [
+            "MEMB_EMBED_DISABLE",
+            "MEMB_GEMMA_MODEL_DIR",
+            "MEMB_EMBED_PORT",
+            "MEMB_EMBED_MODEL_ID",
+            "MEMB_EMBED_MRL_DIM",
+            "MEMB_SNOWFLAKE_ACCOUNT",
+            "MEMB_SNOWFLAKE_USER",
+            "MEMB_SNOWFLAKE_ROLE",
+            "MEMB_SNOWFLAKE_WAREHOUSE",
+            "MEMB_SNOWFLAKE_MODEL",
+            "MEMB_SNOWFLAKE_KEY",
+            "MEMB_SNOWFLAKE_BASE_URL",
+        ];
         let saved: Vec<_> = keys.iter().map(|k| (*k, std::env::var_os(k))).collect();
         for k in keys {
             std::env::remove_var(k);
@@ -1887,21 +2500,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let key = root.join("key.p8");
-        std::fs::write(&key, include_str!("../../memb-embed/tests/fixtures/snowflake_test_key.p8")).unwrap();
+        std::fs::write(
+            &key,
+            include_str!("../../memb-embed/tests/fixtures/snowflake_test_key.p8"),
+        )
+        .unwrap();
         let store = Store::open(&root.join("data")).unwrap();
-        let topics = ["scarlet apples", "database locks", "release gate", "windows tasks"];
+        let topics = [
+            "scarlet apples",
+            "database locks",
+            "release gate",
+            "windows tasks",
+        ];
         let mut ids = Vec::new();
+        #[allow(clippy::needless_range_loop)] // i also numbers the filler nodes
         for i in 0..20 {
-            let title = if i < 4 { topics[i].to_string() } else { format!("filler node {i}") };
-            let desc = if i < 4 { format!("all about {}", topics[i]) } else { format!("unrelated filler text number {i}") };
-            ids.push(store.remember(Draft { title, desc, form: Form::Topic, edges: vec![], properties: BTreeMap::new() }).unwrap().id);
+            let title = if i < 4 {
+                topics[i].to_string()
+            } else {
+                format!("filler node {i}")
+            };
+            let desc = if i < 4 {
+                format!("all about {}", topics[i])
+            } else {
+                format!("unrelated filler text number {i}")
+            };
+            ids.push(
+                store
+                    .remember(Draft {
+                        title,
+                        desc,
+                        form: Form::Topic,
+                        edges: vec![],
+                        properties: BTreeMap::new(),
+                    })
+                    .unwrap()
+                    .id,
+            );
         }
         let (port, bodies, fail) = mock_snowflake();
         std::env::set_var("MEMB_SNOWFLAKE_ACCOUNT", "ab14212.ap-southeast-1");
         std::env::set_var("MEMB_SNOWFLAKE_USER", "SOMEONE");
         std::env::set_var("MEMB_SNOWFLAKE_WAREHOUSE", "WH");
         std::env::set_var("MEMB_SNOWFLAKE_KEY", &key);
-        std::env::set_var("MEMB_SNOWFLAKE_BASE_URL", format!("http://127.0.0.1:{port}"));
+        std::env::set_var(
+            "MEMB_SNOWFLAKE_BASE_URL",
+            format!("http://127.0.0.1:{port}"),
+        );
 
         // The first search answers at once from lexical search (one statement, for the query);
         // the 20 nodes (16 + 4) are embedded by the background build in two more statements.
@@ -1909,15 +2554,37 @@ mod tests {
         let _ = search(&store, "scarlet apples").unwrap();
         wait_for_builds();
         let found = search(&store, "scarlet apples").unwrap();
-        assert_eq!(found.first().map(|n| n.id), Some(ids[0]), "the vector match comes first: {found:?}");
+        assert_eq!(
+            found.first().map(|n| n.id),
+            Some(ids[0]),
+            "the vector match comes first: {found:?}"
+        );
         let sent = bodies.lock().unwrap().clone();
         assert_eq!(sent.len(), 3, "query + 2 node batches");
         let query_text = sent[0]["bindings"]["1"]["value"].as_str().unwrap();
-        assert_eq!(query_text, "Represent this sentence for searching relevant passages: scarlet apples", "arctic-embed-m takes the retrieval prefix");
-        assert!(sent[0]["statement"].as_str().unwrap().contains("AI_EMBED('snowflake-arctic-embed-m-v1.5'"));
-        let doc_texts: Vec<&str> = sent[1..].iter().flat_map(|b| b["bindings"].as_object().unwrap().values().map(|v| v["value"].as_str().unwrap())).collect();
+        assert_eq!(
+            query_text, "Represent this sentence for searching relevant passages: scarlet apples",
+            "arctic-embed-m takes the retrieval prefix"
+        );
+        assert!(sent[0]["statement"]
+            .as_str()
+            .unwrap()
+            .contains("AI_EMBED('snowflake-arctic-embed-m-v1.5'"));
+        let doc_texts: Vec<&str> = sent[1..]
+            .iter()
+            .flat_map(|b| {
+                b["bindings"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .map(|v| v["value"].as_str().unwrap())
+            })
+            .collect();
         assert_eq!(doc_texts.len(), 20);
-        assert!(doc_texts.contains(&"scarlet apples: all about scarlet apples"), "documents go out as `title: desc`");
+        assert!(
+            doc_texts.contains(&"scarlet apples: all about scarlet apples"),
+            "documents go out as `title: desc`"
+        );
         // A different query reuses the stored vectors: one statement.
         let (found, fell_back) = search_with_notice(&store, "release gate").unwrap();
         assert_eq!(found.first().map(|n| n.id), Some(ids[2]));
@@ -1927,7 +2594,15 @@ mod tests {
         search(&store, "release gate").unwrap();
         assert_eq!(bodies.lock().unwrap().len(), 4);
         // One edited node: its vector alone is embedded again (query + a batch of one).
-        store.update(ids[3], NodePatch { desc: Some("tasks that run on windows".into()), ..Default::default() }).unwrap();
+        store
+            .update(
+                ids[3],
+                NodePatch {
+                    desc: Some("tasks that run on windows".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         search(&store, "windows tasks").unwrap();
         wait_for_builds();
         let sent = bodies.lock().unwrap().clone();
@@ -1935,23 +2610,43 @@ mod tests {
         assert_eq!(sent[5]["bindings"].as_object().unwrap().len(), 1);
         // The tag names the model and prompt policy, so it never mixes with other vectors.
         let (tag, _) = embed_text("anything", true).unwrap().unwrap();
-        assert_eq!(tag, "snowflake|snowflake-arctic-embed-m-v1.5|prompt:retrieval-prefix-v1");
+        assert_eq!(
+            tag,
+            "snowflake|snowflake-arctic-embed-m-v1.5|prompt:retrieval-prefix-v1"
+        );
         assert!(embed_node("t", "d").unwrap().is_some());
         // When Snowflake fails the answer is still the lexical one.
         fail.store(true, std::sync::atomic::Ordering::SeqCst);
         let (found, fell_back) = search_with_notice(&store, "database locks").unwrap();
-        assert_eq!(found.first().map(|n| n.id), Some(ids[1]), "lexical fallback");
-        assert!(fell_back, "a search answered lexically because the backend failed is flagged");
+        assert_eq!(
+            found.first().map(|n| n.id),
+            Some(ids[1]),
+            "lexical fallback"
+        );
+        assert!(
+            fell_back,
+            "a search answered lexically because the backend failed is flagged"
+        );
         let (_, fell_back) = search_with_notice(&store, "database locks").unwrap();
-        assert!(fell_back, "and so is the next one (no stale flag, no cached vector for this query)");
+        assert!(
+            fell_back,
+            "and so is the next one (no stale flag, no cached vector for this query)"
+        );
         // Disabling embeddings sends nothing to Snowflake.
         fail.store(false, std::sync::atomic::Ordering::SeqCst);
         let before = bodies.lock().unwrap().len();
         std::env::set_var("MEMB_EMBED_DISABLE", "1");
         let (_, fell_back) = search_with_notice(&store, "windows tasks").unwrap();
-        assert!(!fell_back, "embeddings switched off on purpose is what was asked for, not a fallback");
+        assert!(
+            !fell_back,
+            "embeddings switched off on purpose is what was asked for, not a fallback"
+        );
         std::env::remove_var("MEMB_EMBED_DISABLE");
-        assert_eq!(bodies.lock().unwrap().len(), before, "disabled means disabled");
+        assert_eq!(
+            bodies.lock().unwrap().len(),
+            before,
+            "disabled means disabled"
+        );
         // A partial setup is an error from the embedding functions, not a silent fallback.
         std::env::remove_var("MEMB_SNOWFLAKE_USER");
         assert!(embed_text("x", true).is_err());
@@ -1969,7 +2664,13 @@ mod tests {
     #[test]
     fn embed_text_is_none_without_a_usable_backend_and_rejects_a_bad_truncation() {
         let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let keys = ["MEMB_EMBED_DISABLE", "MEMB_GEMMA_MODEL_DIR", "MEMB_EMBED_PORT", "MEMB_EMBED_MODEL_ID", "MEMB_EMBED_MRL_DIM"];
+        let keys = [
+            "MEMB_EMBED_DISABLE",
+            "MEMB_GEMMA_MODEL_DIR",
+            "MEMB_EMBED_PORT",
+            "MEMB_EMBED_MODEL_ID",
+            "MEMB_EMBED_MRL_DIM",
+        ];
         let saved: Vec<_> = keys.iter().map(|k| (*k, std::env::var_os(k))).collect();
         for k in keys {
             std::env::remove_var(k);
@@ -2008,30 +2709,63 @@ mod tests {
             .join(format!("hot-100-{}", std::process::id()));
         assert!(!root.exists());
         let store = Store::open(&root).unwrap();
-        let draft = |title: String, desc: String| Draft { title, desc, form: Form::Topic, edges: vec![], properties: BTreeMap::new() };
-        let target = store.remember(draft("scarlet apples".into(), "fresh red fruit from the orchard".into())).unwrap();
+        let draft = |title: String, desc: String| Draft {
+            title,
+            desc,
+            form: Form::Topic,
+            edges: vec![],
+            properties: BTreeMap::new(),
+        };
+        let target = store
+            .remember(draft(
+                "scarlet apples".into(),
+                "fresh red fruit from the orchard".into(),
+            ))
+            .unwrap();
         for i in 0..99 {
-            store.remember(draft(format!("database lock node {i}"), format!("how write lock number {i} is taken and released by the store"))).unwrap();
+            store
+                .remember(draft(
+                    format!("database lock node {i}"),
+                    format!("how write lock number {i} is taken and released by the store"),
+                ))
+                .unwrap();
         }
         // The model load is not what is measured here (a hook or the MCP server pays it elsewhere).
         let started = Instant::now();
         gemma_embed(&directory, "warm up", true).unwrap();
-        eprintln!("T036 model load + first query embedding: {:?}", started.elapsed());
+        eprintln!(
+            "T036 model load + first query embedding: {:?}",
+            started.elapsed()
+        );
 
         set_background_build(true);
         let started = Instant::now();
         let first = search_with_gemma(&store, "bright red apple", directory.clone()).unwrap();
         let first_took = started.elapsed();
         eprintln!("T036 first search (index missing, 100 nodes): {first_took:?}, {} results, build running: {}", first.len(), builds_in_progress().lock().unwrap().len() == 1);
-        assert!(first_took < std::time::Duration::from_secs(1), "the first search must not wait for the build: {first_took:?}");
+        assert!(
+            first_took < std::time::Duration::from_secs(1),
+            "the first search must not wait for the build: {first_took:?}"
+        );
         let started = Instant::now();
         wait_for_builds_within(600);
-        eprintln!("T036 background build of 100 nodes: {:?}", started.elapsed());
+        eprintln!(
+            "T036 background build of 100 nodes: {:?}",
+            started.elapsed()
+        );
         set_background_build(false);
         let started = Instant::now();
         let after = search_with_gemma(&store, "bright red apple", directory).unwrap();
-        eprintln!("T036 search after the build: {:?}, first result id {} (target {})", started.elapsed(), after[0].id, target.id);
-        assert_eq!(after[0].id, target.id, "the vector match comes first once the index is complete");
+        eprintln!(
+            "T036 search after the build: {:?}, first result id {} (target {})",
+            started.elapsed(),
+            after[0].id,
+            target.id
+        );
+        assert_eq!(
+            after[0].id, target.id,
+            "the vector match comes first once the index is complete"
+        );
         drop(store);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -2073,9 +2807,9 @@ mod tests {
         // The cached document vector must have the configured Matryoshka width
         // (MEMB_EMBED_MRL_DIM, default full 768) and live under a size-specific identity.
         let mrl = memb_embed::mrl_dim_from_env().unwrap();
-        let (tag, _) = memb_embed::gemma::GemmaEmbedder::new(
-            std::path::PathBuf::from(std::env::var_os("MEMB_TEST_GEMMA_DIR").unwrap()),
-        )
+        let (tag, _) = memb_embed::gemma::GemmaEmbedder::new(std::path::PathBuf::from(
+            std::env::var_os("MEMB_TEST_GEMMA_DIR").unwrap(),
+        ))
         .embed_tagged("x", true)
         .unwrap();
         let tag = memb_embed::mrl_tag(&tag, mrl);
@@ -2316,31 +3050,76 @@ mod tests {
     /// from the environment (set by `[retrieval]` in config.toml) and fall back to the defaults.
     #[test]
     fn nodes_below_the_score_floor_are_dropped_and_top_k_limits_the_seeds() {
-        let dir = std::env::temp_dir().join(format!("memb-rag-floor-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!(
+            "memb-rag-floor-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         let store = Store::open(&dir).unwrap();
         // Cosine against the query (1, 0) is the first component of a unit vector.
         let make = |title: &str, cosine: f32| {
             let node = store
-                .remember(Draft { title: title.into(), desc: "synthetic".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() })
+                .remember(Draft {
+                    title: title.into(),
+                    desc: "synthetic".into(),
+                    form: Form::Topic,
+                    edges: vec![],
+                    properties: BTreeMap::new(),
+                })
                 .unwrap();
-            (node.id, QuantizedVec::from_f32(&[cosine, (1.0 - cosine * cosine).sqrt()]))
+            (
+                node.id,
+                QuantizedVec::from_f32(&[cosine, (1.0 - cosine * cosine).sqrt()]),
+            )
         };
-        let index = vec![make("near", 0.9), make("middle", 0.5), make("weak", 0.3), make("far", 0.1)];
+        let index = vec![
+            make("near", 0.9),
+            make("middle", 0.5),
+            make("weak", 0.3),
+            make("far", 0.1),
+        ];
         let q = QuantizedVec::from_f32(&[1.0, 0.0]);
         let ids = |found: Vec<Node>| found.into_iter().map(|n| n.id).collect::<Vec<_>>();
-        let run = |k: usize, f: f32| ids(fuse_with(&store, "zzqq", Some(&q), &index, false, k, f).unwrap());
-        assert_eq!(parse_params(None, None, Backend::Gemma), (DEFAULT_TOP_K, GEMMA_SCORE_FLOOR));
+        let run = |k: usize, f: f32| {
+            ids(fuse_with(&store, "zzqq", Some(&q), &index, false, k, f).unwrap())
+        };
+        assert_eq!(
+            parse_params(None, None, Backend::Gemma),
+            (DEFAULT_TOP_K, GEMMA_SCORE_FLOOR)
+        );
         let (k, f) = parse_params(Some("7"), Some("0.42"), Backend::Gemma);
         assert_eq!((k, f), (7, 0.42));
         for junk in [("0", "banana"), ("99", "2.5"), ("-1", "")] {
-            assert_eq!(parse_params(Some(junk.0), Some(junk.1), Backend::Gemma), (DEFAULT_TOP_K, GEMMA_SCORE_FLOOR), "{junk:?}");
+            assert_eq!(
+                parse_params(Some(junk.0), Some(junk.1), Backend::Gemma),
+                (DEFAULT_TOP_K, GEMMA_SCORE_FLOOR),
+                "{junk:?}"
+            );
         }
         let default = run(DEFAULT_TOP_K, GEMMA_SCORE_FLOOR);
-        let expected: Vec<u64> = index.iter().filter(|(_, v)| q.cosine(v) > GEMMA_SCORE_FLOOR).map(|(id, _)| *id).collect();
+        let expected: Vec<u64> = index
+            .iter()
+            .filter(|(_, v)| q.cosine(v) > GEMMA_SCORE_FLOOR)
+            .map(|(id, _)| *id)
+            .collect();
         assert_eq!(default, expected, "the default floor decides");
-        assert!(!default.contains(&index[3].0), "a node at 0.1 is below every floor");
-        assert_eq!(run(5, 0.6), vec![index[0].0], "0.5 and 0.3 fall below a 0.6 floor");
-        assert_eq!(run(5, 0.4), vec![index[0].0, index[1].0], "0.3 falls below a 0.4 floor");
+        assert!(
+            !default.contains(&index[3].0),
+            "a node at 0.1 is below every floor"
+        );
+        assert_eq!(
+            run(5, 0.6),
+            vec![index[0].0],
+            "0.5 and 0.3 fall below a 0.6 floor"
+        );
+        assert_eq!(
+            run(5, 0.4),
+            vec![index[0].0, index[1].0],
+            "0.3 falls below a 0.4 floor"
+        );
         assert!(run(5, 0.95).is_empty(), "nothing clears 0.95");
         assert_eq!(run(2, 0.0).len(), 2, "top_k = 2 keeps two seeds");
         drop(store);
@@ -2352,30 +3131,94 @@ mod tests {
     #[test]
     fn the_default_score_floor_follows_the_backend_and_an_explicit_setting_overrides_it() {
         assert_eq!(default_score_floor(Backend::Gemma), 0.60);
-        assert_eq!(default_score_floor(Backend::Snowflake), SNOWFLAKE_SCORE_FLOOR);
+        assert_eq!(
+            default_score_floor(Backend::Snowflake),
+            SNOWFLAKE_SCORE_FLOOR
+        );
         // The measured Snowflake scores (right nodes 0.239 to 0.577) mean the local floor would
         // drop all of its vector hits: the two defaults must stay different.
-        assert!(default_score_floor(Backend::Snowflake) < 0.239 + 0.05 && default_score_floor(Backend::Snowflake) < default_score_floor(Backend::Gemma));
+        assert!(
+            default_score_floor(Backend::Snowflake) < 0.239 + 0.05
+                && default_score_floor(Backend::Snowflake) < default_score_floor(Backend::Gemma)
+        );
         assert_eq!(default_score_floor(Backend::Loopback), LOOPBACK_SCORE_FLOOR);
         // Only vectors of an unknown origin fall back to the permissive floor.
         assert_eq!(default_score_floor(Backend::Other), UNMEASURED_SCORE_FLOOR);
-        assert!(UNMEASURED_SCORE_FLOOR <= GEMMA_SCORE_FLOOR, "an unmeasured backend is never stricter than the measured local one");
-        assert!(default_score_floor(Backend::Loopback) <= 0.206 + 0.05, "right nodes of the measured loopback server score from 0.206");
-        for backend in [Backend::Gemma, Backend::Snowflake, Backend::Loopback, Backend::Other] {
-            assert_eq!(parse_params(None, None, backend).1, default_score_floor(backend));
-            assert_eq!(parse_params(None, Some("0.33"), backend).1, 0.33, "an explicit floor wins for {backend:?}");
-            assert_eq!(parse_params(None, Some("nonsense"), backend).1, default_score_floor(backend), "a junk floor falls back to the backend default");
+        const {
+            assert!(
+                UNMEASURED_SCORE_FLOOR <= GEMMA_SCORE_FLOOR,
+                "an unmeasured backend is never stricter than the measured local one"
+            );
+        }
+        assert!(
+            default_score_floor(Backend::Loopback) <= 0.206 + 0.05,
+            "right nodes of the measured loopback server score from 0.206"
+        );
+        for backend in [
+            Backend::Gemma,
+            Backend::Snowflake,
+            Backend::Loopback,
+            Backend::Other,
+        ] {
+            assert_eq!(
+                parse_params(None, None, backend).1,
+                default_score_floor(backend)
+            );
+            assert_eq!(
+                parse_params(None, Some("0.33"), backend).1,
+                0.33,
+                "an explicit floor wins for {backend:?}"
+            );
+            assert_eq!(
+                parse_params(None, Some("nonsense"), backend).1,
+                default_score_floor(backend),
+                "a junk floor falls back to the backend default"
+            );
         }
         // A vector whose cosine is 0.5 survives an unmeasured backend and not the local one.
-        let dir = std::env::temp_dir().join(format!("memb-rag-floor-backend-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!(
+            "memb-rag-floor-backend-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         let store = Store::open(&dir).unwrap();
-        let node = store.remember(Draft { title: "middling".into(), desc: "synthetic".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() }).unwrap();
-        let index = vec![(node.id, QuantizedVec::from_f32(&[0.5, (1.0f32 - 0.25).sqrt()]))];
+        let node = store
+            .remember(Draft {
+                title: "middling".into(),
+                desc: "synthetic".into(),
+                form: Form::Topic,
+                edges: vec![],
+                properties: BTreeMap::new(),
+            })
+            .unwrap();
+        let index = vec![(
+            node.id,
+            QuantizedVec::from_f32(&[0.5, (1.0f32 - 0.25).sqrt()]),
+        )];
         let q = QuantizedVec::from_f32(&[1.0, 0.0]);
-        let kept = |floor: f32| fuse_with(&store, "zzqq", Some(&q), &index, false, 5, floor).unwrap().len();
-        assert_eq!(kept(default_score_floor(Backend::Gemma)), 0, "0.5 is below the local floor");
-        assert_eq!(kept(default_score_floor(Backend::Loopback)), 1, "0.5 is above the loopback floor");
-        assert_eq!(kept(default_score_floor(Backend::Other)), 1, "0.5 is above the permissive unmeasured floor");
+        let kept = |floor: f32| {
+            fuse_with(&store, "zzqq", Some(&q), &index, false, 5, floor)
+                .unwrap()
+                .len()
+        };
+        assert_eq!(
+            kept(default_score_floor(Backend::Gemma)),
+            0,
+            "0.5 is below the local floor"
+        );
+        assert_eq!(
+            kept(default_score_floor(Backend::Loopback)),
+            1,
+            "0.5 is above the loopback floor"
+        );
+        assert_eq!(
+            kept(default_score_floor(Backend::Other)),
+            1,
+            "0.5 is above the permissive unmeasured floor"
+        );
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2424,7 +3267,13 @@ mod tests {
     // ---- T067: edge-aware search ------------------------------------------------------------
 
     fn edge_draft(title: &str, desc: &str, form: Form, targets: &[u64]) -> Draft {
-        Draft { title: title.into(), desc: desc.into(), form, edges: memb_core::edges_to(targets), properties: BTreeMap::new() }
+        Draft {
+            title: title.into(),
+            desc: desc.into(),
+            form,
+            edges: memb_core::edges_to(targets),
+            properties: BTreeMap::new(),
+        }
     }
 
     fn ids(nodes: &[Node]) -> Vec<u64> {
@@ -2436,12 +3285,49 @@ mod tests {
         let store = store_with_nodes("edges-off", 12);
         let v = QuantizedVec::from_f32(&[1.0, 0.0]);
         let hot: Vec<(u64, QuantizedVec)> = Vec::new();
-        for query in ["subject 3", "description of node 5", "topic root", "nothing matches this at all", "node"] {
-            let plain = hybrid_search_with(&store, query, Some(&v), &hot, 5, 0.6, &FusionParams::default()).unwrap();
-            let off = hybrid_search_edges(&store, query, Some(&v), &hot, 5, 0.6, &FusionParams::default(), &EdgeSearch::off()).unwrap();
+        for query in [
+            "subject 3",
+            "description of node 5",
+            "topic root",
+            "nothing matches this at all",
+            "node",
+        ] {
+            let plain = hybrid_search_with(
+                &store,
+                query,
+                Some(&v),
+                &hot,
+                5,
+                0.6,
+                &FusionParams::default(),
+            )
+            .unwrap();
+            let off = hybrid_search_edges(
+                &store,
+                query,
+                Some(&v),
+                &hot,
+                5,
+                0.6,
+                &FusionParams::default(),
+                &EdgeSearch::off(),
+            )
+            .unwrap();
             assert_eq!(ids(&plain), ids(&off), "{query}");
-            let lexical = hybrid_search_with(&store, query, None, &hot, 5, 0.6, &FusionParams::default()).unwrap();
-            let lexical_off = hybrid_search_edges(&store, query, None, &hot, 5, 0.6, &FusionParams::default(), &EdgeSearch::off()).unwrap();
+            let lexical =
+                hybrid_search_with(&store, query, None, &hot, 5, 0.6, &FusionParams::default())
+                    .unwrap();
+            let lexical_off = hybrid_search_edges(
+                &store,
+                query,
+                None,
+                &hot,
+                5,
+                0.6,
+                &FusionParams::default(),
+                &EdgeSearch::off(),
+            )
+            .unwrap();
             assert_eq!(ids(&lexical), ids(&lexical_off), "{query} (keyword only)");
         }
     }
@@ -2449,19 +3335,78 @@ mod tests {
     #[test]
     fn the_boost_lifts_the_fact_a_claim_points_at_and_never_the_claim_a_fact_is_cited_by() {
         let store = store_with_nodes("edges-boost", 0);
-        let topic = store.load_all_nodes().unwrap().keys().next().copied().unwrap();
+        let topic = store
+            .load_all_nodes()
+            .unwrap()
+            .keys()
+            .next()
+            .copied()
+            .unwrap();
         // Two facts that match the query equally; the claim that matches strongly cites the second.
-        let twin_a = store.remember(edge_draft("queue timeout rule", "the queue timeout is thirty seconds", Form::Fact, &[topic])).unwrap();
-        let twin_b = store.remember(edge_draft("queue timeout rule", "the queue timeout is thirty seconds", Form::Fact, &[topic])).unwrap();
-        let claim = store.remember(edge_draft("queue timeout measured", "the queue timeout measured at thirty seconds in march", Form::Claim, &[twin_b.id])).unwrap();
+        let twin_a = store
+            .remember(edge_draft(
+                "queue timeout rule",
+                "the queue timeout is thirty seconds",
+                Form::Fact,
+                &[topic],
+            ))
+            .unwrap();
+        let twin_b = store
+            .remember(edge_draft(
+                "queue timeout rule",
+                "the queue timeout is thirty seconds",
+                Form::Fact,
+                &[topic],
+            ))
+            .unwrap();
+        let claim = store
+            .remember(edge_draft(
+                "queue timeout measured",
+                "the queue timeout measured at thirty seconds in march",
+                Form::Claim,
+                &[twin_b.id],
+            ))
+            .unwrap();
         let none = EdgeSearch::off();
-        let boosted = EdgeSearch { boost: 0.3, fill: 0.0, text: false };
+        let boosted = EdgeSearch {
+            boost: 0.3,
+            fill: 0.0,
+            text: false,
+        };
         let query = "the queue timeout is thirty seconds";
-        let before = hybrid_search_edges(&store, query, None, &[], 2, 0.6, &FusionParams::default(), &none).unwrap();
-        let after = hybrid_search_edges(&store, query, None, &[], 2, 0.6, &FusionParams::default(), &boosted).unwrap();
+        let before = hybrid_search_edges(
+            &store,
+            query,
+            None,
+            &[],
+            2,
+            0.6,
+            &FusionParams::default(),
+            &none,
+        )
+        .unwrap();
+        let after = hybrid_search_edges(
+            &store,
+            query,
+            None,
+            &[],
+            2,
+            0.6,
+            &FusionParams::default(),
+            &boosted,
+        )
+        .unwrap();
         let rank_of = |list: &[Node], id: u64| list.iter().position(|n| n.id == id);
-        assert!(rank_of(&before, twin_a.id) < rank_of(&before, twin_b.id), "equal scores: the lower id first: {:?}", ids(&before));
-        assert!(rank_of(&after, twin_b.id) < rank_of(&after, twin_a.id), "the fact the claim points at passed the twin: {:?}", ids(&after));
+        assert!(
+            rank_of(&before, twin_a.id) < rank_of(&before, twin_b.id),
+            "equal scores: the lower id first: {:?}",
+            ids(&before)
+        );
+        assert!(
+            rank_of(&after, twin_b.id) < rank_of(&after, twin_a.id),
+            "the fact the claim points at passed the twin: {:?}",
+            ids(&after)
+        );
         assert!(ids(&after).contains(&claim.id), "the claim is still listed");
         // A fact does not pass score to the claims that cite it: the claim keeps its rank.
         let scores = |list: &[Node]| rank_of(list, claim.id);
@@ -2469,37 +3414,152 @@ mod tests {
     }
 
     #[test]
-    fn the_fill_lists_a_neighbour_the_old_expansion_never_reaches_and_keeps_the_parent_fact_first() {
+    fn the_fill_lists_a_neighbour_the_old_expansion_never_reaches_and_keeps_the_parent_fact_first()
+    {
         let store = store_with_nodes("edges-fill", 0);
-        let topic = store.load_all_nodes().unwrap().keys().next().copied().unwrap();
-        let fact = store.remember(edge_draft("redb is the store", "an embedded database file holds every node", Form::Fact, &[topic])).unwrap();
-        let claim = store.remember(edge_draft("march benchmark", "reads of the embedded database file were fast", Form::Claim, &[fact.id])).unwrap();
+        let topic = store
+            .load_all_nodes()
+            .unwrap()
+            .keys()
+            .next()
+            .copied()
+            .unwrap();
+        let fact = store
+            .remember(edge_draft(
+                "redb is the store",
+                "an embedded database file holds every node",
+                Form::Fact,
+                &[topic],
+            ))
+            .unwrap();
+        let claim = store
+            .remember(edge_draft(
+                "march benchmark",
+                "reads of the embedded database file were fast",
+                Form::Claim,
+                &[fact.id],
+            ))
+            .unwrap();
         let query = "embedded database file";
-        let off = hybrid_search_edges(&store, query, None, &[], 5, 0.6, &FusionParams::default(), &EdgeSearch::off()).unwrap();
-        assert!(!ids(&off).contains(&topic), "today's expansion never adds the topic: {:?}", ids(&off));
-        let filled = EdgeSearch { boost: 0.0, fill: 0.5, text: false };
-        let on = hybrid_search_edges(&store, query, None, &[], 5, 0.6, &FusionParams::default(), &filled).unwrap();
-        assert!(ids(&on).contains(&topic), "the topic is one edge from the candidates: {:?}", ids(&on));
+        let off = hybrid_search_edges(
+            &store,
+            query,
+            None,
+            &[],
+            5,
+            0.6,
+            &FusionParams::default(),
+            &EdgeSearch::off(),
+        )
+        .unwrap();
+        assert!(
+            !ids(&off).contains(&topic),
+            "today's expansion never adds the topic: {:?}",
+            ids(&off)
+        );
+        let filled = EdgeSearch {
+            boost: 0.0,
+            fill: 0.5,
+            text: false,
+        };
+        let on = hybrid_search_edges(
+            &store,
+            query,
+            None,
+            &[],
+            5,
+            0.6,
+            &FusionParams::default(),
+            &filled,
+        )
+        .unwrap();
+        assert!(
+            ids(&on).contains(&topic),
+            "the topic is one edge from the candidates: {:?}",
+            ids(&on)
+        );
         assert!(ids(&on).contains(&fact.id) && ids(&on).contains(&claim.id));
         // A claim is the only seed: its parent fact is the first node after it, ahead of the fill.
-        let one = hybrid_search_edges(&store, "march benchmark", None, &[], 1, 0.6, &FusionParams::default(), &filled).unwrap();
+        let one = hybrid_search_edges(
+            &store,
+            "march benchmark",
+            None,
+            &[],
+            1,
+            0.6,
+            &FusionParams::default(),
+            &filled,
+        )
+        .unwrap();
         assert_eq!(ids(&one)[..2], [claim.id, fact.id], "{:?}", ids(&one));
     }
 
     #[test]
     fn the_words_of_a_nodes_own_edges_make_it_findable_without_storing_them() {
         let store = store_with_nodes("edges-text", 0);
-        let topic = store.load_all_nodes().unwrap().keys().next().copied().unwrap();
+        let topic = store
+            .load_all_nodes()
+            .unwrap()
+            .keys()
+            .next()
+            .copied()
+            .unwrap();
         let nodes = store.load_all_nodes().unwrap();
         assert_eq!(nodes[&topic].title, "topic");
-        let titled = store.remember(edge_draft("Billing service", "handles invoices", Form::Topic, &[])).unwrap();
-        let fact = store.remember(edge_draft("retries use backoff", "failed calls wait longer each time", Form::Fact, &[titled.id])).unwrap();
-        let off = hybrid_search_edges(&store, "Billing service", None, &[], 5, 0.6, &FusionParams::default(), &EdgeSearch::off()).unwrap();
-        let text_only = EdgeSearch { boost: 0.0, fill: 0.0, text: true };
-        let on = hybrid_search_edges(&store, "billing", None, &[], 5, 0.6, &FusionParams::default(), &text_only).unwrap();
-        assert!(ids(&on).contains(&fact.id), "the fact says `about Billing service` in the index: {:?}", ids(&on));
+        let titled = store
+            .remember(edge_draft(
+                "Billing service",
+                "handles invoices",
+                Form::Topic,
+                &[],
+            ))
+            .unwrap();
+        let fact = store
+            .remember(edge_draft(
+                "retries use backoff",
+                "failed calls wait longer each time",
+                Form::Fact,
+                &[titled.id],
+            ))
+            .unwrap();
+        let off = hybrid_search_edges(
+            &store,
+            "Billing service",
+            None,
+            &[],
+            5,
+            0.6,
+            &FusionParams::default(),
+            &EdgeSearch::off(),
+        )
+        .unwrap();
+        let text_only = EdgeSearch {
+            boost: 0.0,
+            fill: 0.0,
+            text: true,
+        };
+        let on = hybrid_search_edges(
+            &store,
+            "billing",
+            None,
+            &[],
+            5,
+            0.6,
+            &FusionParams::default(),
+            &text_only,
+        )
+        .unwrap();
+        assert!(
+            ids(&on).contains(&fact.id),
+            "the fact says `about Billing service` in the index: {:?}",
+            ids(&on)
+        );
         assert!(!ids(&off).is_empty());
-        assert_eq!(store.load_all_nodes().unwrap()[&fact.id].desc, "failed calls wait longer each time", "nothing is written to the node");
+        assert_eq!(
+            store.load_all_nodes().unwrap()[&fact.id].desc,
+            "failed calls wait longer each time",
+            "nothing is written to the node"
+        );
     }
 
     #[test]
@@ -2508,29 +3568,56 @@ mod tests {
         let all = store.load_all_nodes().unwrap();
         let first = edges::adjacency(&store, &all, store.kb_version().ok());
         let again = edges::adjacency(&store, &all, store.kb_version().ok());
-        assert!(std::sync::Arc::ptr_eq(&first, &again), "the same version shares one adjacency");
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &again),
+            "the same version shares one adjacency"
+        );
         let topic = *all.keys().next().unwrap();
-        store.remember(edge_draft("another", "one more node", Form::Fact, &[topic])).unwrap();
+        store
+            .remember(edge_draft("another", "one more node", Form::Fact, &[topic]))
+            .unwrap();
         let all = store.load_all_nodes().unwrap();
         let rebuilt = edges::adjacency(&store, &all, store.kb_version().ok());
-        assert!(!std::sync::Arc::ptr_eq(&first, &rebuilt), "a new node moved the version");
-        assert_eq!(rebuilt.neighbours(topic).len(), 4, "the topic is joined to its four facts");
+        assert!(
+            !std::sync::Arc::ptr_eq(&first, &rebuilt),
+            "a new node moved the version"
+        );
+        assert_eq!(
+            rebuilt.neighbours(topic).len(),
+            4,
+            "the topic is joined to its four facts"
+        );
     }
 
     #[test]
-    fn a_write_between_reading_the_version_and_loading_the_nodes_never_leaves_old_edges_under_the_new_version() {
+    fn a_write_between_reading_the_version_and_loading_the_nodes_never_leaves_old_edges_under_the_new_version(
+    ) {
         let store = store_with_nodes("edges-adjacency-race", 2);
         let topic = *store.load_all_nodes().unwrap().keys().next().unwrap();
         // The order fuse_edges uses: version first ...
         let version_before = store.kb_version().ok();
         // ... a concurrent writer lands a node ...
-        let added = store.remember(edge_draft("raced", "written between the two reads", Form::Fact, &[topic])).unwrap();
+        let added = store
+            .remember(edge_draft(
+                "raced",
+                "written between the two reads",
+                Form::Fact,
+                &[topic],
+            ))
+            .unwrap();
         // ... then the nodes are loaded (they already hold the write) and cached under the OLD version.
         let all = store.load_all_nodes().unwrap();
         let stale_key = edges::adjacency(&store, &all, version_before);
-        assert!(stale_key.neighbours(topic).contains(&added.id), "newer nodes under an older version are harmless");
+        assert!(
+            stale_key.neighbours(topic).contains(&added.id),
+            "newer nodes under an older version are harmless"
+        );
         // The next search reads the new version, misses the cache and rebuilds from fresh nodes.
-        assert_ne!(store.kb_version().ok(), version_before, "the write moved the version");
+        assert_ne!(
+            store.kb_version().ok(),
+            version_before,
+            "the write moved the version"
+        );
         let all = store.load_all_nodes().unwrap();
         let next = edges::adjacency(&store, &all, store.kb_version().ok());
         assert!(!std::sync::Arc::ptr_eq(&stale_key, &next));
@@ -2566,34 +3653,77 @@ mod tests {
             })
         };
         // An older program (or an earlier version) built the plain set: 1 topic and 10 facts.
-        let (plain, _) = hot_set(&store, tag, |n| Some(fake_vector(&memb_embed::document_text(&n.title, &n.desc)))).unwrap().unwrap();
+        let (plain, _) = hot_set(&store, tag, |n| {
+            Some(fake_vector(&memb_embed::document_text(&n.title, &n.desc)))
+        })
+        .unwrap()
+        .unwrap();
         assert_eq!(plain.len(), 11);
 
         // The edge recipe has no set of its own. The ten facts changed text (they gained `about
         // topic`), the topic did not: the search ranks with all 11 vectors, the ten stale ones
         // standing in, and embeds nothing itself.
         match hot_set_nowait_with(&store, tag, TextRecipe::Edges, embed.clone()).unwrap() {
-            HotAnswer::Partial { vectors, embedded, total, building } => {
-                assert_eq!((vectors.len(), embedded, total, building), (11, 1, 11, false), "stale vectors keep the facts reachable");
+            HotAnswer::Partial {
+                vectors,
+                embedded,
+                total,
+                building,
+            } => {
+                assert_eq!(
+                    (vectors.len(), embedded, total, building),
+                    (11, 1, 11, false),
+                    "stale vectors keep the facts reachable"
+                );
             }
-            HotAnswer::Complete(..) => panic!("the facts have new text, the set cannot be complete"),
+            HotAnswer::Complete(..) => {
+                panic!("the facts have new text, the set cannot be complete")
+            }
         }
         assert_eq!(calls.load(Ordering::SeqCst), 0, "a search never embeds");
 
         // The build embeds exactly the ten facts, with their edge words in the description.
-        let (hot, source) = hot_set_batch_with(&store, tag, TextRecipe::Edges, |nodes| embed(nodes)).unwrap().unwrap();
+        let (hot, source) =
+            hot_set_batch_with(&store, tag, TextRecipe::Edges, |nodes| embed(nodes))
+                .unwrap()
+                .unwrap();
         assert_eq!(source, HotSource::Rebuilt { embedded: 10 });
         assert_eq!(hot.len(), 11);
         assert_eq!(calls.load(Ordering::SeqCst), 10);
-        assert!(seen.lock().unwrap().iter().all(|d| d.ends_with("about topic")), "{:?}", seen.lock().unwrap());
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .all(|d| d.ends_with("about topic")),
+            "{:?}",
+            seen.lock().unwrap()
+        );
 
         // The plain set is untouched: the older program still finds its row and embeds nothing.
         let (again, source) = hot_set(&store, tag, |_| None).unwrap().unwrap();
         assert_eq!(again.len(), 11);
-        assert!(matches!(source, HotSource::Memory | HotSource::Disk), "{source:?}");
-        assert!(store.with_db(|db| memb_embed::read_hot_set(db, tag)).unwrap().is_some(), "the plain row is still there");
-        assert!(store.with_db(|db| memb_embed::read_hot_set(db, &TextRecipe::Edges.row_tag(tag))).unwrap().is_some(), "the edge row is stored under its own tag");
-        assert!(matches!(hot_set_nowait_with(&store, tag, TextRecipe::Edges, embed).unwrap(), HotAnswer::Complete(..)));
+        assert!(
+            matches!(source, HotSource::Memory | HotSource::Disk),
+            "{source:?}"
+        );
+        assert!(
+            store
+                .with_db(|db| memb_embed::read_hot_set(db, tag))
+                .unwrap()
+                .is_some(),
+            "the plain row is still there"
+        );
+        assert!(
+            store
+                .with_db(|db| memb_embed::read_hot_set(db, &TextRecipe::Edges.row_tag(tag)))
+                .unwrap()
+                .is_some(),
+            "the edge row is stored under its own tag"
+        );
+        assert!(matches!(
+            hot_set_nowait_with(&store, tag, TextRecipe::Edges, embed).unwrap(),
+            HotAnswer::Complete(..)
+        ));
     }
 
     #[test]
@@ -2606,15 +3736,40 @@ mod tests {
         let counting = |calls: std::sync::Arc<AtomicUsize>| {
             move |nodes: &[&Node]| {
                 calls.fetch_add(nodes.len(), Ordering::SeqCst);
-                Some(nodes.iter().map(|n| fake_vector(&memb_embed::document_text(&n.title, &n.desc))).collect::<Vec<_>>())
+                Some(
+                    nodes
+                        .iter()
+                        .map(|n| fake_vector(&memb_embed::document_text(&n.title, &n.desc)))
+                        .collect::<Vec<_>>(),
+                )
             }
         };
-        hot_set_batch_with(&store, tag, TextRecipe::Edges, counting(calls.clone())).unwrap().unwrap();
-        assert_eq!(calls.swap(0, Ordering::SeqCst), 7, "the first build embeds the topic and six facts");
+        hot_set_batch_with(&store, tag, TextRecipe::Edges, counting(calls.clone()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            calls.swap(0, Ordering::SeqCst),
+            7,
+            "the first build embeds the topic and six facts"
+        );
         let topic = *store.load_all_nodes().unwrap().keys().next().unwrap();
-        store.update(topic, memb_core::NodePatch { title: Some("storage layer".into()), ..Default::default() }).unwrap();
-        hot_set_batch_with(&store, tag, TextRecipe::Edges, counting(calls.clone())).unwrap().unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 7, "the topic's own text changed and each of the six facts now says `about storage layer`");
+        store
+            .update(
+                topic,
+                memb_core::NodePatch {
+                    title: Some("storage layer".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        hot_set_batch_with(&store, tag, TextRecipe::Edges, counting(calls.clone()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            7,
+            "the topic's own text changed and each of the six facts now says `about storage layer`"
+        );
     }
 }
 
@@ -2627,7 +3782,12 @@ mod signal_tests {
         let clean = Signals::default();
         assert!(!clean.partial());
         assert!(clean.degraded().is_empty());
-        let all = Signals { embed_offline: true, embed_pending: true, edges_capped: true, claims_capped: true };
+        let all = Signals {
+            embed_offline: true,
+            embed_pending: true,
+            edges_capped: true,
+            claims_capped: true,
+        };
         assert!(all.partial());
         assert_eq!(all.degraded(), Signals::NAMES.to_vec());
         for (i, name) in Signals::NAMES.iter().enumerate() {
@@ -2646,10 +3806,24 @@ mod signal_tests {
     #[test]
     fn a_report_starts_clean_each_time_and_reports_the_fallback_flag() {
         let _guard = TEST_ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("memb-rag-signals-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!(
+            "memb-rag-signals-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir).unwrap();
-        let saved: Vec<_> = ["MEMB_EMBED_DISABLE", "MEMB_GEMMA_MODEL_DIR", "MEMB_EMBED_PORT"].iter().map(|n| (n, std::env::var_os(n))).collect();
+        let saved: Vec<_> = [
+            "MEMB_EMBED_DISABLE",
+            "MEMB_GEMMA_MODEL_DIR",
+            "MEMB_EMBED_PORT",
+        ]
+        .iter()
+        .map(|n| (n, std::env::var_os(n)))
+        .collect();
         // a flag left over from an earlier search on this thread must not leak into the next report
         raise(|s| s.embed_pending = true);
         std::env::set_var("MEMB_EMBED_DISABLE", "1");
@@ -2660,7 +3834,7 @@ mod signal_tests {
         std::env::set_var("MEMB_GEMMA_MODEL_DIR", dir.join("no-such-folder"));
         let (_, signals) = search_report(&store, "anything").unwrap();
         assert_eq!(signals.degraded(), vec!["embed_offline"]);
-        assert_eq!(search_with_notice(&store, "anything").unwrap().1, true);
+        assert!(search_with_notice(&store, "anything").unwrap().1);
         for (n, v) in saved {
             match v {
                 Some(v) => std::env::set_var(n, v),
@@ -2673,28 +3847,81 @@ mod signal_tests {
     #[test]
     fn the_trace_names_the_nodes_that_matched_on_their_own_text_and_leaves_the_listing_alone() {
         let _guard = TEST_ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("memb-rag-trace-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!(
+            "memb-rag-trace-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir).unwrap();
         let saved = std::env::var_os("MEMB_EMBED_DISABLE");
         std::env::set_var("MEMB_EMBED_DISABLE", "1");
-        let draft = |title: &str, desc: &str, form: memb_core::Form, parents: Vec<u64>| memb_core::Draft {
-            title: title.into(),
-            desc: desc.into(),
-            form,
-            edges: memb_core::edges_to(&parents),
-            properties: Default::default(),
-        };
-        let topic = store.remember(draft("Storage", "Where data lives.", memb_core::Form::Topic, vec![])).unwrap().id;
-        let fact = store.remember(draft("Redb holds the plums", "The orchard ledger keeps ripe plums in redb.", memb_core::Form::Fact, vec![topic])).unwrap().id;
+        let draft =
+            |title: &str, desc: &str, form: memb_core::Form, parents: Vec<u64>| memb_core::Draft {
+                title: title.into(),
+                desc: desc.into(),
+                form,
+                edges: memb_core::edges_to(&parents),
+                properties: Default::default(),
+            };
+        let topic = store
+            .remember(draft(
+                "Storage",
+                "Where data lives.",
+                memb_core::Form::Topic,
+                vec![],
+            ))
+            .unwrap()
+            .id;
+        let fact = store
+            .remember(draft(
+                "Redb holds the plums",
+                "The orchard ledger keeps ripe plums in redb.",
+                memb_core::Form::Fact,
+                vec![topic],
+            ))
+            .unwrap()
+            .id;
         // a stale trace from an earlier search on this thread must not leak into the next one
-        set_trace([(999, HitTrace { keyword: true, meaning: true, score: 9.0 })].into_iter().collect());
+        set_trace(
+            [(
+                999,
+                HitTrace {
+                    keyword: true,
+                    meaning: true,
+                    score: 9.0,
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
         let (nodes, signals, trace) = search_explained(&store, "ripe plums").unwrap();
-        assert_eq!(nodes.iter().map(|n| n.id).collect::<Vec<_>>(), search(&store, "ripe plums").unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), "same listing as search");
-        assert!(nodes.iter().any(|n| n.id == topic), "the topic is listed through the edge");
-        assert_eq!(trace.get(&fact).map(|t| (t.keyword, t.meaning)), Some((true, false)), "{trace:?}");
+        assert_eq!(
+            nodes.iter().map(|n| n.id).collect::<Vec<_>>(),
+            search(&store, "ripe plums")
+                .unwrap()
+                .iter()
+                .map(|n| n.id)
+                .collect::<Vec<_>>(),
+            "same listing as search"
+        );
+        assert!(
+            nodes.iter().any(|n| n.id == topic),
+            "the topic is listed through the edge"
+        );
+        assert_eq!(
+            trace.get(&fact).map(|t| (t.keyword, t.meaning)),
+            Some((true, false)),
+            "{trace:?}"
+        );
         assert!(trace[&fact].score > 0.0);
-        assert!(!trace.contains_key(&topic), "the topic did not match on its own text: {trace:?}");
+        assert!(
+            !trace.contains_key(&topic),
+            "the topic did not match on its own text: {trace:?}"
+        );
         assert!(!trace.contains_key(&999));
         assert_eq!(signals, Signals::default());
         match saved {

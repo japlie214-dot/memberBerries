@@ -9,7 +9,7 @@
 //! carry curator provenance (`source_chunks`) are considered, because a proposal must cite
 //! its sources, and nodes the user wrote by hand are never touched.
 use crate::CuratorAction;
-use memb_core::{Form, Node, NodeStatus, NodePatch};
+use memb_core::{Form, Node, NodePatch, NodeStatus};
 use memb_embed::QuantizedVec;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -35,7 +35,11 @@ impl MergePlan {
     pub fn actions(&self) -> (CuratorAction, CuratorAction) {
         (
             self.update.clone(),
-            CuratorAction::Retract { id: self.duplicate, migrate_to_topic_id: None, force_cascade: false },
+            CuratorAction::Retract {
+                id: self.duplicate,
+                migrate_to_topic_id: None,
+                force_cascade: false,
+            },
         )
     }
 }
@@ -44,10 +48,15 @@ impl MergePlan {
     /// The two actions as stored in the proposal ledger (the same JSON a model reply
     /// would carry), and nothing else about them is trusted.
     pub fn action_json(&self) -> (Value, Value) {
-        let CuratorAction::Update { id, patch } = &self.update else { unreachable!("a merge plan always updates") };
+        let CuratorAction::Update { id, patch } = &self.update else {
+            unreachable!("a merge plan always updates")
+        };
         let mut body = serde_json::Map::new();
         if let Some(edges) = &patch.edges {
-            if edges.iter().all(|e| e.label.is_none() && e.dir == memb_core::EdgeDir::Out) {
+            if edges
+                .iter()
+                .all(|e| e.label.is_none() && e.dir == memb_core::EdgeDir::Out)
+            {
                 // Default labels only: the short form, which a program from before 0.25.0 reads too.
                 let parents: Vec<u64> = edges.iter().map(|e| e.to).collect();
                 body.insert("parents".into(), json!(parents));
@@ -75,7 +84,8 @@ fn sources_of(node: &Node) -> Vec<(String, String)> {
                 .filter_map(|item| {
                     let session = item.get("session_id")?.as_str()?.trim();
                     let chunk = item.get("chunk_id")?.as_str()?.trim();
-                    (!session.is_empty() && !chunk.is_empty()).then(|| (session.to_owned(), chunk.to_owned()))
+                    (!session.is_empty() && !chunk.is_empty())
+                        .then(|| (session.to_owned(), chunk.to_owned()))
                 })
                 .collect()
         })
@@ -87,9 +97,17 @@ fn sources_of(node: &Node) -> Vec<(String, String)> {
 pub const MAX_SCAN: usize = 2000;
 
 /// Up to `max` merge plans, most similar first. A node appears in at most one plan.
-pub fn find_merges(nodes: &BTreeMap<u64, Node>, vectors: &[(u64, QuantizedVec)], max: usize) -> Vec<MergePlan> {
+pub fn find_merges(
+    nodes: &BTreeMap<u64, Node>,
+    vectors: &[(u64, QuantizedVec)],
+    max: usize,
+) -> Vec<MergePlan> {
     let vectors = &vectors[vectors.len().saturating_sub(MAX_SCAN)..];
-    let has_active_children = |id: u64| nodes.values().any(|n| n.status == NodeStatus::Active && n.has_edge_to(id));
+    let has_active_children = |id: u64| {
+        nodes
+            .values()
+            .any(|n| n.status == NodeStatus::Active && n.has_edge_to(id))
+    };
     let mut pairs: Vec<(f32, u64, u64)> = Vec::new();
     for (i, (a_id, a_vec)) in vectors.iter().enumerate() {
         for (b_id, b_vec) in &vectors[i + 1..] {
@@ -106,9 +124,17 @@ pub fn find_merges(nodes: &BTreeMap<u64, Node>, vectors: &[(u64, QuantizedVec)],
         if plans.len() >= max {
             break;
         }
-        let (Some(a), Some(b)) = (nodes.get(&lo), nodes.get(&hi)) else { continue };
-        let mergeable = |n: &Node| n.status == NodeStatus::Active && matches!(n.form, Form::Fact | Form::Claim);
-        if !mergeable(a) || !mergeable(b) || a.form != b.form || used.contains(&lo) || used.contains(&hi) {
+        let (Some(a), Some(b)) = (nodes.get(&lo), nodes.get(&hi)) else {
+            continue;
+        };
+        let mergeable =
+            |n: &Node| n.status == NodeStatus::Active && matches!(n.form, Form::Fact | Form::Claim);
+        if !mergeable(a)
+            || !mergeable(b)
+            || a.form != b.form
+            || used.contains(&lo)
+            || used.contains(&hi)
+        {
             continue;
         }
         let (sa, sb) = (sources_of(a), sources_of(b));
@@ -160,10 +186,18 @@ pub fn find_merges(nodes: &BTreeMap<u64, Node>, vectors: &[(u64, QuantizedVec)],
             properties: Some(properties),
             ..Default::default()
         };
-        let sources: Vec<(String, String)> = sa.into_iter().chain(sb).collect::<BTreeSet<_>>().into_iter().collect();
+        let sources: Vec<(String, String)> = sa
+            .into_iter()
+            .chain(sb)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let hash = format!(
             "{:x}",
-            Sha256::digest(format!("merge:{}:{}:{}:{}", survivor.id, duplicate.id, survivor.updated_at_ms, duplicate.updated_at_ms))
+            Sha256::digest(format!(
+                "merge:{}:{}:{}:{}",
+                survivor.id, duplicate.id, survivor.updated_at_ms, duplicate.updated_at_ms
+            ))
         );
         used.insert(lo);
         used.insert(hi);
@@ -173,7 +207,10 @@ pub fn find_merges(nodes: &BTreeMap<u64, Node>, vectors: &[(u64, QuantizedVec)],
             cosine,
             sources,
             hash,
-            update: CuratorAction::Update { id: survivor.id, patch },
+            update: CuratorAction::Update {
+                id: survivor.id,
+                patch,
+            },
         });
     }
     plans
@@ -186,9 +223,32 @@ mod tests {
     fn node(id: u64, form: Form, parents: Vec<u64>, with_sources: bool) -> Node {
         let mut properties = BTreeMap::new();
         if with_sources {
-            properties.insert("source_chunks".to_owned(), json!([{"session_id": "s", "chunk_id": format!("c{id}")}]));
+            properties.insert(
+                "source_chunks".to_owned(),
+                json!([{"session_id": "s", "chunk_id": format!("c{id}")}]),
+            );
         }
-        Node { id, title: format!("n{id}"), desc: "d".into(), form, status: NodeStatus::Active, edges: parents.iter().map(|&to| memb_core::Edge { to, label: "about".into(), dir: memb_core::EdgeDir::Out }).collect(), properties, supersedes: None, created_at_ms: 1, updated_at_ms: 10 + id, pocket: "memory".into(), form_version: 1 }
+        Node {
+            id,
+            title: format!("n{id}"),
+            desc: "d".into(),
+            form,
+            status: NodeStatus::Active,
+            edges: parents
+                .iter()
+                .map(|&to| memb_core::Edge {
+                    to,
+                    label: "about".into(),
+                    dir: memb_core::EdgeDir::Out,
+                })
+                .collect(),
+            properties,
+            supersedes: None,
+            created_at_ms: 1,
+            updated_at_ms: 10 + id,
+            pocket: "memory".into(),
+            form_version: 1,
+        }
     }
 
     fn unit(x: f32, y: f32) -> QuantizedVec {
@@ -203,21 +263,45 @@ mod tests {
             node(2, Form::Fact, vec![1], true),
             node(3, Form::Fact, vec![1], true),
             node(4, Form::Fact, vec![1], true), // different content
-            node(5, Form::Claim, vec![2], true),     // a claim: other kind, even if the vector matches
+            node(5, Form::Claim, vec![2], true), // a claim: other kind, even if the vector matches
         ]
         .into_iter()
         .map(|n| (n.id, n))
         .collect();
-        let vectors = vec![(2, unit(1.0, 0.0)), (3, unit(0.99, 0.12)), (4, unit(0.0, 1.0)), (5, unit(1.0, 0.0))];
+        let vectors = vec![
+            (2, unit(1.0, 0.0)),
+            (3, unit(0.99, 0.12)),
+            (4, unit(0.0, 1.0)),
+            (5, unit(1.0, 0.0)),
+        ];
         let plans = find_merges(&nodes, &vectors, 3);
         assert_eq!(plans.len(), 1);
         let p = &plans[0];
-        assert_eq!((p.survivor, p.duplicate), (2, 3), "the older node survives when neither has children");
+        assert_eq!(
+            (p.survivor, p.duplicate),
+            (2, 3),
+            "the older node survives when neither has children"
+        );
         assert!(p.cosine > MERGE_COSINE);
-        assert_eq!(p.sources, vec![("s".to_string(), "c2".to_string()), ("s".to_string(), "c3".to_string())]);
+        assert_eq!(
+            p.sources,
+            vec![
+                ("s".to_string(), "c2".to_string()),
+                ("s".to_string(), "c3".to_string())
+            ]
+        );
         let (update, retract) = p.actions();
-        assert!(matches!(retract, CuratorAction::Retract { id: 3, migrate_to_topic_id: None, force_cascade: false }));
-        let CuratorAction::Update { id, patch } = update else { panic!("update expected") };
+        assert!(matches!(
+            retract,
+            CuratorAction::Retract {
+                id: 3,
+                migrate_to_topic_id: None,
+                force_cascade: false
+            }
+        ));
+        let CuratorAction::Update { id, patch } = update else {
+            panic!("update expected")
+        };
         assert_eq!(id, 2);
         assert_eq!(patch.properties.unwrap()["merged_from"], json!([3]));
         assert_eq!(patch.edges, None, "same edges: nothing to change");
@@ -246,12 +330,25 @@ mod tests {
         let plans = find_merges(&nodes, &vectors, 3);
         assert_eq!((plans[0].survivor, plans[0].duplicate), (2, 3));
         let (update, _) = plans[0].actions();
-        let CuratorAction::Update { patch, .. } = update else { panic!("update expected") };
+        let CuratorAction::Update { patch, .. } = update else {
+            panic!("update expected")
+        };
         let edges = patch.edges.expect("the survivor gains an edge to topic 8");
-        assert_eq!(edges, vec![
-            memb_core::EdgeSpec { to: 1, label: Some("mine".into()), dir: memb_core::EdgeDir::Out },
-            memb_core::EdgeSpec { to: 8, label: Some("theirs".into()), dir: memb_core::EdgeDir::Out },
-        ]);
+        assert_eq!(
+            edges,
+            vec![
+                memb_core::EdgeSpec {
+                    to: 1,
+                    label: Some("mine".into()),
+                    dir: memb_core::EdgeDir::Out
+                },
+                memb_core::EdgeSpec {
+                    to: 8,
+                    label: Some("theirs".into()),
+                    dir: memb_core::EdgeDir::Out
+                },
+            ]
+        );
         // A label other than the default is written as `edges` in the ledger JSON.
         let (json, _) = plans[0].action_json();
         assert_eq!(json["patch"]["edges"][0], json!({"to": 1, "label": "mine"}));
@@ -276,7 +373,9 @@ mod tests {
         assert!(json["patch"].get("edges").is_none());
         // And the stored JSON parses back to the same plan.
         let back: CuratorAction = serde_json::from_value(json).unwrap();
-        let CuratorAction::Update { patch, .. } = back else { panic!("update expected") };
+        let CuratorAction::Update { patch, .. } = back else {
+            panic!("update expected")
+        };
         assert_eq!(patch.edges, Some(memb_core::edges_to(&[1, 8])));
     }
 
@@ -293,7 +392,10 @@ mod tests {
         .map(|n| (n.id, n))
         .collect();
         let same = vec![(2, unit(1.0, 0.0)), (3, unit(1.0, 0.01))];
-        assert!(find_merges(&nodes, &same, 3).is_empty(), "a hand-written node is never touched");
+        assert!(
+            find_merges(&nodes, &same, 3).is_empty(),
+            "a hand-written node is never touched"
+        );
         // 4 and 5 are duplicates, and 5 has a claim under it: 5 survives so no edge is lost.
         nodes.insert(6, node(6, Form::Claim, vec![5], true));
         let dup = vec![(4, unit(1.0, 0.0)), (5, unit(1.0, 0.02))];
@@ -311,11 +413,18 @@ mod tests {
         // that window is not seen, one inside it is.
         nodes.insert(8, node(8, Form::Fact, vec![1], true));
         nodes.insert(9, node(9, Form::Fact, vec![1], true));
-        let pair = vec![(8, unit(1.0, 0.0)), (9, unit(1.0, 0.02))];
+        let pair = [(8, unit(1.0, 0.0)), (9, unit(1.0, 0.02))];
         let filler = |n: usize| (0..n).map(|i| (1000 + i as u64, unit(0.0, 1.0)));
         let inside: Vec<_> = pair.iter().cloned().chain(filler(MAX_SCAN - 2)).collect();
-        assert_eq!(find_merges(&nodes, &inside, 3).len(), 1, "the pair is inside the window");
+        assert_eq!(
+            find_merges(&nodes, &inside, 3).len(),
+            1,
+            "the pair is inside the window"
+        );
         let outside: Vec<_> = pair.iter().cloned().chain(filler(MAX_SCAN)).collect();
-        assert!(find_merges(&nodes, &outside, 3).is_empty(), "older than the newest {MAX_SCAN}: not seen");
+        assert!(
+            find_merges(&nodes, &outside, 3).is_empty(),
+            "older than the newest {MAX_SCAN}: not seen"
+        );
     }
 }

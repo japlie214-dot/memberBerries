@@ -27,7 +27,11 @@ fn clean(detail: &str) -> String {
     if memb_core::reject_secrets(detail).is_err() {
         return "(detail withheld: it looked like a credential)".into();
     }
-    detail.chars().map(|c| if c.is_control() { ' ' } else { c }).take(DETAIL_MAX).collect()
+    detail
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(DETAIL_MAX)
+        .collect()
 }
 
 /// Append one line. Best effort: nothing is reported if it cannot be written.
@@ -51,10 +55,20 @@ fn try_record(root: &Path, tool: &str, kind: &str, detail: &str) -> std::io::Res
         }
         fs::rename(&path, &rotated)?;
     }
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let tool: String = tool.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(40).collect();
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let tool: String = tool
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(40)
+        .collect();
     let line = format!("{secs} {tool} {kind} {}\n", clean(detail));
-    let mut file = fs::OpenOptions::new().create(true).append(true).open(&path)?;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)?;
     file.write_all(line.as_bytes())
 }
 
@@ -81,7 +95,14 @@ mod tests {
     use super::*;
 
     fn temp(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("memb-errlog-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let d = std::env::temp_dir().join(format!(
+            "memb-errlog-{tag}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         fs::create_dir_all(&d).unwrap();
         d
     }
@@ -89,7 +110,12 @@ mod tests {
     #[test]
     fn a_line_has_time_tool_kind_and_detail_on_one_line() {
         let d = temp("line");
-        record(&d, "search", "busy", "timed out\nwaiting for OS lock on C:\\x\\store.lock");
+        record(
+            &d,
+            "search",
+            "busy",
+            "timed out\nwaiting for OS lock on C:\\x\\store.lock",
+        );
         let text = fs::read_to_string(d.join(LOG_NAME)).unwrap();
         assert_eq!(text.lines().count(), 1);
         let parts: Vec<&str> = text.trim_end().splitn(4, ' ').collect();
@@ -111,15 +137,26 @@ mod tests {
         let live = fs::metadata(d.join(LOG_NAME)).unwrap().len();
         assert!(live < CAP + 1_000, "live log {live} bytes");
         let rotated = fs::metadata(d.join(ROTATED)).unwrap().len();
-        assert!(rotated >= CAP && rotated < CAP + 1_000, "rotated log {rotated} bytes");
-        assert!(fs::read_dir(&d).unwrap().count() == 2, "only memb.log and memb.log.1");
+        assert!(
+            (CAP..CAP + 1_000).contains(&rotated),
+            "rotated log {rotated} bytes"
+        );
+        assert!(
+            fs::read_dir(&d).unwrap().count() == 2,
+            "only memb.log and memb.log.1"
+        );
         let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn detail_that_looks_like_a_credential_is_withheld_and_long_detail_is_cut() {
         let d = temp("secret");
-        record(&d, "remember", "internal", "failed for AKIAIOSFODNN7EXAMPLE somehow");
+        record(
+            &d,
+            "remember",
+            "internal",
+            "failed for AKIAIOSFODNN7EXAMPLE somehow",
+        );
         record(&d, "remember", "internal", &"y".repeat(5_000));
         let text = fs::read_to_string(d.join(LOG_NAME)).unwrap();
         assert!(!text.contains("AKIAIOSFODNN7EXAMPLE"));
@@ -133,7 +170,11 @@ mod tests {
         let d = temp("folder");
         fs::create_dir(d.join(LOG_NAME)).unwrap();
         record(&d, "search", "busy", "x");
-        assert_eq!(fs::read_dir(d.join(LOG_NAME)).unwrap().count(), 0, "nothing was written into the folder");
+        assert_eq!(
+            fs::read_dir(d.join(LOG_NAME)).unwrap().count(),
+            0,
+            "nothing was written into the folder"
+        );
         assert!(summary(&d).is_none());
         let _ = fs::remove_dir_all(&d);
     }

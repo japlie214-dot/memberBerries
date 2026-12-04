@@ -15,7 +15,8 @@ use std::{
 
 const ALL_OFF: &str = "memb is switched off by the environment (MEMB_OFF=1)";
 const POCKETS_ENV: &str = "custom pockets are switched off by the environment (MEMB_POCKETS=0)";
-const POCKETS_CONFIG: &str = "custom pockets are switched off by the owner (config pockets.enabled)";
+const POCKETS_CONFIG: &str =
+    "custom pockets are switched off by the owner (config pockets.enabled)";
 const POCKET_ENV: &str = "that pocket is switched off by the environment (MEMB_POCKET_OFF)";
 const POCKET_CONFIG: &str = "that pocket is switched off by the owner (config pockets.off)";
 const READ_ONLY: &str = "that pocket is read-only by the owner (config pockets.read_only)";
@@ -61,15 +62,29 @@ impl Client {
             .unwrap();
         let input = child.stdin.take().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
-        let mut c = Self { child, input, output };
+        let mut c = Self {
+            child,
+            input,
+            output,
+        };
         let init = c.rpc("initialize", json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}));
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
-        writeln!(c.input, "{}", json!({"jsonrpc":"2.0","method":"notifications/initialized"})).unwrap();
+        writeln!(
+            c.input,
+            "{}",
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+        )
+        .unwrap();
         c
     }
 
     fn rpc(&mut self, method: &str, params: Value) -> Value {
-        writeln!(self.input, "{}", json!({"jsonrpc":"2.0","id":10,"method":method,"params":params})).unwrap();
+        writeln!(
+            self.input,
+            "{}",
+            json!({"jsonrpc":"2.0","id":10,"method":method,"params":params})
+        )
+        .unwrap();
         let mut line = String::new();
         self.output.read_line(&mut line).unwrap();
         let result: Value = serde_json::from_str(&line).unwrap();
@@ -80,7 +95,10 @@ impl Client {
     fn tool(&mut self, name: &str, args: Value) -> (bool, String) {
         let result = self.rpc("tools/call", json!({"name":name,"arguments":args}));
         let r = &result["result"];
-        (r["isError"].as_bool().unwrap(), r["content"][0]["text"].as_str().unwrap().to_owned())
+        (
+            r["isError"].as_bool().unwrap(),
+            r["content"][0]["text"].as_str().unwrap().to_owned(),
+        )
     }
 
     fn ok(&mut self, name: &str, args: Value) -> Value {
@@ -107,7 +125,10 @@ fn temp_root(tag: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
         "memb-switches-{tag}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     fs::create_dir_all(&root).unwrap();
     root
@@ -117,7 +138,10 @@ fn temp_root(tag: &str) -> PathBuf {
 fn two_pockets(root: &Path) {
     let mut c = Client::start(root, &[]);
     for id in ["lab", "kit"] {
-        c.ok("create_pocket", json!({"id": id, "attach": ["topic"], "confirmed": true}));
+        c.ok(
+            "create_pocket",
+            json!({"id": id, "attach": ["topic"], "confirmed": true}),
+        );
     }
     c.ok("remember", json!({"pocket": "lab", "title": "Lab anchor", "desc": "an anchor in the lab", "form": "topic", "confirmed": true}));
     c.ok("remember", json!({"title": "Memory anchor", "desc": "an anchor in memory", "form": "topic", "confirmed": true}));
@@ -151,7 +175,10 @@ fn memb_off_answers_every_tool_with_one_sentence_and_the_server_keeps_speaking()
         ("list_pockets", json!({})),
         ("describe_form", json!({})),
         ("create_pocket", json!({"id": "blocked", "confirmed": true})),
-        ("delete_pocket", json!({"id": "lab", "confirm_id": "lab", "node_count": 1, "confirmed": true})),
+        (
+            "delete_pocket",
+            json!({"id": "lab", "confirm_id": "lab", "node_count": 1, "confirmed": true}),
+        ),
         ("define_form", json!({"definition": {}, "confirmed": true})),
     ] {
         assert_eq!(c.refused(tool, args), ALL_OFF, "{tool}");
@@ -161,7 +188,12 @@ fn memb_off_answers_every_tool_with_one_sentence_and_the_server_keeps_speaking()
     // in each pocket, no `blocked` pocket exists, and the memory pocket has only its anchor
     let mut c = Client::start(&root, &[]);
     let listed = c.ok("list_pockets", json!({}));
-    let ids: Vec<&str> = listed["pockets"].as_array().unwrap().iter().filter_map(|p| p["id"].as_str()).collect();
+    let ids: Vec<&str> = listed["pockets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
     assert_eq!(ids, ["memory", "kit", "lab"], "{listed}");
     assert_eq!(listed["pockets"][0]["nodes"], 1);
     assert_eq!(listed["pockets"][2]["nodes"], 1);
@@ -184,23 +216,65 @@ fn memb_pockets_zero_turns_off_every_custom_pocket_and_only_those() {
     assert!(found.as_str().unwrap().contains("Memory anchor"), "{found}");
     // every call that names a custom pocket is refused with the sentence that names the switch
     for pocket in ["lab", "kit"] {
-        assert_eq!(c.refused("search", json!({"query": "anchor", "pocket": pocket})), POCKETS_ENV);
-        assert_eq!(c.refused("remember", node_args(Some(pocket), "blocked")), POCKETS_ENV);
-        assert_eq!(c.refused("inspect", json!({"id": 1, "pocket": pocket})), POCKETS_ENV);
+        assert_eq!(
+            c.refused("search", json!({"query": "anchor", "pocket": pocket})),
+            POCKETS_ENV
+        );
+        assert_eq!(
+            c.refused("remember", node_args(Some(pocket), "blocked")),
+            POCKETS_ENV
+        );
+        assert_eq!(
+            c.refused("inspect", json!({"id": 1, "pocket": pocket})),
+            POCKETS_ENV
+        );
     }
     // the tools that change pockets and forms are refused, the two that only read still answer
-    assert_eq!(c.refused("create_pocket", json!({"id": "third", "confirmed": true})), POCKETS_ENV);
-    assert_eq!(c.refused("update_pocket", json!({"id": "lab", "title": "x", "confirmed": true})), POCKETS_ENV);
-    assert_eq!(c.refused("delete_pocket", json!({"id": "lab", "confirm_id": "lab", "node_count": 1, "confirmed": true})), POCKETS_ENV);
-    assert_eq!(c.refused("define_form", json!({"definition": {"schema": 1, "name": "x"}, "confirmed": true})), POCKETS_ENV);
-    assert_eq!(c.refused("update_form", json!({"name": "x", "retired": true, "confirmed": true})), POCKETS_ENV);
-    assert_eq!(c.refused("delete_form", json!({"name": "x", "confirmed": true})), POCKETS_ENV);
+    assert_eq!(
+        c.refused("create_pocket", json!({"id": "third", "confirmed": true})),
+        POCKETS_ENV
+    );
+    assert_eq!(
+        c.refused(
+            "update_pocket",
+            json!({"id": "lab", "title": "x", "confirmed": true})
+        ),
+        POCKETS_ENV
+    );
+    assert_eq!(
+        c.refused(
+            "delete_pocket",
+            json!({"id": "lab", "confirm_id": "lab", "node_count": 1, "confirmed": true})
+        ),
+        POCKETS_ENV
+    );
+    assert_eq!(
+        c.refused(
+            "define_form",
+            json!({"definition": {"schema": 1, "name": "x"}, "confirmed": true})
+        ),
+        POCKETS_ENV
+    );
+    assert_eq!(
+        c.refused(
+            "update_form",
+            json!({"name": "x", "retired": true, "confirmed": true})
+        ),
+        POCKETS_ENV
+    );
+    assert_eq!(
+        c.refused("delete_form", json!({"name": "x", "confirmed": true})),
+        POCKETS_ENV
+    );
     let listed = c.ok("list_pockets", json!({}));
     assert_eq!(listed["custom_pockets_off"], POCKETS_ENV);
     for p in &listed["pockets"].as_array().unwrap()[1..] {
         assert_eq!(p["state"], "off", "{p}");
         assert_eq!(p["off_reason"], POCKETS_ENV);
-        assert!(p.get("nodes").is_none(), "a pocket that is off is not counted: {p}");
+        assert!(
+            p.get("nodes").is_none(),
+            "a pocket that is off is not counted: {p}"
+        );
     }
     c.ok("describe_form", json!({}));
     drop(c);
@@ -208,7 +282,11 @@ fn memb_pockets_zero_turns_off_every_custom_pocket_and_only_those() {
     let mut c = Client::start(&root, &[]);
     let found = c.ok("search", json!({"query": "anchor", "pocket": "lab"}));
     assert!(found.as_str().unwrap().contains("Lab anchor"), "{found}");
-    assert_eq!(c.ok("list_pockets", json!({}))["pockets"][2]["nodes"], 1, "nothing was written to a pocket while it was off");
+    assert_eq!(
+        c.ok("list_pockets", json!({}))["pockets"][2]["nodes"],
+        1,
+        "nothing was written to a pocket while it was off"
+    );
 }
 
 #[test]
@@ -216,20 +294,58 @@ fn memb_pocket_off_names_the_pockets_and_the_rest_keep_working() {
     let root = temp_root("pocket-env");
     two_pockets(&root);
     let mut c = Client::start(&root, &[("MEMB_POCKET_OFF", "lab, nope ,Bad Id")]);
-    assert_eq!(c.refused("search", json!({"query": "anchor", "pocket": "lab"})), POCKET_ENV);
-    assert_eq!(c.refused("remember", node_args(Some("lab"), "blocked")), POCKET_ENV);
-    assert_eq!(c.refused("update_pocket", json!({"id": "lab", "enabled": true, "confirmed": true})), POCKET_ENV, "an agent cannot undo the owner's layer");
-    assert_eq!(c.refused("delete_pocket", json!({"id": "lab", "confirm_id": "lab", "node_count": 1, "confirmed": true})), POCKET_ENV, "a delete is not a way around a switch");
+    assert_eq!(
+        c.refused("search", json!({"query": "anchor", "pocket": "lab"})),
+        POCKET_ENV
+    );
+    assert_eq!(
+        c.refused("remember", node_args(Some("lab"), "blocked")),
+        POCKET_ENV
+    );
+    assert_eq!(
+        c.refused(
+            "update_pocket",
+            json!({"id": "lab", "enabled": true, "confirmed": true})
+        ),
+        POCKET_ENV,
+        "an agent cannot undo the owner's layer"
+    );
+    assert_eq!(
+        c.refused(
+            "delete_pocket",
+            json!({"id": "lab", "confirm_id": "lab", "node_count": 1, "confirmed": true})
+        ),
+        POCKET_ENV,
+        "a delete is not a way around a switch"
+    );
     // the other pocket and the Memory Pocket work
     c.ok("remember", node_args(Some("kit"), "Kit works"));
     c.ok("remember", node_args(None, "Memory works"));
     // the listing still shows the pocket, off, with the reason and without a count
     let listed = c.ok("list_pockets", json!({}));
-    let lab = listed["pockets"].as_array().unwrap().iter().find(|p| p["id"] == "lab").unwrap().clone();
-    assert_eq!((lab["state"].as_str(), lab["off_reason"].as_str()), (Some("off"), Some(POCKET_ENV)));
+    let lab = listed["pockets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "lab")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (lab["state"].as_str(), lab["off_reason"].as_str()),
+        (Some("off"), Some(POCKET_ENV))
+    );
     assert!(lab.get("nodes").is_none());
-    let kit = listed["pockets"].as_array().unwrap().iter().find(|p| p["id"] == "kit").unwrap().clone();
-    assert_eq!((kit["state"].as_str(), kit["nodes"].as_u64()), (Some("on"), Some(1)));
+    let kit = listed["pockets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "kit")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (kit["state"].as_str(), kit["nodes"].as_u64()),
+        (Some("on"), Some(1))
+    );
     // a form cannot be deleted while a switched-off pocket might hold nodes of it
     c.ok("define_form", json!({"definition": {"schema": 1, "name": "essay", "title": {"max_bytes": 80}, "desc": {"mode": "optional", "max_bytes": 100}}, "confirmed": true}));
     let blocked = c.refused("delete_form", json!({"name": "essay", "confirmed": true}));
@@ -248,33 +364,83 @@ fn the_owners_config_layer_is_read_again_on_every_call() {
     c.ok("search", json!({"query": "anchor", "pocket": "lab"}));
     // off in config.toml while the server runs: the very next call is refused, naming the key
     fs::write(root.join("config.toml"), "[pockets]\noff = [\"lab\"]\n").unwrap();
-    assert_eq!(c.refused("search", json!({"query": "anchor", "pocket": "lab"})), POCKET_CONFIG);
-    assert_eq!(c.refused("remember", node_args(Some("lab"), "blocked")), POCKET_CONFIG);
+    assert_eq!(
+        c.refused("search", json!({"query": "anchor", "pocket": "lab"})),
+        POCKET_CONFIG
+    );
+    assert_eq!(
+        c.refused("remember", node_args(Some("lab"), "blocked")),
+        POCKET_CONFIG
+    );
     c.ok("search", json!({"query": "anchor", "pocket": "kit"}));
     // read-only: reads work, writes name the key
-    fs::write(root.join("config.toml"), "[pockets]\nread_only = [\"lab\"]\n").unwrap();
+    fs::write(
+        root.join("config.toml"),
+        "[pockets]\nread_only = [\"lab\"]\n",
+    )
+    .unwrap();
     c.ok("search", json!({"query": "anchor", "pocket": "lab"}));
     c.ok("inspect", json!({"id": 1, "pocket": "lab"}));
-    assert_eq!(c.refused("remember", node_args(Some("lab"), "blocked")), READ_ONLY);
-    assert_eq!(c.refused("update", json!({"pocket": "lab", "id": 1, "title": "x", "confirmed": true})), READ_ONLY);
-    assert_eq!(c.refused("retract", json!({"pocket": "lab", "id": 1, "confirmed": true})), READ_ONLY);
+    assert_eq!(
+        c.refused("remember", node_args(Some("lab"), "blocked")),
+        READ_ONLY
+    );
+    assert_eq!(
+        c.refused(
+            "update",
+            json!({"pocket": "lab", "id": 1, "title": "x", "confirmed": true})
+        ),
+        READ_ONLY
+    );
+    assert_eq!(
+        c.refused(
+            "retract",
+            json!({"pocket": "lab", "id": 1, "confirmed": true})
+        ),
+        READ_ONLY
+    );
     let listed = c.ok("list_pockets", json!({}));
-    let lab = listed["pockets"].as_array().unwrap().iter().find(|p| p["id"] == "lab").unwrap().clone();
-    assert_eq!((lab["mode"].as_str(), lab["mode_reason"].as_str()), (Some("read-only"), Some(READ_ONLY)));
+    let lab = listed["pockets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "lab")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (lab["mode"].as_str(), lab["mode_reason"].as_str()),
+        (Some("read-only"), Some(READ_ONLY))
+    );
     // the feature off as a whole
     fs::write(root.join("config.toml"), "[pockets]\nenabled = false\n").unwrap();
-    assert_eq!(c.refused("search", json!({"query": "anchor", "pocket": "kit"})), POCKETS_CONFIG);
-    assert_eq!(c.refused("create_pocket", json!({"id": "third", "confirmed": true})), POCKETS_CONFIG);
+    assert_eq!(
+        c.refused("search", json!({"query": "anchor", "pocket": "kit"})),
+        POCKETS_CONFIG
+    );
+    assert_eq!(
+        c.refused("create_pocket", json!({"id": "third", "confirmed": true})),
+        POCKETS_CONFIG
+    );
     c.ok("search", json!({"query": "anchor"}));
     // an agent's own allow_agent_* is read again as well
-    fs::write(root.join("config.toml"), "[pockets]\nallow_agent_create = false\n").unwrap();
+    fs::write(
+        root.join("config.toml"),
+        "[pockets]\nallow_agent_create = false\n",
+    )
+    .unwrap();
     let r = c.refused("create_pocket", json!({"id": "third", "confirmed": true}));
     assert!(r.contains("allow_agent_create"), "{r}");
     // a config that cannot be read keeps the last switches: breaking the file by hand does not turn a pocket back on
     fs::write(root.join("config.toml"), "[pockets]\noff = [\"lab\"]\n").unwrap();
-    assert_eq!(c.refused("search", json!({"query": "anchor", "pocket": "lab"})), POCKET_CONFIG);
+    assert_eq!(
+        c.refused("search", json!({"query": "anchor", "pocket": "lab"})),
+        POCKET_CONFIG
+    );
     fs::write(root.join("config.toml"), "[pockets\noff = broken").unwrap();
-    assert_eq!(c.refused("search", json!({"query": "anchor", "pocket": "lab"})), POCKET_CONFIG);
+    assert_eq!(
+        c.refused("search", json!({"query": "anchor", "pocket": "lab"})),
+        POCKET_CONFIG
+    );
     // back to nothing: everything works again
     fs::write(root.join("config.toml"), "").unwrap();
     c.ok("search", json!({"query": "anchor", "pocket": "lab"}));
@@ -287,15 +453,27 @@ fn a_pockets_own_switch_still_works_and_the_owner_layer_is_stronger() {
     two_pockets(&root);
     let mut c = Client::start(&root, &[]);
     // the pocket's own `enabled` (what update_pocket writes) refuses with its own sentence
-    c.ok("update_pocket", json!({"id": "lab", "enabled": false, "confirmed": true}));
+    c.ok(
+        "update_pocket",
+        json!({"id": "lab", "enabled": false, "confirmed": true}),
+    );
     let own = c.refused("search", json!({"query": "anchor", "pocket": "lab"}));
-    assert!(own.contains("switched off") && !own.contains("MEMB_") && !own.contains("config pockets"), "{own}");
+    assert!(
+        own.contains("switched off") && !own.contains("MEMB_") && !own.contains("config pockets"),
+        "{own}"
+    );
     // the owner's layer names itself even when the pocket's own switch is off too
     fs::write(root.join("config.toml"), "[pockets]\noff = [\"lab\"]\n").unwrap();
-    assert_eq!(c.refused("search", json!({"query": "anchor", "pocket": "lab"})), POCKET_CONFIG);
+    assert_eq!(
+        c.refused("search", json!({"query": "anchor", "pocket": "lab"})),
+        POCKET_CONFIG
+    );
     // the pocket's own layer can be turned back on by an agent, the owner's cannot
     fs::write(root.join("config.toml"), "").unwrap();
-    c.ok("update_pocket", json!({"id": "lab", "enabled": true, "confirmed": true}));
+    c.ok(
+        "update_pocket",
+        json!({"id": "lab", "enabled": true, "confirmed": true}),
+    );
     c.ok("search", json!({"query": "anchor", "pocket": "lab"}));
 }
 
@@ -307,9 +485,15 @@ fn memb_no_memory_keeps_its_narrow_meaning() {
     // it never blocked the tools, and still does not: the Memory Pocket and custom pockets answer
     let found = c.ok("search", json!({"query": "anchor"}));
     assert!(found.as_str().unwrap().contains("Memory anchor"));
-    c.ok("remember", node_args(None, "Written with the capture switch set"));
+    c.ok(
+        "remember",
+        node_args(None, "Written with the capture switch set"),
+    );
     c.ok("remember", node_args(Some("lab"), "Custom pocket too"));
-    assert!(c.ok("list_pockets", json!({})).get("custom_pockets_off").is_none());
+    assert!(c
+        .ok("list_pockets", json!({}))
+        .get("custom_pockets_off")
+        .is_none());
 }
 
 fn hook_run(root: &Path, env: &[(&str, &str)], payload: &Value) -> (String, bool) {
@@ -329,7 +513,12 @@ fn hook_run(root: &Path, env: &[(&str, &str)], payload: &Value) -> (String, bool
         command.env(k, v);
     }
     let mut child = command.spawn().unwrap();
-    child.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.to_string().as_bytes())
+        .unwrap();
     let out = child.wait_with_output().unwrap();
     (String::from_utf8(out.stdout).unwrap(), out.status.success())
 }
@@ -341,17 +530,32 @@ fn memb_off_silences_the_hook_and_opens_no_store() {
     fs::create_dir_all(&data).unwrap();
     let payload = json!({"session_id": "s1", "cwd": root.to_str().unwrap(), "prompt": "a question that is long enough to be captured and to ask for recall"});
     // the same hook with the switch off prints nothing, exits cleanly and never creates the database
-    assert_eq!(hook_run(&data, &[("MEMB_OFF", "1")], &payload), (String::new(), true));
-    assert!(!data.join("memory.redb").exists(), "a switched-off hook must not open the store");
+    assert_eq!(
+        hook_run(&data, &[("MEMB_OFF", "1")], &payload),
+        (String::new(), true)
+    );
+    assert!(
+        !data.join("memory.redb").exists(),
+        "a switched-off hook must not open the store"
+    );
     // negative control: without the switch the same hook captures (creates the database)
     let _ = hook_run(&data, &[], &payload);
-    assert!(data.join("memory.redb").exists(), "the control hook should have captured");
+    assert!(
+        data.join("memory.redb").exists(),
+        "the control hook should have captured"
+    );
 }
 
 #[test]
 fn memb_off_stops_the_cli_readers_and_the_curator_commands() {
     let root = temp_root("cli");
-    for args in [vec!["search", "anything"], vec!["search", "--json", "anything"], vec!["curate"], vec!["curate", "--dry-run"], vec!["routine", "run-now"]] {
+    for args in [
+        vec!["search", "anything"],
+        vec!["search", "--json", "anything"],
+        vec!["curate"],
+        vec!["curate", "--dry-run"],
+        vec!["routine", "run-now"],
+    ] {
         let out = Command::new(env!("CARGO_BIN_EXE_memb"))
             .args(&args)
             .env_clear()
@@ -366,7 +570,10 @@ fn memb_off_stops_the_cli_readers_and_the_curator_commands() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains(ALL_OFF), "{args:?}: {err}");
     }
-    assert!(!root.join("memory.redb").exists(), "a switched-off command must not open the store");
+    assert!(
+        !root.join("memory.redb").exists(),
+        "a switched-off command must not open the store"
+    );
 }
 
 #[test]
@@ -408,9 +615,17 @@ fn memb_off_makes_the_daemon_do_nothing_and_say_so_once() {
     let _ = child.wait();
     assert!(said, "the daemon never said it is off: {lines:?}");
     // the start-up banner and the switch's own line mention curation; nothing else may
-    let work: Vec<&String> = lines.iter().filter(|l| !l.contains("started; data dir") && !l.contains("switched off by the environment")).collect();
+    let work: Vec<&String> = lines
+        .iter()
+        .filter(|l| {
+            !l.contains("started; data dir") && !l.contains("switched off by the environment")
+        })
+        .collect();
     assert!(
-        !work.iter().any(|l| l.contains("routine") || l.contains("curat") || l.contains("pruned") || l.contains("staged")),
+        !work.iter().any(|l| l.contains("routine")
+            || l.contains("curat")
+            || l.contains("pruned")
+            || l.contains("staged")),
         "a switched-off daemon must not run the routine or curation: {work:?}"
     );
 }
@@ -428,15 +643,51 @@ fn no_refusal_echoes_a_path_node_text_a_query_or_a_credential() {
         fs::write(root.join("config.toml"), config).unwrap();
         let mut c = Client::start(&root, env);
         for (label, tool, args) in [
-            ("search", "search", json!({"query": query_text, "pocket": "lab", "x": secret})),
-            ("remember", "remember", json!({"pocket": "lab", "title": node_text, "desc": node_text, "form": "topic", "confirmed": true})),
-            ("remember secret", "remember", json!({"pocket": "lab", "title": "t", "desc": format!("{secret} {node_text}"), "form": "topic", "confirmed": true})),
-            ("memory remember", "remember", json!({"title": node_text, "desc": node_text, "form": "topic", "confirmed": true})),
-            ("update_pocket", "update_pocket", json!({"id": "lab", "title": "plain", "confirmed": true, "extra": node_text})),
-            ("delete_pocket", "delete_pocket", json!({"id": "lab", "confirm_id": "lab", "node_count": 1, "confirmed": true})),
-            ("create_pocket", "create_pocket", json!({"id": "third", "title": "plain", "confirmed": true, "extra": node_text})),
-            ("define_form", "define_form", json!({"definition": {"schema": 1, "name": "x", "instruction": node_text}, "confirmed": true})),
-            ("delete_form", "delete_form", json!({"name": "essay", "confirmed": true})),
+            (
+                "search",
+                "search",
+                json!({"query": query_text, "pocket": "lab", "x": secret}),
+            ),
+            (
+                "remember",
+                "remember",
+                json!({"pocket": "lab", "title": node_text, "desc": node_text, "form": "topic", "confirmed": true}),
+            ),
+            (
+                "remember secret",
+                "remember",
+                json!({"pocket": "lab", "title": "t", "desc": format!("{secret} {node_text}"), "form": "topic", "confirmed": true}),
+            ),
+            (
+                "memory remember",
+                "remember",
+                json!({"title": node_text, "desc": node_text, "form": "topic", "confirmed": true}),
+            ),
+            (
+                "update_pocket",
+                "update_pocket",
+                json!({"id": "lab", "title": "plain", "confirmed": true, "extra": node_text}),
+            ),
+            (
+                "delete_pocket",
+                "delete_pocket",
+                json!({"id": "lab", "confirm_id": "lab", "node_count": 1, "confirmed": true}),
+            ),
+            (
+                "create_pocket",
+                "create_pocket",
+                json!({"id": "third", "title": "plain", "confirmed": true, "extra": node_text}),
+            ),
+            (
+                "define_form",
+                "define_form",
+                json!({"definition": {"schema": 1, "name": "x", "instruction": node_text}, "confirmed": true}),
+            ),
+            (
+                "delete_form",
+                "delete_form",
+                json!({"name": "essay", "confirmed": true}),
+            ),
         ] {
             // a refusal is checked; a call that goes through (the Memory Pocket is not touched by the
             // pocket switches) legitimately returns what was written
@@ -452,16 +703,39 @@ fn no_refusal_echoes_a_path_node_text_a_query_or_a_credential() {
     probe(&[("MEMB_POCKETS", "0")], "");
     probe(&[("MEMB_POCKET_OFF", "lab")], "");
     probe(&[], "[pockets]\nenabled = false\n");
-    probe(&[], "[pockets]\noff = [\"lab\"]\nallow_agent_create = false\nallow_agent_delete = false\n");
+    probe(
+        &[],
+        "[pockets]\noff = [\"lab\"]\nallow_agent_create = false\nallow_agent_delete = false\n",
+    );
     probe(&[], "[pockets]\nread_only = [\"lab\"]\n");
     let user = std::env::var("USERNAME").unwrap_or_default();
     for (label, text) in &texts {
-        for private in [secret, node_text, query_text, root_text.as_str(), "memb-switches-privacy", "AppData", "C:\\", "C:/", "memory.redb"] {
-            assert!(!text.contains(private), "{label} echoes {private:?}: {text}");
+        for private in [
+            secret,
+            node_text,
+            query_text,
+            root_text.as_str(),
+            "memb-switches-privacy",
+            "AppData",
+            "C:\\",
+            "C:/",
+            "memory.redb",
+        ] {
+            assert!(
+                !text.contains(private),
+                "{label} echoes {private:?}: {text}"
+            );
         }
-        assert!(user.len() < 3 || !text.contains(&user), "{label} carries the user name: {text}");
+        assert!(
+            user.len() < 3 || !text.contains(&user),
+            "{label} carries the user name: {text}"
+        );
     }
-    assert!(texts.len() >= 40, "the refusals were collected: {}", texts.len());
+    assert!(
+        texts.len() >= 40,
+        "the refusals were collected: {}",
+        texts.len()
+    );
 }
 
 #[test]
@@ -469,18 +743,37 @@ fn a_write_of_a_custom_form_obeys_the_same_switches() {
     let root = temp_root("custom-write");
     let mut c = Client::start(&root, &[]);
     c.ok("define_form", json!({"definition": {"schema": 1, "name": "essay", "title": {"max_bytes": 80}, "desc": {"mode": "optional", "max_bytes": 200}}, "confirmed": true}));
-    c.ok("create_pocket", json!({"id": "lab", "attach": ["essay"], "confirmed": true}));
+    c.ok(
+        "create_pocket",
+        json!({"id": "lab", "attach": ["essay"], "confirmed": true}),
+    );
     let essay = |title: &str| json!({"pocket": "lab", "form": "essay", "title": title, "desc": "an essay", "confirmed": true});
     let first = c.ok("remember", essay("First"));
     let id = first["node"]["id"].as_u64().unwrap();
     // off by the owner: remember, update and supersede of a custom form are refused with the owner's sentence
     fs::write(root.join("config.toml"), "[pockets]\noff = [\"lab\"]\n").unwrap();
     assert_eq!(c.refused("remember", essay("Second")), POCKET_CONFIG);
-    assert_eq!(c.refused("update", json!({"pocket": "lab", "id": id, "title": "Changed", "confirmed": true})), POCKET_CONFIG);
+    assert_eq!(
+        c.refused(
+            "update",
+            json!({"pocket": "lab", "id": id, "title": "Changed", "confirmed": true})
+        ),
+        POCKET_CONFIG
+    );
     // read-only by the owner: the same writes are refused, a read goes through
-    fs::write(root.join("config.toml"), "[pockets]\nread_only = [\"lab\"]\n").unwrap();
+    fs::write(
+        root.join("config.toml"),
+        "[pockets]\nread_only = [\"lab\"]\n",
+    )
+    .unwrap();
     assert_eq!(c.refused("remember", essay("Second")), READ_ONLY);
-    assert_eq!(c.refused("update", json!({"pocket": "lab", "id": id, "title": "Changed", "confirmed": true})), READ_ONLY);
+    assert_eq!(
+        c.refused(
+            "update",
+            json!({"pocket": "lab", "id": id, "title": "Changed", "confirmed": true})
+        ),
+        READ_ONLY
+    );
     c.ok("inspect", json!({"pocket": "lab", "id": id}));
     // the environment layer reaches custom-form writes too
     drop(c);

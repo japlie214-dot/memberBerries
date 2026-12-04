@@ -10,12 +10,18 @@ fn repo() -> PathBuf {
 }
 
 fn files_under(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.flatten() {
         let p = e.path();
         if p.is_dir() {
             files_under(&p, exts, out);
-        } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| exts.contains(&x)) {
+        } else if p
+            .extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| exts.contains(&x))
+        {
             out.push(p);
         }
     }
@@ -24,7 +30,10 @@ fn files_under(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
 /// A line may name the old field only to say that it is the old name (it then mentions 0.23.0).
 fn stray_kind(text: &str) -> Vec<String> {
     text.lines()
-        .filter(|l| (l.contains("`kind`") || l.contains("\"kind\"") || l.contains("<kind>")) && !l.contains("0.23.0"))
+        .filter(|l| {
+            (l.contains("`kind`") || l.contains("\"kind\"") || l.contains("<kind>"))
+                && !l.contains("0.23.0")
+        })
         .map(|l| l.chars().take(120).collect())
         .collect()
 }
@@ -38,17 +47,34 @@ fn docs_skills_config_and_scripts_never_advertise_the_old_kind_name() {
     files_under(&root.join("scripts"), &["py", "ps1"], &mut files);
     let mut stray = vec![];
     for f in &files {
-        let Ok(text) = fs::read_to_string(f) else { continue };
+        let Ok(text) = fs::read_to_string(f) else {
+            continue;
+        };
         // These rehearsal scripts drive OLD binaries, whose input really is `kind`.
-        if f.file_name().is_some_and(|n| n == "migration-rehearsal.py" || n == "form-compat-rehearsal.py" || n == "pocket-compat-rehearsal.py") {
+        if f.file_name().is_some_and(|n| {
+            n == "migration-rehearsal.py"
+                || n == "form-compat-rehearsal.py"
+                || n == "pocket-compat-rehearsal.py"
+        }) {
             continue;
         }
         for line in stray_kind(&text) {
-            stray.push(format!("{}: {line}", f.strip_prefix(&root).unwrap().display()));
+            stray.push(format!(
+                "{}: {line}",
+                f.strip_prefix(&root).unwrap().display()
+            ));
         }
     }
-    assert!(stray.is_empty(), "the old name `kind` is still advertised:\n{}", stray.join("\n"));
-    assert!(files.len() > 10, "the scan found too few files ({})", files.len());
+    assert!(
+        stray.is_empty(),
+        "the old name `kind` is still advertised:\n{}",
+        stray.join("\n")
+    );
+    assert!(
+        files.len() > 10,
+        "the scan found too few files ({})",
+        files.len()
+    );
 }
 
 #[test]

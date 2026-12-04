@@ -6,8 +6,8 @@
 
 use crate::def::{DescMode, Extra, FormDef, SlotDef};
 use memb_core::{
-    canonicalize_edges, hygiene_warnings, validate_desc, validate_edge_label, validate_properties, validate_title, Edge,
-    EdgeDir, EdgeSpec, ValidationError, MAX_EDGES,
+    canonicalize_edges, hygiene_warnings, validate_desc, validate_edge_label, validate_properties,
+    validate_title, Edge, EdgeDir, EdgeSpec, ValidationError, MAX_EDGES,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -45,7 +45,11 @@ fn bad(msg: impl Into<String>) -> ValidationError {
 
 /// `knowledge` is the old name of `fact`, wherever a form name is compared.
 fn canonical_form(name: &str) -> &str {
-    if name == "knowledge" { "fact" } else { name }
+    if name == "knowledge" {
+        "fact"
+    } else {
+        name
+    }
 }
 
 fn dir_word(d: EdgeDir) -> &'static str {
@@ -70,7 +74,10 @@ pub fn validate_node(
 
     let title = validate_title(input.title)?;
     if title.len() > def.title.max_bytes {
-        return Err(bad(format!("title exceeds {} UTF-8 bytes", def.title.max_bytes)));
+        return Err(bad(format!(
+            "title exceeds {} UTF-8 bytes",
+            def.title.max_bytes
+        )));
     }
 
     let desc = if def.desc.mode == DescMode::Optional && input.desc.trim().is_empty() {
@@ -79,7 +86,10 @@ pub fn validate_node(
         validate_desc(input.desc)?
     };
     if desc.len() > def.desc.max_bytes {
-        return Err(bad(format!("desc exceeds {} UTF-8 bytes", def.desc.max_bytes)));
+        return Err(bad(format!(
+            "desc exceeds {} UTF-8 bytes",
+            def.desc.max_bytes
+        )));
     }
 
     let mut properties = input.properties.clone();
@@ -91,7 +101,10 @@ pub fn validate_node(
                     properties.insert(field.name.clone(), d.clone());
                 }
                 None if field.required => {
-                    return Err(bad(format!("property \"{}\" is required by form \"{form}\"", field.name)));
+                    return Err(bad(format!(
+                        "property \"{}\" is required by form \"{form}\"",
+                        field.name
+                    )));
                 }
                 None => {}
             },
@@ -106,7 +119,11 @@ pub fn validate_node(
 
     let edges = check_edges(def, input.edges, &target)?;
 
-    let mut warnings = if def.hygiene.dump_heuristics { hygiene_warnings(&desc) } else { Vec::new() };
+    let mut warnings = if def.hygiene.dump_heuristics {
+        hygiene_warnings(&desc)
+    } else {
+        Vec::new()
+    };
     warnings.retain(|w| !w.starts_with("large node"));
     if desc.len() > def.hygiene.warn_desc_bytes {
         warnings.insert(
@@ -118,7 +135,13 @@ pub fn validate_node(
         );
     }
 
-    Ok(ValidNode { title, desc, edges, properties, warnings })
+    Ok(ValidNode {
+        title,
+        desc,
+        edges,
+        properties,
+        warnings,
+    })
 }
 
 fn check_edges(
@@ -134,7 +157,8 @@ fn check_edges(
     // Every target exists and is active; remember its form.
     let mut target_form: BTreeMap<u64, String> = BTreeMap::new();
     for spec in specs {
-        let info = target(spec.to).ok_or_else(|| bad(format!("edge target node {} does not exist", spec.to)))?;
+        let info = target(spec.to)
+            .ok_or_else(|| bad(format!("edge target node {} does not exist", spec.to)))?;
         if !info.active {
             return Err(bad(format!("edge target node {} is not active", spec.to)));
         }
@@ -148,8 +172,12 @@ fn check_edges(
         let label = match &spec.label {
             Some(l) => validate_edge_label(l)?,
             None => {
-                let mut fills: Vec<&str> =
-                    def.edges.iter().filter(|s| slot_takes(s, spec.dir, tf)).map(|s| s.label.fill()).collect();
+                let mut fills: Vec<&str> = def
+                    .edges
+                    .iter()
+                    .filter(|s| slot_takes(s, spec.dir, tf))
+                    .map(|s| s.label.fill())
+                    .collect();
                 fills.dedup();
                 match fills.as_slice() {
                     [] => {
@@ -167,7 +195,11 @@ fn check_edges(
                 }
             }
         };
-        edges.push(Edge { to: spec.to, label, dir: spec.dir });
+        edges.push(Edge {
+            to: spec.to,
+            label,
+            dir: spec.dir,
+        });
     }
     let edges = canonicalize_edges(edges)?;
 
@@ -175,7 +207,11 @@ fn check_edges(
     let mut per_slot: Vec<Vec<&Edge>> = vec![Vec::new(); def.edges.len()];
     for e in &edges {
         let tf = &target_form[&e.to];
-        let Some(i) = def.edges.iter().position(|s| slot_takes(s, e.dir, tf) && s.label.accepts(&e.label)) else {
+        let Some(i) = def
+            .edges
+            .iter()
+            .position(|s| slot_takes(s, e.dir, tf) && s.label.accepts(&e.label))
+        else {
             return Err(bad(format!(
                 "form \"{form}\" allows no {} edge with that label to a node of form \"{tf}\"",
                 dir_word(e.dir)
@@ -245,7 +281,10 @@ mod tests {
             8 => ("knowledge", true),
             _ => return None,
         };
-        Some(TargetInfo { form: form.into(), active })
+        Some(TargetInfo {
+            form: form.into(),
+            active,
+        })
     }
 
     fn props(v: Value) -> BTreeMap<String, Value> {
@@ -255,7 +294,17 @@ mod tests {
     fn run(def: &FormDef, desc: &str, p: Value, edges: Value) -> Result<ValidNode, String> {
         let edges: Vec<EdgeSpec> = serde_json::from_value(edges).unwrap();
         let p = props(p);
-        validate_node(def, FormNodeInput { title: "T", desc, edges: &edges, properties: &p }, lookup).map_err(|e| e.0)
+        validate_node(
+            def,
+            FormNodeInput {
+                title: "T",
+                desc,
+                edges: &edges,
+                properties: &p,
+            },
+            lookup,
+        )
+        .map_err(|e| e.0)
     }
 
     #[test]
@@ -264,26 +313,90 @@ mod tests {
         let ok = run(&d, "", json!({"rationale": "why"}), json!([])).unwrap();
         assert_eq!(ok.desc, "");
         assert_eq!(ok.properties["status"], json!("proposed"));
-        assert_eq!(run(&d, "", json!({}), json!([])).unwrap_err(), "property \"rationale\" is required by form \"decision\"");
         assert_eq!(
-            run(&d, "", json!({"rationale": "w", "status": "maybe"}), json!([])).unwrap_err(),
+            run(&d, "", json!({}), json!([])).unwrap_err(),
+            "property \"rationale\" is required by form \"decision\""
+        );
+        assert_eq!(
+            run(
+                &d,
+                "",
+                json!({"rationale": "w", "status": "maybe"}),
+                json!([])
+            )
+            .unwrap_err(),
             "property \"status\" must be one of proposed, accepted"
         );
-        assert_eq!(run(&d, "", json!({"rationale": "w", "score": 11}), json!([])).unwrap_err(), "property \"score\" is out of range");
-        assert_eq!(run(&d, "", json!({"rationale": "w", "score": 1.5}), json!([])).unwrap_err(), "property \"score\" must be an integer");
-        assert_eq!(run(&d, "", json!({"rationale": 3}), json!([])).unwrap_err(), "property \"rationale\" must be text");
-        assert_eq!(run(&d, "", json!({"rationale": "x".repeat(101)}), json!([])).unwrap_err(), "property \"rationale\" exceeds 100 bytes");
-        assert!(run(&d, "", json!({"rationale": "line\nline"}), json!([])).is_ok(), "text fields are multi-line");
-        assert_eq!(run(&d, "", json!({"rationale": "w", "tags": ["a", "b", "c"]}), json!([])).unwrap_err(), "property \"tags\" has more than 2 items");
-        assert_eq!(run(&d, "", json!({"rationale": "w", "other": 1}), json!([])).unwrap_err(), "form \"decision\" allows no property \"other\"");
-        assert!(run(&d, "", json!({"rationale": "password: hunter2hunter2"}), json!([])).unwrap_err().contains("credential"));
-        assert_eq!(run(&d, &"d".repeat(201), json!({"rationale": "w"}), json!([])).unwrap_err(), "desc exceeds 200 UTF-8 bytes");
+        assert_eq!(
+            run(&d, "", json!({"rationale": "w", "score": 11}), json!([])).unwrap_err(),
+            "property \"score\" is out of range"
+        );
+        assert_eq!(
+            run(&d, "", json!({"rationale": "w", "score": 1.5}), json!([])).unwrap_err(),
+            "property \"score\" must be an integer"
+        );
+        assert_eq!(
+            run(&d, "", json!({"rationale": 3}), json!([])).unwrap_err(),
+            "property \"rationale\" must be text"
+        );
+        assert_eq!(
+            run(&d, "", json!({"rationale": "x".repeat(101)}), json!([])).unwrap_err(),
+            "property \"rationale\" exceeds 100 bytes"
+        );
+        assert!(
+            run(&d, "", json!({"rationale": "line\nline"}), json!([])).is_ok(),
+            "text fields are multi-line"
+        );
+        assert_eq!(
+            run(
+                &d,
+                "",
+                json!({"rationale": "w", "tags": ["a", "b", "c"]}),
+                json!([])
+            )
+            .unwrap_err(),
+            "property \"tags\" has more than 2 items"
+        );
+        assert_eq!(
+            run(&d, "", json!({"rationale": "w", "other": 1}), json!([])).unwrap_err(),
+            "form \"decision\" allows no property \"other\""
+        );
+        assert!(run(
+            &d,
+            "",
+            json!({"rationale": "password: hunter2hunter2"}),
+            json!([])
+        )
+        .unwrap_err()
+        .contains("credential"));
+        assert_eq!(
+            run(&d, &"d".repeat(201), json!({"rationale": "w"}), json!([])).unwrap_err(),
+            "desc exceeds 200 UTF-8 bytes"
+        );
         let long_title = "t".repeat(41);
         let p = props(json!({"rationale": "w"}));
-        let err = validate_node(&d, FormNodeInput { title: &long_title, desc: "", edges: &[], properties: &p }, lookup).unwrap_err();
+        let err = validate_node(
+            &d,
+            FormNodeInput {
+                title: &long_title,
+                desc: "",
+                edges: &[],
+                properties: &p,
+            },
+            lookup,
+        )
+        .unwrap_err();
         assert_eq!(err.0, "title exceeds 40 UTF-8 bytes");
         // The form's own hygiene threshold, without the dump heuristics.
-        assert!(run(&d, &"word ".repeat(10), json!({"rationale": "w"}), json!([])).unwrap().warnings[0].starts_with("large node"));
+        assert!(run(
+            &d,
+            &"word ".repeat(10),
+            json!({"rationale": "w"}),
+            json!([])
+        )
+        .unwrap()
+        .warnings[0]
+            .starts_with("large node"));
     }
 
     #[test]
@@ -291,30 +404,69 @@ mod tests {
         let d = decision();
         let p = json!({"rationale": "w"});
         let ok = run(&d, "", p.clone(), json!([{"to": 1}, {"to": 2, "label": "refutes"}, {"to": 3, "label": "blocks", "dir": "in"}])).unwrap();
-        assert_eq!(serde_json::to_value(&ok.edges).unwrap(), json!([{"to":1,"label":"follows"},{"to":2,"label":"refutes"},{"to":3,"label":"blocks","dir":"in"}]));
+        assert_eq!(
+            serde_json::to_value(&ok.edges).unwrap(),
+            json!([{"to":1,"label":"follows"},{"to":2,"label":"refutes"},{"to":3,"label":"blocks","dir":"in"}])
+        );
         // The exact slot fills its label; an `in` edge with another label matches no slot.
         let ok = run(&d, "", p.clone(), json!([{"to": 3, "dir": "in"}])).unwrap();
         assert_eq!(ok.edges[0].label, "blocks");
         assert_eq!(
-            run(&d, "", p.clone(), json!([{"to": 3, "label": "waits", "dir": "in"}])).unwrap_err(),
+            run(
+                &d,
+                "",
+                p.clone(),
+                json!([{"to": 3, "label": "waits", "dir": "in"}])
+            )
+            .unwrap_err(),
             "form \"decision\" allows no in edge with that label to a node of form \"decision\""
         );
         // A `both` slot takes out, in and both; an out and an in edge with the same label merge.
         let ok = run(&d, "", p.clone(), json!([{"to": 6, "label": "sees"}, {"to": 6, "label": "sees", "dir": "in"}, {"to": 7, "dir": "both"}])).unwrap();
-        assert_eq!(serde_json::to_value(&ok.edges).unwrap(), json!([{"to":6,"label":"sees","dir":"both"},{"to":7,"label":"sees","dir":"both"}]));
-        assert_eq!(run(&d, "", p.clone(), json!([{"to": 1}, {"to": 1}])).unwrap_err(), "duplicate edge");
         assert_eq!(
-            run(&d, "", p.clone(), json!([{"to": 1}, {"to": 1, "label": "refutes"}])).unwrap_err(),
+            serde_json::to_value(&ok.edges).unwrap(),
+            json!([{"to":6,"label":"sees","dir":"both"},{"to":7,"label":"sees","dir":"both"}])
+        );
+        assert_eq!(
+            run(&d, "", p.clone(), json!([{"to": 1}, {"to": 1}])).unwrap_err(),
+            "duplicate edge"
+        );
+        assert_eq!(
+            run(
+                &d,
+                "",
+                p.clone(),
+                json!([{"to": 1}, {"to": 1, "label": "refutes"}])
+            )
+            .unwrap_err(),
             "edge slot \"basis\" of form \"decision\" allows one edge per target node"
         );
         assert_eq!(
             run(&d, "", p.clone(), json!([{"to": 1}, {"to": 2}, {"to": 3}])).unwrap_err(),
             "form \"decision\" needs 0 to 2 edges in slot \"basis\" (out to nodes of form decision), got 3"
         );
-        assert_eq!(run(&d, "", p.clone(), json!([{"to": 5}])).unwrap_err(), "edge target node 5 is not active");
-        assert_eq!(run(&d, "", p.clone(), json!([{"to": 99}])).unwrap_err(), "edge target node 99 does not exist");
-        assert_eq!(run(&d, "", p.clone(), json!([{"to": 8}])).unwrap_err(), "form \"decision\" allows no out edge to a node of form \"fact\"");
-        assert_eq!(run(&d, "", p.clone(), json!([{"to": 1, "label": "elevenchars"}])).unwrap_err(), "edge label must be 1 to 10 characters");
+        assert_eq!(
+            run(&d, "", p.clone(), json!([{"to": 5}])).unwrap_err(),
+            "edge target node 5 is not active"
+        );
+        assert_eq!(
+            run(&d, "", p.clone(), json!([{"to": 99}])).unwrap_err(),
+            "edge target node 99 does not exist"
+        );
+        assert_eq!(
+            run(&d, "", p.clone(), json!([{"to": 8}])).unwrap_err(),
+            "form \"decision\" allows no out edge to a node of form \"fact\""
+        );
+        assert_eq!(
+            run(
+                &d,
+                "",
+                p.clone(),
+                json!([{"to": 1, "label": "elevenchars"}])
+            )
+            .unwrap_err(),
+            "edge label must be 1 to 10 characters"
+        );
     }
 
     #[test]
@@ -322,7 +474,17 @@ mod tests {
         let claim = builtin_form("claim").unwrap();
         let edges = vec![EdgeSpec::to(8)];
         let p = BTreeMap::new();
-        let ok = validate_node(claim, FormNodeInput { title: "c", desc: "d", edges: &edges, properties: &p }, lookup).unwrap();
+        let ok = validate_node(
+            claim,
+            FormNodeInput {
+                title: "c",
+                desc: "d",
+                edges: &edges,
+                properties: &p,
+            },
+            lookup,
+        )
+        .unwrap();
         assert_eq!(ok.edges[0].label, "cites");
     }
 
@@ -334,9 +496,33 @@ mod tests {
         .unwrap();
         let p = BTreeMap::new();
         let edges = vec![EdgeSpec::to(6)];
-        let err = validate_node(&d, FormNodeInput { title: "t", desc: "d", edges: &edges, properties: &p }, lookup).unwrap_err();
+        let err = validate_node(
+            &d,
+            FormNodeInput {
+                title: "t",
+                desc: "d",
+                edges: &edges,
+                properties: &p,
+            },
+            lookup,
+        )
+        .unwrap_err();
         assert!(err.0.contains("give the edge a label"), "{err}");
-        let edges = vec![EdgeSpec { to: 6, label: Some("two".into()), dir: EdgeDir::Out }];
-        assert!(validate_node(&d, FormNodeInput { title: "t", desc: "d", edges: &edges, properties: &p }, lookup).is_ok());
+        let edges = vec![EdgeSpec {
+            to: 6,
+            label: Some("two".into()),
+            dir: EdgeDir::Out,
+        }];
+        assert!(validate_node(
+            &d,
+            FormNodeInput {
+                title: "t",
+                desc: "d",
+                edges: &edges,
+                properties: &p
+            },
+            lookup
+        )
+        .is_ok());
     }
 }

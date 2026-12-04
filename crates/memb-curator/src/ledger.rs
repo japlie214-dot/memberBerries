@@ -10,7 +10,8 @@ use redb::{Database, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const PROPOSALS_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("curator_proposals_v1");
+pub const PROPOSALS_TABLE: TableDefinition<u64, &[u8]> =
+    TableDefinition::new("curator_proposals_v1");
 /// Pending proposals kept at once; a new one is refused beyond this.
 pub const MAX_PENDING: usize = 200;
 const MAX_ACTION_BYTES: usize = 16 * 1024;
@@ -70,7 +71,11 @@ pub fn add(
     action: Value,
     sources: Vec<(String, String)>,
 ) -> Result<u64, String> {
-    if serde_json::to_vec(&action).map_err(|e| e.to_string())?.len() > MAX_ACTION_BYTES {
+    if serde_json::to_vec(&action)
+        .map_err(|e| e.to_string())?
+        .len()
+        > MAX_ACTION_BYTES
+    {
         return Err("proposal is too large".into());
     }
     let w = db.begin_write().map_err(|e| e.to_string())?;
@@ -170,7 +175,9 @@ fn transition(
             status: to,
             decided_ms: Some(now_ms),
             node_id: node_id.or(current.node_id),
-            revisions: revisions.as_ref().map_or(current.revisions.clone(), |r| r.0.clone()),
+            revisions: revisions
+                .as_ref()
+                .map_or(current.revisions.clone(), |r| r.0.clone()),
             auto: revisions.as_ref().map_or(current.auto, |r| r.1),
             ..current
         };
@@ -184,7 +191,15 @@ fn transition(
 /// Pending to applying. Fails if the proposal is not pending (already used, rejected
 /// or expired), which is what makes approval single-use across processes.
 pub fn claim(db: &Database, id: u64, now_ms: u64) -> Result<StoredProposal, String> {
-    transition(db, id, now_ms, &[Status::Pending], Status::Applying, None, None)
+    transition(
+        db,
+        id,
+        now_ms,
+        &[Status::Pending],
+        Status::Applying,
+        None,
+        None,
+    )
 }
 
 /// Applying to applied, recording the node that was created or changed.
@@ -202,12 +217,30 @@ pub fn finish_recorded(
     revisions: Vec<u64>,
     auto: bool,
 ) -> Result<(), String> {
-    transition(db, id, now_ms, &[Status::Applying], Status::Applied, node_id, Some((revisions, auto))).map(|_| ())
+    transition(
+        db,
+        id,
+        now_ms,
+        &[Status::Applying],
+        Status::Applied,
+        node_id,
+        Some((revisions, auto)),
+    )
+    .map(|_| ())
 }
 
 /// Applied to rolled back, after the store reversed the recorded revisions.
 pub fn mark_rolled_back(db: &Database, id: u64, now_ms: u64) -> Result<(), String> {
-    transition(db, id, now_ms, &[Status::Applied], Status::RolledBack, None, None).map(|_| ())
+    transition(
+        db,
+        id,
+        now_ms,
+        &[Status::Applied],
+        Status::RolledBack,
+        None,
+        None,
+    )
+    .map(|_| ())
 }
 
 /// Pending (or a stuck applying) to rejected.
@@ -278,8 +311,14 @@ mod tests {
         assert_eq!(list(&db, Some(&Status::Pending), 10).unwrap().len(), 2);
 
         claim(&db, a, 3_000).unwrap();
-        assert!(claim(&db, a, 3_001).is_err(), "a claimed proposal cannot be claimed again");
-        assert!(finish(&db, b, 3_002, Some(9)).is_err(), "only a claimed proposal can finish");
+        assert!(
+            claim(&db, a, 3_001).is_err(),
+            "a claimed proposal cannot be claimed again"
+        );
+        assert!(
+            finish(&db, b, 3_002, Some(9)).is_err(),
+            "only a claimed proposal can finish"
+        );
         finish(&db, a, 3_003, Some(9)).unwrap();
         let done = get(&db, a).unwrap().unwrap();
         // T064: the ledger row still stores the node under its old key `note_id`.
@@ -288,7 +327,10 @@ mod tests {
         assert!(stored.get("node_id").is_none(), "{stored}");
         assert_eq!((done.status, done.node_id), (Status::Applied, Some(9)));
         assert!(claim(&db, a, 3_004).is_err());
-        assert!(reject(&db, a, 3_005).is_err(), "an applied proposal cannot be rejected");
+        assert!(
+            reject(&db, a, 3_005).is_err(),
+            "an applied proposal cannot be rejected"
+        );
 
         // b is 29 days old: kept; at 31 days: expired and no longer claimable.
         let day = 24 * 60 * 60 * 1000;

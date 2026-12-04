@@ -60,14 +60,21 @@ const CLAIM: &str = r#"{
 
 fn parse_builtin(text: &str) -> FormDef {
     let def: FormDef = serde_json::from_str(text).expect("built-in form JSON parses");
-    def.check_shape().expect("built-in form passes the shape rules");
+    def.check_shape()
+        .expect("built-in form passes the shape rules");
     def
 }
 
 /// The three built-in forms, in the order topic, fact, claim.
 pub fn builtin_forms() -> &'static [FormDef; 3] {
     static FORMS: OnceLock<[FormDef; 3]> = OnceLock::new();
-    FORMS.get_or_init(|| [parse_builtin(TOPIC), parse_builtin(FACT), parse_builtin(CLAIM)])
+    FORMS.get_or_init(|| {
+        [
+            parse_builtin(TOPIC),
+            parse_builtin(FACT),
+            parse_builtin(CLAIM),
+        ]
+    })
 }
 
 /// A built-in form by name. `knowledge` resolves to `fact`, as it does everywhere else.
@@ -92,10 +99,16 @@ mod tests {
 
     #[test]
     fn the_builtins_match_the_compiled_rules_of_today() {
-        for (def, form) in builtin_forms().iter().zip([Form::Topic, Form::Fact, Form::Claim]) {
+        for (def, form) in builtin_forms()
+            .iter()
+            .zip([Form::Topic, Form::Fact, Form::Claim])
+        {
             assert_eq!(serde_json::to_value(form).unwrap(), def.name.as_str());
             assert_eq!(def.title.max_bytes, MAX_TITLE_BYTES);
-            assert_eq!((def.desc.mode, def.desc.max_bytes), (DescMode::Required, MAX_DESC_BYTES));
+            assert_eq!(
+                (def.desc.mode, def.desc.max_bytes),
+                (DescMode::Required, MAX_DESC_BYTES)
+            );
             assert!(def.fields.is_empty());
             assert_eq!(def.extra_properties, Extra::Allow);
             assert_eq!(def.hygiene.warn_desc_bytes, WARN_DESC_BYTES);
@@ -108,11 +121,19 @@ mod tests {
                 Some(label) => {
                     assert_eq!(def.edges.len(), 1);
                     let s = &def.edges[0];
-                    assert_eq!(s.label, LabelRule::Free { default: label.into() });
+                    assert_eq!(
+                        s.label,
+                        LabelRule::Free {
+                            default: label.into()
+                        }
+                    );
                     assert_eq!(s.direction, EdgeDir::Out);
                     let target = if form == Form::Fact { "topic" } else { "fact" };
                     assert_eq!(s.targets, vec![target.to_string()]);
-                    assert_eq!((s.min, s.max as usize, s.multi_label), (1, MAX_PARENTS, false));
+                    assert_eq!(
+                        (s.min, s.max as usize, s.multi_label),
+                        (1, MAX_PARENTS, false)
+                    );
                 }
             }
         }
@@ -123,7 +144,10 @@ mod tests {
     #[test]
     fn the_builtins_cannot_come_through_the_custom_door() {
         for def in builtin_forms() {
-            assert_eq!(def.check().unwrap_err().0, "built-in forms cannot be changed");
+            assert_eq!(
+                def.check().unwrap_err().0,
+                "built-in forms cannot be changed"
+            );
         }
     }
 }

@@ -48,7 +48,8 @@ pub fn is_form_name(s: &str) -> bool {
     !b.is_empty()
         && b.len() <= 32
         && b[0].is_ascii_lowercase()
-        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_' || *c == b'-')
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_' || *c == b'-')
 }
 
 impl CustomForm {
@@ -160,13 +161,21 @@ pub struct EdgeSpec {
 impl EdgeSpec {
     /// An out-edge to `to` with the form's default label.
     pub fn to(to: u64) -> Self {
-        EdgeSpec { to, label: None, dir: EdgeDir::Out }
+        EdgeSpec {
+            to,
+            label: None,
+            dir: EdgeDir::Out,
+        }
     }
 }
 
 impl From<&Edge> for EdgeSpec {
     fn from(e: &Edge) -> Self {
-        EdgeSpec { to: e.to, label: Some(e.label.clone()), dir: e.dir }
+        EdgeSpec {
+            to: e.to,
+            label: Some(e.label.clone()),
+            dir: e.dir,
+        }
     }
 }
 
@@ -228,7 +237,10 @@ struct DraftWire {
     properties: BTreeMap<String, Value>,
 }
 
-fn edges_from_input(parents: Option<Vec<u64>>, edges: Option<Vec<EdgeSpec>>) -> Result<Option<Vec<EdgeSpec>>, String> {
+fn edges_from_input(
+    parents: Option<Vec<u64>>,
+    edges: Option<Vec<EdgeSpec>>,
+) -> Result<Option<Vec<EdgeSpec>>, String> {
     match (parents, edges) {
         (Some(_), Some(_)) => Err("give edges or parents, not both".into()),
         (Some(p), None) => Ok(Some(edges_to(&p))),
@@ -240,8 +252,16 @@ fn edges_from_input(parents: Option<Vec<u64>>, edges: Option<Vec<EdgeSpec>>) -> 
 impl<'de> Deserialize<'de> for Draft {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let w = DraftWire::deserialize(d)?;
-        let edges = edges_from_input(w.parents, w.edges).map_err(serde::de::Error::custom)?.unwrap_or_default();
-        Ok(Draft { title: w.title, desc: w.desc, form: w.form, edges, properties: w.properties })
+        let edges = edges_from_input(w.parents, w.edges)
+            .map_err(serde::de::Error::custom)?
+            .unwrap_or_default();
+        Ok(Draft {
+            title: w.title,
+            desc: w.desc,
+            form: w.form,
+            edges,
+            properties: w.properties,
+        })
     }
 }
 
@@ -285,7 +305,12 @@ impl<'de> Deserialize<'de> for NodePatch {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let w = NodePatchWire::deserialize(d)?;
         let edges = edges_from_input(w.parents, w.edges).map_err(serde::de::Error::custom)?;
-        Ok(NodePatch { title: w.title, desc: w.desc, edges, properties: w.properties })
+        Ok(NodePatch {
+            title: w.title,
+            desc: w.desc,
+            edges,
+            properties: w.properties,
+        })
     }
 }
 
@@ -381,7 +406,9 @@ impl TryFrom<NodeWire> for Node {
     type Error = String;
     fn try_from(w: NodeWire) -> Result<Self, String> {
         let form = match (w.form, w.kind) {
-            (Some(f), Some(k)) if f != k => return Err("a node has both form and kind and they disagree".into()),
+            (Some(f), Some(k)) if f != k => {
+                return Err("a node has both form and kind and they disagree".into())
+            }
             (Some(f), _) | (None, Some(f)) => f,
             (None, None) => return Err("missing field `form`".into()),
         };
@@ -395,7 +422,10 @@ impl TryFrom<NodeWire> for Node {
                 .iter()
                 .map(|&to| Edge {
                     to,
-                    label: form.default_edge_label().unwrap_or(LEGACY_EDGE_LABEL).to_string(),
+                    label: form
+                        .default_edge_label()
+                        .unwrap_or(LEGACY_EDGE_LABEL)
+                        .to_string(),
                     dir: EdgeDir::Out,
                 })
                 .collect(),
@@ -447,7 +477,9 @@ impl Node {
     /// `dest` (then it only loses the old ones). This is what moving a fact to another topic
     /// always did to its parent list.
     pub fn retarget_edges(&mut self, from: u64, dest: u64) {
-        let Some(first) = self.edges.iter().find(|e| e.to == from).cloned() else { return };
+        let Some(first) = self.edges.iter().find(|e| e.to == from).cloned() else {
+            return;
+        };
         self.edges.retain(|e| e.to != from);
         if !self.has_edge_to(dest) {
             self.edges.push(Edge { to: dest, ..first });
@@ -491,7 +523,9 @@ pub fn validate_title(title: &str) -> Result<String, ValidationError> {
         return Err(ValidationError("title must be single-line".into()));
     }
     if trimmed.len() > MAX_TITLE_BYTES {
-        return Err(ValidationError(format!("title exceeds {MAX_TITLE_BYTES} UTF-8 bytes")));
+        return Err(ValidationError(format!(
+            "title exceeds {MAX_TITLE_BYTES} UTF-8 bytes"
+        )));
     }
     reject_secrets(trimmed)?;
     Ok(trimmed.to_string())
@@ -503,9 +537,14 @@ pub fn validate_desc(desc: &str) -> Result<String, ValidationError> {
         return Err(ValidationError("desc must not be empty".into()));
     }
     if trimmed.len() > MAX_DESC_BYTES {
-        return Err(ValidationError(format!("desc exceeds {MAX_DESC_BYTES} UTF-8 bytes")));
+        return Err(ValidationError(format!(
+            "desc exceeds {MAX_DESC_BYTES} UTF-8 bytes"
+        )));
     }
-    if trimmed.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
         return Err(ValidationError("desc contains control characters".into()));
     }
     reject_secrets(trimmed)?;
@@ -523,7 +562,12 @@ pub fn validate_properties(props: &BTreeMap<String, Value>) -> Result<(), Valida
     fn check_value(value: &Value) -> Result<(), ValidationError> {
         match value {
             Value::String(text) => reject_secrets(text),
-            Value::Array(values) => { for value in values { check_value(value)?; } Ok(()) },
+            Value::Array(values) => {
+                for value in values {
+                    check_value(value)?;
+                }
+                Ok(())
+            }
             Value::Object(map) => {
                 for (key, value) in map {
                     reject_secrets(key)?;
@@ -553,10 +597,14 @@ pub fn validate_edge_label(label: &str) -> Result<String, ValidationError> {
     let trimmed = label.trim();
     let chars = trimmed.chars().count();
     if chars == 0 || chars > MAX_EDGE_LABEL_CHARS || trimmed.len() > MAX_EDGE_LABEL_CHARS * 4 {
-        return Err(ValidationError(format!("edge label must be 1 to {MAX_EDGE_LABEL_CHARS} characters")));
+        return Err(ValidationError(format!(
+            "edge label must be 1 to {MAX_EDGE_LABEL_CHARS} characters"
+        )));
     }
     if trimmed.chars().any(char::is_control) {
-        return Err(ValidationError("edge label must not contain control characters".into()));
+        return Err(ValidationError(
+            "edge label must not contain control characters".into(),
+        ));
     }
     reject_secrets(trimmed)?;
     Ok(trimmed.to_string())
@@ -595,7 +643,9 @@ pub fn normalize_edges(form: Form, specs: &[EdgeSpec]) -> Result<Vec<Edge>, Vali
     }
     if let Form::Custom(_) = form {
         // A custom form's edges are checked against its definition (memb-forms), never here.
-        return Err(ValidationError("a custom form is checked against its definition".into()));
+        return Err(ValidationError(
+            "a custom form is checked against its definition".into(),
+        ));
     }
     let Some(default_label) = form.default_edge_label() else {
         if specs.is_empty() {
@@ -604,12 +654,16 @@ pub fn normalize_edges(form: Form, specs: &[EdgeSpec]) -> Result<Vec<Edge>, Vali
         return Err(ValidationError("topic nodes must not have edges".into()));
     };
     if specs.is_empty() || specs.len() > MAX_PARENTS {
-        return Err(ValidationError(format!("{form:?} nodes require 1..={MAX_PARENTS} edges")));
+        return Err(ValidationError(format!(
+            "{form:?} nodes require 1..={MAX_PARENTS} edges"
+        )));
     }
     let mut edges: Vec<Edge> = Vec::with_capacity(specs.len());
     for spec in specs {
         if spec.dir != EdgeDir::Out {
-            return Err(ValidationError("edges of a fact or claim must point out of it".into()));
+            return Err(ValidationError(
+                "edges of a fact or claim must point out of it".into(),
+            ));
         }
         if edges.iter().any(|e| e.to == spec.to) {
             return Err(ValidationError("duplicate edge target".into()));
@@ -618,7 +672,11 @@ pub fn normalize_edges(form: Form, specs: &[EdgeSpec]) -> Result<Vec<Edge>, Vali
             Some(l) => validate_edge_label(l)?,
             None => default_label.to_string(),
         };
-        edges.push(Edge { to: spec.to, label, dir: EdgeDir::Out });
+        edges.push(Edge {
+            to: spec.to,
+            label,
+            dir: EdgeDir::Out,
+        });
     }
     canonicalize_edges(edges)
 }
@@ -655,7 +713,9 @@ pub fn validate_query(query: &str) -> Result<String, ValidationError> {
         return Err(ValidationError("query must not be empty".into()));
     }
     if trimmed.len() > MAX_QUERY_BYTES {
-        return Err(ValidationError(format!("query exceeds {MAX_QUERY_BYTES} bytes")));
+        return Err(ValidationError(format!(
+            "query exceeds {MAX_QUERY_BYTES} bytes"
+        )));
     }
     Ok(trimmed.to_string())
 }
@@ -697,7 +757,9 @@ fn temp_path_regex() -> &'static Regex {
 
 fn todo_line_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?im)^\s*(?:[-*]\s*\[[ xX]\]|TODO\b|FIXME\b)").expect("valid todo regex"))
+    RE.get_or_init(|| {
+        Regex::new(r"(?im)^\s*(?:[-*]\s*\[[ xX]\]|TODO\b|FIXME\b)").expect("valid todo regex")
+    })
 }
 
 /// Hygiene warnings for a node body, shown to the model in the tool result. They never block a
@@ -714,7 +776,10 @@ pub fn hygiene_warnings(desc: &str) -> Vec<String> {
         ));
     }
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let flagged = lines.iter().filter(|l| dump_line_regex().is_match(l)).count();
+    let flagged = lines
+        .iter()
+        .filter(|l| dump_line_regex().is_match(l))
+        .count();
     if flagged >= 6 && flagged * 2 >= lines.len() {
         out.push(format!(
             "looks like a raw dump: {flagged} of {} lines look like logs, code, a table or a trace; save the conclusion instead of the output",
@@ -725,7 +790,10 @@ pub fn hygiene_warnings(desc: &str) -> Vec<String> {
         out.push("looks like task progress or a TODO list; memory is for durable facts and decisions, not work in progress".into());
     }
     if temp_path_regex().is_match(text) {
-        out.push("mentions a temporary path, which will not exist later; save the lasting fact instead".into());
+        out.push(
+            "mentions a temporary path, which will not exist later; save the lasting fact instead"
+                .into(),
+        );
     }
     out
 }
@@ -737,19 +805,34 @@ mod tests {
     #[test]
     fn form_is_written_as_fact_and_the_old_names_are_still_read() {
         assert_eq!(serde_json::to_string(&Form::Fact).unwrap(), "\"fact\"");
-        assert_eq!(serde_json::from_str::<Form>("\"fact\"").unwrap(), Form::Fact);
-        assert_eq!(serde_json::from_str::<Form>("\"knowledge\"").unwrap(), Form::Fact);
+        assert_eq!(
+            serde_json::from_str::<Form>("\"fact\"").unwrap(),
+            Form::Fact
+        );
+        assert_eq!(
+            serde_json::from_str::<Form>("\"knowledge\"").unwrap(),
+            Form::Fact
+        );
         // A name that is not a form name is refused; a valid unknown name is a custom form (T062 P3).
         assert!(serde_json::from_str::<Form>("\"Fakt\"").is_err());
-        assert!(matches!(serde_json::from_str::<Form>("\"fakt\"").unwrap(), Form::Custom(_)));
+        assert!(matches!(
+            serde_json::from_str::<Form>("\"fakt\"").unwrap(),
+            Form::Custom(_)
+        ));
         // A stored node written before 0.19.0 (field `kind`, value `knowledge`) reads back and is
         // rewritten as `form: fact`, in the memory pocket at form version 1.
         let old = r#"{"id":2,"title":"t","desc":"d","kind":"knowledge","status":"active","parents":[1],"properties":{},"supersedes":null,"created_at_ms":1,"updated_at_ms":1}"#;
         let node: Node = serde_json::from_str(old).unwrap();
         assert_eq!(node.form, Form::Fact);
         let written = serde_json::to_string(&node).unwrap();
-        assert!(written.contains("\"form\":\"fact\"") && !written.contains("\"kind\""), "{written}");
-        assert!(written.contains("\"pocket\":\"memory\"") && written.contains("\"form_version\":1"), "{written}");
+        assert!(
+            written.contains("\"form\":\"fact\"") && !written.contains("\"kind\""),
+            "{written}"
+        );
+        assert!(
+            written.contains("\"pocket\":\"memory\"") && written.contains("\"form_version\":1"),
+            "{written}"
+        );
         // A record carrying both names (the transition format the store writes) reads; a
         // disagreement or neither name is an error.
         let both = r#"{"id":2,"title":"t","desc":"d","form":"fact","kind":"fact","parents":[1]}"#;
@@ -762,17 +845,25 @@ mod tests {
         let d1: Draft = serde_json::from_str(r#"{"title":"t","desc":"d","form":"topic"}"#).unwrap();
         let d2: Draft = serde_json::from_str(r#"{"title":"t","desc":"d","kind":"topic"}"#).unwrap();
         assert_eq!(d1, d2);
-        assert!(serde_json::from_str::<Draft>(r#"{"title":"t","desc":"d","form":"topic","kind":"topic"}"#).is_err());
+        assert!(serde_json::from_str::<Draft>(
+            r#"{"title":"t","desc":"d","form":"topic","kind":"topic"}"#
+        )
+        .is_err());
         assert!(!serde_json::to_string(&d1).unwrap().contains("kind"));
     }
 
     #[test]
     fn normal_nodes_get_no_hygiene_warning() {
-        assert!(hygiene_warnings("Water the orchard on Mondays; the Friday schedule was dropped after the pump change.").is_empty());
+        assert!(hygiene_warnings(
+            "Water the orchard on Mondays; the Friday schedule was dropped after the pump change."
+        )
+        .is_empty());
         let paragraphs = "The decision is to keep one redb store. ".repeat(20);
         assert!(paragraphs.len() < WARN_DESC_BYTES);
         assert!(hygiene_warnings(&paragraphs).is_empty());
-        assert!(hygiene_warnings("Use `cargo test --workspace`.\n\n```\ncargo test\n```").is_empty());
+        assert!(
+            hygiene_warnings("Use `cargo test --workspace`.\n\n```\ncargo test\n```").is_empty()
+        );
     }
 
     #[test]
@@ -791,19 +882,35 @@ mod tests {
             .map(|i| format!("2026-12-01 10:0{i}:00 INFO worker {i} finished"))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(hygiene_warnings(&log).iter().any(|w| w.starts_with("looks like a raw dump")));
+        assert!(hygiene_warnings(&log)
+            .iter()
+            .any(|w| w.starts_with("looks like a raw dump")));
         let trace = "Traceback (most recent call last):\n  File \"a.py\", line 1, in x\n  File \"b.py\", line 2, in y\n  File \"c.py\", line 3, in z\n  File \"d.py\", line 4, in w\n  File \"e.py\", line 5, in v\n  File \"f.py\", line 6, in u\nValueError: bad";
-        assert!(hygiene_warnings(trace).iter().any(|w| w.starts_with("looks like a raw dump")));
+        assert!(hygiene_warnings(trace)
+            .iter()
+            .any(|w| w.starts_with("looks like a raw dump")));
         let table = "| a | b | c |\n|---|---|---|\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |\n| 7 | 8 | 9 |\n| 1 | 2 | 3 |";
-        assert!(hygiene_warnings(table).iter().any(|w| w.starts_with("looks like a raw dump")));
+        assert!(hygiene_warnings(table)
+            .iter()
+            .any(|w| w.starts_with("looks like a raw dump")));
     }
 
     #[test]
     fn progress_lists_and_temp_paths_warn() {
         let todo = "- [x] first\n- [ ] second\n- [ ] third\n";
-        assert!(hygiene_warnings(todo).iter().any(|w| w.contains("task progress")));
-        assert!(hygiene_warnings(r"The build output is in C:\Users\x\AppData\Local\Temp\build.log").iter().any(|w| w.contains("temporary path")));
-        assert!(hygiene_warnings("Scratch files live in /tmp/build and are gone after reboot").iter().any(|w| w.contains("temporary path")));
+        assert!(hygiene_warnings(todo)
+            .iter()
+            .any(|w| w.contains("task progress")));
+        assert!(hygiene_warnings(
+            r"The build output is in C:\Users\x\AppData\Local\Temp\build.log"
+        )
+        .iter()
+        .any(|w| w.contains("temporary path")));
+        assert!(
+            hygiene_warnings("Scratch files live in /tmp/build and are gone after reboot")
+                .iter()
+                .any(|w| w.contains("temporary path"))
+        );
     }
 
     #[test]
@@ -827,19 +934,28 @@ mod tests {
 
     #[test]
     fn rejects_nested_credential_fields_and_unescaped_values() {
-        for value in [serde_json::json!({"password": "synthetic-value-123"}),
-                      serde_json::json!([{"api_key": "synthetic-value-123"}]),
-                      serde_json::json!({"text": "password=synthetic-value-123"})] {
+        for value in [
+            serde_json::json!({"password": "synthetic-value-123"}),
+            serde_json::json!([{"api_key": "synthetic-value-123"}]),
+            serde_json::json!({"text": "password=synthetic-value-123"}),
+        ] {
             let props = BTreeMap::from([("nested".to_string(), value)]);
             assert!(validate_properties(&props).is_err());
         }
-        assert!(validate_properties(&BTreeMap::from([("confidence".into(), serde_json::json!(0.9))])).is_ok());
+        assert!(validate_properties(&BTreeMap::from([(
+            "confidence".into(),
+            serde_json::json!(0.9)
+        )]))
+        .is_ok());
     }
 
     #[test]
     fn rejects_secret_in_properties() {
         let mut props = BTreeMap::new();
-        props.insert("token".into(), serde_json::json!("sk-1234567890abcdefghijkl"));
+        props.insert(
+            "token".into(),
+            serde_json::json!("sk-1234567890abcdefghijkl"),
+        );
         let d = Draft {
             title: "Bad Node".into(),
             desc: "Clean desc".into(),
@@ -856,49 +972,106 @@ mod edge_tests {
     use super::*;
 
     fn out(to: u64, label: &str) -> Edge {
-        Edge { to, label: label.into(), dir: EdgeDir::Out }
+        Edge {
+            to,
+            label: label.into(),
+            dir: EdgeDir::Out,
+        }
     }
 
     #[test]
     fn a_label_is_one_to_ten_characters_after_trimming() {
         assert!(validate_edge_label("").is_err(), "0 characters");
-        assert!(validate_edge_label("   ").is_err(), "only spaces is 0 characters");
+        assert!(
+            validate_edge_label("   ").is_err(),
+            "only spaces is 0 characters"
+        );
         assert_eq!(validate_edge_label("a").unwrap(), "a", "1 character");
-        assert_eq!(validate_edge_label("0123456789").unwrap(), "0123456789", "10 characters");
+        assert_eq!(
+            validate_edge_label("0123456789").unwrap(),
+            "0123456789",
+            "10 characters"
+        );
         assert!(validate_edge_label("01234567890").is_err(), "11 characters");
-        assert_eq!(validate_edge_label("  about ").unwrap(), "about", "surrounding spaces are trimmed");
+        assert_eq!(
+            validate_edge_label("  about ").unwrap(),
+            "about",
+            "surrounding spaces are trimmed"
+        );
         // The limit counts characters, not bytes: ten two-byte characters fit, eleven do not.
         assert!(validate_edge_label(&"\u{e9}".repeat(10)).is_ok());
         assert!(validate_edge_label(&"\u{e9}".repeat(11)).is_err());
         assert!(validate_edge_label("a\nb").is_err(), "a line break");
         assert!(validate_edge_label("a\tb").is_err(), "a control character");
-        assert!(validate_edge_label("password=hunter22").is_err(), "a credential (and too long)");
+        assert!(
+            validate_edge_label("password=hunter22").is_err(),
+            "a credential (and too long)"
+        );
         assert!(validate_edge_label("api_key=abcdefgh").is_err());
     }
 
     #[test]
     fn a_label_is_compared_exactly() {
         let edges = canonicalize_edges(vec![out(1, "About"), out(1, "about")]).unwrap();
-        assert_eq!(edges.len(), 2, "case matters: two different labels on one pair are two edges");
+        assert_eq!(
+            edges.len(),
+            2,
+            "case matters: two different labels on one pair are two edges"
+        );
     }
 
     #[test]
     fn canonicalize_refuses_a_repeated_edge_and_merges_out_with_in_into_both() {
-        assert_eq!(canonicalize_edges(vec![out(1, "x"), out(1, "x")]).unwrap_err().0, "duplicate edge");
+        assert_eq!(
+            canonicalize_edges(vec![out(1, "x"), out(1, "x")])
+                .unwrap_err()
+                .0,
+            "duplicate edge"
+        );
         let merged = canonicalize_edges(vec![
             out(1, "x"),
             out(2, "y"),
-            Edge { to: 1, label: "x".into(), dir: EdgeDir::In },
+            Edge {
+                to: 1,
+                label: "x".into(),
+                dir: EdgeDir::In,
+            },
         ])
         .unwrap();
         assert_eq!(merged.len(), 2);
-        assert_eq!(merged[0], Edge { to: 1, label: "x".into(), dir: EdgeDir::Both }, "the merged edge keeps the first one's place");
+        assert_eq!(
+            merged[0],
+            Edge {
+                to: 1,
+                label: "x".into(),
+                dir: EdgeDir::Both
+            },
+            "the merged edge keeps the first one's place"
+        );
         assert_eq!(merged[1], out(2, "y"));
-        let both = Edge { to: 1, label: "x".into(), dir: EdgeDir::Both };
-        assert_eq!(canonicalize_edges(vec![both.clone(), out(1, "x")]).unwrap_err().0, "duplicate edge", "out is already covered by both");
+        let both = Edge {
+            to: 1,
+            label: "x".into(),
+            dir: EdgeDir::Both,
+        };
+        assert_eq!(
+            canonicalize_edges(vec![both.clone(), out(1, "x")])
+                .unwrap_err()
+                .0,
+            "duplicate edge",
+            "out is already covered by both"
+        );
         assert!(canonicalize_edges(vec![out(1, "x"), both]).is_err());
         // The same target with a different label or direction stays separate.
-        let two = canonicalize_edges(vec![out(1, "x"), Edge { to: 1, label: "y".into(), dir: EdgeDir::In }]).unwrap();
+        let two = canonicalize_edges(vec![
+            out(1, "x"),
+            Edge {
+                to: 1,
+                label: "y".into(),
+                dir: EdgeDir::In,
+            },
+        ])
+        .unwrap();
         assert_eq!(two.len(), 2);
     }
 
@@ -907,24 +1080,62 @@ mod edge_tests {
         let ok: Vec<Edge> = (1..=32).map(|i| out(i, "x")).collect();
         assert_eq!(canonicalize_edges(ok).unwrap().len(), 32);
         let too_many: Vec<Edge> = (1..=33).map(|i| out(i, "x")).collect();
-        assert_eq!(canonicalize_edges(too_many).unwrap_err().0, "too many edges");
+        assert_eq!(
+            canonicalize_edges(too_many).unwrap_err().0,
+            "too many edges"
+        );
         let specs: Vec<EdgeSpec> = (1..=33).map(EdgeSpec::to).collect();
-        assert_eq!(normalize_edges(Form::Fact, &specs).unwrap_err().0, "too many edges");
+        assert_eq!(
+            normalize_edges(Form::Fact, &specs).unwrap_err().0,
+            "too many edges"
+        );
     }
 
     #[test]
     fn the_built_in_forms_have_their_shape_rules() {
         assert!(normalize_edges(Form::Topic, &[]).unwrap().is_empty());
-        assert_eq!(normalize_edges(Form::Topic, &edges_to(&[1])).unwrap_err().0, "topic nodes must not have edges");
-        assert_eq!(normalize_edges(Form::Fact, &[]).unwrap_err().0, "Fact nodes require 1..=8 edges");
-        assert_eq!(normalize_edges(Form::Claim, &[]).unwrap_err().0, "Claim nodes require 1..=8 edges");
+        assert_eq!(
+            normalize_edges(Form::Topic, &edges_to(&[1])).unwrap_err().0,
+            "topic nodes must not have edges"
+        );
+        assert_eq!(
+            normalize_edges(Form::Fact, &[]).unwrap_err().0,
+            "Fact nodes require 1..=8 edges"
+        );
+        assert_eq!(
+            normalize_edges(Form::Claim, &[]).unwrap_err().0,
+            "Claim nodes require 1..=8 edges"
+        );
         let nine: Vec<EdgeSpec> = (1..=9).map(EdgeSpec::to).collect();
-        assert_eq!(normalize_edges(Form::Fact, &nine).unwrap_err().0, "Fact nodes require 1..=8 edges");
+        assert_eq!(
+            normalize_edges(Form::Fact, &nine).unwrap_err().0,
+            "Fact nodes require 1..=8 edges"
+        );
         let eight: Vec<EdgeSpec> = (1..=8).map(EdgeSpec::to).collect();
         assert_eq!(normalize_edges(Form::Fact, &eight).unwrap().len(), 8);
-        assert_eq!(normalize_edges(Form::Fact, &edges_to(&[1, 1])).unwrap_err().0, "duplicate edge target");
-        let two_labels = [EdgeSpec { to: 1, label: Some("a".into()), dir: EdgeDir::Out }, EdgeSpec { to: 1, label: Some("b".into()), dir: EdgeDir::Out }];
-        assert_eq!(normalize_edges(Form::Claim, &two_labels).unwrap_err().0, "duplicate edge target", "a built-in slot has one edge per target");
+        assert_eq!(
+            normalize_edges(Form::Fact, &edges_to(&[1, 1]))
+                .unwrap_err()
+                .0,
+            "duplicate edge target"
+        );
+        let two_labels = [
+            EdgeSpec {
+                to: 1,
+                label: Some("a".into()),
+                dir: EdgeDir::Out,
+            },
+            EdgeSpec {
+                to: 1,
+                label: Some("b".into()),
+                dir: EdgeDir::Out,
+            },
+        ];
+        assert_eq!(
+            normalize_edges(Form::Claim, &two_labels).unwrap_err().0,
+            "duplicate edge target",
+            "a built-in slot has one edge per target"
+        );
     }
 
     #[test]
@@ -933,40 +1144,98 @@ mod edge_tests {
         assert_eq!(fact, vec![out(3, "about")]);
         let claim = normalize_edges(Form::Claim, &edges_to(&[4])).unwrap();
         assert_eq!(claim, vec![out(4, "cites")]);
-        let custom = normalize_edges(Form::Claim, &[EdgeSpec { to: 4, label: Some(" refutes ".into()), dir: EdgeDir::Out }]).unwrap();
-        assert_eq!(custom, vec![out(4, "refutes")], "any label is accepted, trimmed");
+        let custom = normalize_edges(
+            Form::Claim,
+            &[EdgeSpec {
+                to: 4,
+                label: Some(" refutes ".into()),
+                dir: EdgeDir::Out,
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            custom,
+            vec![out(4, "refutes")],
+            "any label is accepted, trimmed"
+        );
         for dir in [EdgeDir::In, EdgeDir::Both] {
-            let spec = EdgeSpec { to: 4, label: None, dir };
-            assert_eq!(normalize_edges(Form::Fact, &[spec]).unwrap_err().0, "edges of a fact or claim must point out of it");
+            let spec = EdgeSpec {
+                to: 4,
+                label: None,
+                dir,
+            };
+            assert_eq!(
+                normalize_edges(Form::Fact, &[spec]).unwrap_err().0,
+                "edges of a fact or claim must point out of it"
+            );
         }
         assert_eq!(
-            normalize_edges(Form::Fact, &[EdgeSpec { to: 4, label: Some("way too long label".into()), dir: EdgeDir::Out }]).unwrap_err().0,
+            normalize_edges(
+                Form::Fact,
+                &[EdgeSpec {
+                    to: 4,
+                    label: Some("way too long label".into()),
+                    dir: EdgeDir::Out
+                }]
+            )
+            .unwrap_err()
+            .0,
             "edge label must be 1 to 10 characters"
         );
     }
 
     #[test]
     fn an_edge_serializes_without_dir_when_it_points_out() {
-        assert_eq!(serde_json::to_string(&out(3, "about")).unwrap(), r#"{"to":3,"label":"about"}"#);
-        let both = Edge { to: 3, label: "x".into(), dir: EdgeDir::Both };
-        assert_eq!(serde_json::to_string(&both).unwrap(), r#"{"to":3,"label":"x","dir":"both"}"#);
+        assert_eq!(
+            serde_json::to_string(&out(3, "about")).unwrap(),
+            r#"{"to":3,"label":"about"}"#
+        );
+        let both = Edge {
+            to: 3,
+            label: "x".into(),
+            dir: EdgeDir::Both,
+        };
+        assert_eq!(
+            serde_json::to_string(&both).unwrap(),
+            r#"{"to":3,"label":"x","dir":"both"}"#
+        );
         let back: Edge = serde_json::from_str(r#"{"to":3,"label":"x","dir":"in"}"#).unwrap();
         assert_eq!(back.dir, EdgeDir::In);
         assert!(serde_json::from_str::<Edge>(r#"{"to":3,"label":"x","dir":"sideways"}"#).is_err());
-        assert!(serde_json::from_str::<Edge>(r#"{"to":3,"label":"x","lable":"y"}"#).is_err(), "unknown keys are refused");
+        assert!(
+            serde_json::from_str::<Edge>(r#"{"to":3,"label":"x","lable":"y"}"#).is_err(),
+            "unknown keys are refused"
+        );
     }
 
     #[test]
     fn input_parents_is_the_short_form_of_edges() {
-        let d: Draft = serde_json::from_str(r#"{"title":"t","desc":"d","form":"fact","parents":[1,2]}"#).unwrap();
+        let d: Draft =
+            serde_json::from_str(r#"{"title":"t","desc":"d","form":"fact","parents":[1,2]}"#)
+                .unwrap();
         assert_eq!(d.edges, edges_to(&[1, 2]));
-        let d: Draft = serde_json::from_str(r#"{"title":"t","desc":"d","form":"fact","edges":[{"to":1,"label":"about"},{"to":2}]}"#).unwrap();
+        let d: Draft = serde_json::from_str(
+            r#"{"title":"t","desc":"d","form":"fact","edges":[{"to":1,"label":"about"},{"to":2}]}"#,
+        )
+        .unwrap();
         assert_eq!(d.edges[0].label.as_deref(), Some("about"));
         assert_eq!(d.edges[1], EdgeSpec::to(2));
         let d: Draft = serde_json::from_str(r#"{"title":"t","desc":"d","form":"topic"}"#).unwrap();
         assert!(d.edges.is_empty());
-        assert!(serde_json::from_str::<Draft>(r#"{"title":"t","desc":"d","form":"fact","parents":[1],"edges":[{"to":1}]}"#).is_err(), "both at once");
-        assert!(serde_json::from_str::<Draft>(r#"{"title":"t","desc":"d","form":"fact","edges":[{"label":"x"}]}"#).is_err(), "an edge needs a target");
+        assert!(
+            serde_json::from_str::<Draft>(
+                r#"{"title":"t","desc":"d","form":"fact","parents":[1],"edges":[{"to":1}]}"#
+            )
+            .is_err(),
+            "both at once"
+        );
+        assert!(
+            serde_json::from_str::<Draft>(
+                r#"{"title":"t","desc":"d","form":"fact","edges":[{"label":"x"}]}"#
+            )
+            .is_err(),
+            "an edge needs a target"
+        );
         let p: NodePatch = serde_json::from_str(r#"{"parents":[7]}"#).unwrap();
         assert_eq!(p.edges, Some(edges_to(&[7])));
         let p: NodePatch = serde_json::from_str(r#"{"title":"x"}"#).unwrap();
@@ -976,13 +1245,20 @@ mod edge_tests {
 
     #[test]
     fn a_stored_record_with_only_parents_loads_with_default_labelled_edges() {
-        let fact: Node = serde_json::from_str(r#"{"id":2,"title":"t","desc":"d","form":"fact","kind":"fact","parents":[1,5]}"#).unwrap();
+        let fact: Node = serde_json::from_str(
+            r#"{"id":2,"title":"t","desc":"d","form":"fact","kind":"fact","parents":[1,5]}"#,
+        )
+        .unwrap();
         assert_eq!(fact.edges, vec![out(1, "about"), out(5, "about")]);
         assert_eq!(fact.parent_ids(), vec![1, 5]);
-        let claim: Node = serde_json::from_str(r#"{"id":3,"title":"t","desc":"d","kind":"claim","parents":[2]}"#).unwrap();
+        let claim: Node =
+            serde_json::from_str(r#"{"id":3,"title":"t","desc":"d","kind":"claim","parents":[2]}"#)
+                .unwrap();
         assert_eq!(claim.edges, vec![out(2, "cites")]);
         // A legacy topic that has parents (a migrated v1 project) still loads; its label is the neutral one.
-        let odd: Node = serde_json::from_str(r#"{"id":4,"title":"t","desc":"d","form":"topic","parents":[2]}"#).unwrap();
+        let odd: Node =
+            serde_json::from_str(r#"{"id":4,"title":"t","desc":"d","form":"topic","parents":[2]}"#)
+                .unwrap();
         assert_eq!(odd.edges, vec![out(2, LEGACY_EDGE_LABEL)]);
     }
 
@@ -990,16 +1266,30 @@ mod edge_tests {
     fn edges_win_over_parents_when_a_record_has_both() {
         let n: Node = serde_json::from_str(r#"{"id":2,"title":"t","desc":"d","form":"fact","edges":[{"to":9,"label":"mine"}],"parents":[1]}"#).unwrap();
         assert_eq!(n.edges, vec![out(9, "mine")]);
-        let none: Node = serde_json::from_str(r#"{"id":2,"title":"t","desc":"d","form":"topic","edges":[],"parents":[]}"#).unwrap();
+        let none: Node = serde_json::from_str(
+            r#"{"id":2,"title":"t","desc":"d","form":"topic","edges":[],"parents":[]}"#,
+        )
+        .unwrap();
         assert!(none.edges.is_empty());
     }
 
     #[test]
     fn parent_ids_are_the_out_edge_targets_in_order_without_repeats() {
-        let mut n: Node = serde_json::from_str(r#"{"id":2,"title":"t","desc":"d","form":"fact","parents":[3,1]}"#).unwrap();
-        n.edges.push(Edge { to: 7, label: "x".into(), dir: EdgeDir::In });
+        let mut n: Node = serde_json::from_str(
+            r#"{"id":2,"title":"t","desc":"d","form":"fact","parents":[3,1]}"#,
+        )
+        .unwrap();
+        n.edges.push(Edge {
+            to: 7,
+            label: "x".into(),
+            dir: EdgeDir::In,
+        });
         n.edges.push(out(3, "again"));
-        assert_eq!(n.parent_ids(), vec![3, 1], "an in-edge is not a parent, a repeat is dropped");
+        assert_eq!(
+            n.parent_ids(),
+            vec![3, 1],
+            "an in-edge is not a parent, a repeat is dropped"
+        );
         assert!(n.has_edge_to(7), "any direction counts for has_edge_to");
     }
 
@@ -1007,9 +1297,17 @@ mod edge_tests {
     fn retargeting_keeps_the_label_and_never_duplicates_a_target() {
         let mut n: Node = serde_json::from_str(r#"{"id":2,"title":"t","desc":"d","form":"fact","edges":[{"to":1,"label":"mine"},{"to":5,"label":"other"}]}"#).unwrap();
         n.retarget_edges(1, 9);
-        assert_eq!(n.edges, vec![out(5, "other"), out(9, "mine")], "removed then appended, as a parent list always was");
+        assert_eq!(
+            n.edges,
+            vec![out(5, "other"), out(9, "mine")],
+            "removed then appended, as a parent list always was"
+        );
         n.retarget_edges(5, 9);
-        assert_eq!(n.edges, vec![out(9, "mine")], "the node already pointed at 9");
+        assert_eq!(
+            n.edges,
+            vec![out(9, "mine")],
+            "the node already pointed at 9"
+        );
         n.retarget_edges(42, 1);
         assert_eq!(n.edges, vec![out(9, "mine")], "nothing pointed at 42");
         assert!(n.remove_edges_to(9));

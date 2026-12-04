@@ -9,7 +9,8 @@ use std::collections::{HashMap, VecDeque};
 
 pub const QUERY_LRU_CAP: usize = 256;
 /// Document vectors, keyed by a stable content hash (see `document_key`).
-pub const DOC_EMBED_CACHE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("doc_embed_cache_v3");
+pub const DOC_EMBED_CACHE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("doc_embed_cache_v3");
 /// The persistent i8 hot working set: one row per model tag (see `write_hot_set`).
 pub const HOT_SET: TableDefinition<&str, &[u8]> = TableDefinition::new("hot_set_v1");
 /// Earlier cache layouts (keyed by node id, content hash from `DefaultHasher`, whose output
@@ -50,7 +51,10 @@ pub fn server_query_text(query: &str) -> String {
     let capped: String = if chars.len() > SERVER_QUERY_MAX_CHARS {
         let head = SERVER_QUERY_MAX_CHARS * 30 / 100;
         let tail = SERVER_QUERY_MAX_CHARS - head;
-        chars[..head].iter().chain(&chars[chars.len() - tail..]).collect()
+        chars[..head]
+            .iter()
+            .chain(&chars[chars.len() - tail..])
+            .collect()
     } else {
         query.to_owned()
     };
@@ -87,7 +91,10 @@ fn decode_vec(bytes: &[u8]) -> Option<QuantizedVec> {
         return None;
     }
     let scale = f32::from_le_bytes(bytes[..4].try_into().ok()?);
-    Some(QuantizedVec { scale, data: bytes[4..].iter().map(|&b| b as i8).collect() })
+    Some(QuantizedVec {
+        scale,
+        data: bytes[4..].iter().map(|&b| b as i8).collect(),
+    })
 }
 
 /// Point lookups of cached document vectors (no scan of the table).
@@ -113,10 +120,15 @@ pub fn get_document_vectors(
 }
 
 /// Stores freshly embedded document vectors, and drops the older cache layouts.
-pub fn put_document_vectors(db: &Database, entries: &[([u8; 32], QuantizedVec)]) -> Result<(), String> {
+pub fn put_document_vectors(
+    db: &Database,
+    entries: &[([u8; 32], QuantizedVec)],
+) -> Result<(), String> {
     let write = db.begin_write().map_err(|e| e.to_string())?;
     {
-        let mut table = write.open_table(DOC_EMBED_CACHE).map_err(|e| e.to_string())?;
+        let mut table = write
+            .open_table(DOC_EMBED_CACHE)
+            .map_err(|e| e.to_string())?;
         for (key, vector) in entries {
             table
                 .insert(key.as_slice(), encode_vec(vector).as_slice())
@@ -162,7 +174,9 @@ pub fn write_hot_set(
     let write = db.begin_write().map_err(|e| e.to_string())?;
     {
         let mut table = write.open_table(HOT_SET).map_err(|e| e.to_string())?;
-        table.insert(tag, out.as_slice()).map_err(|e| e.to_string())?;
+        table
+            .insert(tag, out.as_slice())
+            .map_err(|e| e.to_string())?;
     }
     write.commit().map_err(|e| e.to_string())
 }
@@ -211,7 +225,11 @@ pub fn clear_hot_sets(db: &Database) -> Result<usize, String> {
     let n = {
         let mut table = write.open_table(HOT_SET).map_err(|e| e.to_string())?;
         let n = table.len().map_err(|e| e.to_string())? as usize;
-        let tags: Vec<String> = table.iter().map_err(|e| e.to_string())?.filter_map(|r| r.ok().map(|(k, _)| k.value().to_owned())).collect();
+        let tags: Vec<String> = table
+            .iter()
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok().map(|(k, _)| k.value().to_owned()))
+            .collect();
         for tag in &tags {
             table.remove(tag.as_str()).map_err(|e| e.to_string())?;
         }
@@ -224,14 +242,19 @@ pub fn clear_hot_sets(db: &Database) -> Result<usize, String> {
 /// The persisted working set for `tag` and the `project_kb_version` it was built at.
 /// A missing or malformed row is `None` (the caller rebuilds it).
 #[allow(clippy::type_complexity)]
-pub fn read_hot_set(db: &Database, tag: &str) -> Result<Option<(u64, Vec<(u64, QuantizedVec)>)>, String> {
+pub fn read_hot_set(
+    db: &Database,
+    tag: &str,
+) -> Result<Option<(u64, Vec<(u64, QuantizedVec)>)>, String> {
     let read = db.begin_read().map_err(|e| e.to_string())?;
     let table = match read.open_table(HOT_SET) {
         Ok(table) => table,
         Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
-    let Some(row) = table.get(tag).map_err(|e| e.to_string())? else { return Ok(None) };
+    let Some(row) = table.get(tag).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
     let b = row.value();
     if b.len() < 16 {
         return Ok(None);
@@ -239,7 +262,9 @@ pub fn read_hot_set(db: &Database, tag: &str) -> Result<Option<(u64, Vec<(u64, Q
     let version = u64::from_le_bytes(b[0..8].try_into().unwrap());
     let n = u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize;
     let dim = u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize;
-    let Some(total) = n.checked_mul(8 + 4 + dim) else { return Ok(None) };
+    let Some(total) = n.checked_mul(8 + 4 + dim) else {
+        return Ok(None);
+    };
     if b.len() != 16 + total {
         return Ok(None);
     }
@@ -252,7 +277,10 @@ pub fn read_hot_set(db: &Database, tag: &str) -> Result<Option<(u64, Vec<(u64, Q
                 u64::from_le_bytes(ids[i * 8..i * 8 + 8].try_into().unwrap()),
                 QuantizedVec {
                     scale: f32::from_le_bytes(scales[i * 4..i * 4 + 4].try_into().unwrap()),
-                    data: data[i * dim..(i + 1) * dim].iter().map(|&x| x as i8).collect(),
+                    data: data[i * dim..(i + 1) * dim]
+                        .iter()
+                        .map(|&x| x as i8)
+                        .collect(),
                 },
             )
         })
@@ -396,7 +424,10 @@ pub fn local_embedding(port: u16, text: &str) -> Result<QuantizedVec, String> {
                 .ok_or("invalid embedding value".to_string())
         })
         .collect::<Result<_, _>>()?;
-    Ok(QuantizedVec::from_f32(&apply_mrl(values, mrl_dim_from_env()?)?))
+    Ok(QuantizedVec::from_f32(&apply_mrl(
+        values,
+        mrl_dim_from_env()?,
+    )?))
 }
 
 /// Matryoshka sizes EmbeddingGemma supports; anything else is rejected rather than guessed.
@@ -414,24 +445,44 @@ pub fn mrl_dim_from_env() -> Result<Option<usize>, String> {
 }
 
 pub fn parse_mrl_dim(text: &str) -> Result<usize, String> {
-    let dim: usize = text.parse().map_err(|_| "MRL dimension must be an integer")?;
-    if MRL_DIMS.contains(&dim) { Ok(dim) } else { Err(format!("MRL dimension must be one of {MRL_DIMS:?}")) }
+    let dim: usize = text
+        .parse()
+        .map_err(|_| "MRL dimension must be an integer")?;
+    if MRL_DIMS.contains(&dim) {
+        Ok(dim)
+    } else {
+        Err(format!("MRL dimension must be one of {MRL_DIMS:?}"))
+    }
 }
 
 /// Keep the first `dim` components and L2-renormalize (Matryoshka truncation).
 /// `None` returns the vector unchanged. Fails closed on short, non-finite or zero vectors.
 pub fn apply_mrl(mut v: Vec<f32>, dim: Option<usize>) -> Result<Vec<f32>, String> {
     let Some(dim) = dim else { return Ok(v) };
-    if v.len() < dim { return Err(format!("embedding has {} values, fewer than MRL dimension {dim}", v.len())); }
+    if v.len() < dim {
+        return Err(format!(
+            "embedding has {} values, fewer than MRL dimension {dim}",
+            v.len()
+        ));
+    }
     v.truncate(dim);
-    let norm = v.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>().sqrt();
-    if !norm.is_finite() || norm < 1e-8 { return Err("embedding cannot be renormalized".into()); }
+    let norm = v
+        .iter()
+        .map(|x| (*x as f64) * (*x as f64))
+        .sum::<f64>()
+        .sqrt();
+    if !norm.is_finite() || norm < 1e-8 {
+        return Err("embedding cannot be renormalized".into());
+    }
     Ok(v.into_iter().map(|x| (x as f64 / norm) as f32).collect())
 }
 
 /// Cache identity that changes whenever the truncation size does, so stale vectors are never mixed.
 pub fn mrl_tag(tag: &str, dim: Option<usize>) -> String {
-    match dim { Some(d) => format!("{tag}+mrl{d}"), None => tag.to_owned() }
+    match dim {
+        Some(d) => format!("{tag}+mrl{d}"),
+        None => tag.to_owned(),
+    }
 }
 
 pub fn reciprocal_rank_fusion(lexical_ids: &[u64], vector_ids: &[u64], top_k: usize) -> Vec<u64> {
@@ -481,10 +532,14 @@ mod tests {
         assert_ne!(mrl_tag("m", Some(256)), "m");
     }
     fn lcg_vec(seed: u64, dim: usize) -> Vec<f32> {
-        let mut x = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let mut x = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         (0..dim)
             .map(|_| {
-                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                x = x
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 ((x >> 33) as f32 / (1u64 << 31) as f32) - 0.5
             })
             .collect()
@@ -495,7 +550,13 @@ mod tests {
         let k = document_key("model|m", "title", "desc");
         // A fixed value: the key must not change between runs, machines or Rust releases.
         let hex: String = k.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(hex, document_key("model|m", "title", "desc").iter().map(|b| format!("{b:02x}")).collect::<String>());
+        assert_eq!(
+            hex,
+            document_key("model|m", "title", "desc")
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
         assert_eq!(hex.len(), 64);
         assert_ne!(k, document_key("model|n", "title", "desc"));
         assert_ne!(k, document_key("model|m", "title2", "desc"));
@@ -503,8 +564,7 @@ mod tests {
         // Field boundaries are part of the key.
         assert_ne!(document_key("m", "ab", "c"), document_key("m", "a", "bc"));
         assert_eq!(
-            hex,
-            "5649b82d0d877364901bbc76005a14d1baa8a5ce86eb203ca51dfd686f093e56",
+            hex, "5649b82d0d877364901bbc76005a14d1baa8a5ce86eb203ca51dfd686f093e56",
             "the key format changed: every cached vector would be re-embedded"
         );
     }
@@ -513,20 +573,39 @@ mod tests {
     fn prompt_formats_match_the_embeddinggemma_retrieval_format_on_every_path() {
         assert_eq!(gemma::QUERY_PREFIX, "task: search result | query: ");
         assert_eq!(
-            format!("{}{}", gemma::DOC_PREFIX, document_text("Redb", "an embedded store")),
+            format!(
+                "{}{}",
+                gemma::DOC_PREFIX,
+                document_text("Redb", "an embedded store")
+            ),
             "title: Redb | text: an embedded store"
         );
-        assert_eq!(server_document_text("Redb", "an embedded store"), "title: Redb | text: an embedded store");
-        assert_eq!(server_query_text("find redb"), "task: search result | query: find redb");
+        assert_eq!(
+            server_document_text("Redb", "an embedded store"),
+            "title: Redb | text: an embedded store"
+        );
+        assert_eq!(
+            server_query_text("find redb"),
+            "task: search result | query: find redb"
+        );
         // A long query keeps its head and tail within the same budget as the in-process model.
-        let long: String = (0..6000).map(|i| char::from(b'a' + (i % 26) as u8)).collect();
+        let long: String = (0..6000)
+            .map(|i| char::from(b'a' + (i % 26) as u8))
+            .collect();
         let sent = server_query_text(&long);
         let body = sent.strip_prefix(gemma::QUERY_PREFIX).unwrap();
         assert_eq!(body.chars().count(), SERVER_QUERY_MAX_CHARS);
         assert!(body.starts_with(&long[..100]) && body.ends_with(&long[long.len() - 100..]));
         // Multi-byte characters are never split.
         let wide: String = "\u{00e9}".repeat(5000);
-        assert_eq!(server_query_text(&wide).strip_prefix(gemma::QUERY_PREFIX).unwrap().chars().count(), SERVER_QUERY_MAX_CHARS);
+        assert_eq!(
+            server_query_text(&wide)
+                .strip_prefix(gemma::QUERY_PREFIX)
+                .unwrap()
+                .chars()
+                .count(),
+            SERVER_QUERY_MAX_CHARS
+        );
     }
 
     #[test]
@@ -543,18 +622,45 @@ mod tests {
         assert_eq!((back[&key].scale, &back[&key].data), (v.scale, &v.data));
         // Hot set: absent, then present at its version, byte-exact.
         assert!(read_hot_set(&db, "m").unwrap().is_none());
-        assert_eq!(index_status(&db).unwrap(), IndexStatus { hot_sets: vec![], cached_vectors: 1 }, "one cached vector, no hot set yet");
-        let entries: Vec<(u64, QuantizedVec)> = (1..=5).map(|i| (i, QuantizedVec::from_f32(&lcg_vec(i, 64)))).collect();
+        assert_eq!(
+            index_status(&db).unwrap(),
+            IndexStatus {
+                hot_sets: vec![],
+                cached_vectors: 1
+            },
+            "one cached vector, no hot set yet"
+        );
+        let entries: Vec<(u64, QuantizedVec)> = (1..=5)
+            .map(|i| (i, QuantizedVec::from_f32(&lcg_vec(i, 64))))
+            .collect();
         write_hot_set(&db, "m", 42, &entries).unwrap();
-        assert_eq!(index_status(&db).unwrap(), IndexStatus { hot_sets: vec![("m".to_string(), 42, 5)], cached_vectors: 1 });
+        assert_eq!(
+            index_status(&db).unwrap(),
+            IndexStatus {
+                hot_sets: vec![("m".to_string(), 42, 5)],
+                cached_vectors: 1
+            }
+        );
         let (version, got) = read_hot_set(&db, "m").unwrap().unwrap();
         assert_eq!(version, 42);
         assert_eq!(got.len(), 5);
         for ((ia, va), (ib, vb)) in entries.iter().zip(&got) {
             assert_eq!((ia, va.scale, &va.data), (ib, vb.scale, &vb.data));
         }
-        assert!(read_hot_set(&db, "other").unwrap().is_none(), "one row per model tag");
-        assert!(write_hot_set(&db, "m", 1, &[(1, QuantizedVec::from_f32(&[1.0, 0.0])), (2, QuantizedVec::from_f32(&[1.0]))]).is_err());
+        assert!(
+            read_hot_set(&db, "other").unwrap().is_none(),
+            "one row per model tag"
+        );
+        assert!(write_hot_set(
+            &db,
+            "m",
+            1,
+            &[
+                (1, QuantizedVec::from_f32(&[1.0, 0.0])),
+                (2, QuantizedVec::from_f32(&[1.0]))
+            ]
+        )
+        .is_err());
         // A damaged row is treated as absent, never as data.
         {
             let w = db.begin_write().unwrap();
@@ -576,28 +682,50 @@ mod tests {
         let dim = 768;
         let cosine = |a: &[f32], b: &[f32]| {
             let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
-            dot / (a.iter().map(|x| x * x).sum::<f32>().sqrt() * b.iter().map(|x| x * x).sum::<f32>().sqrt())
+            dot / (a.iter().map(|x| x * x).sum::<f32>().sqrt()
+                * b.iter().map(|x| x * x).sum::<f32>().sqrt())
         };
         // 40 topics of 25 nodes each: a shared direction plus individual noise.
         let centers: Vec<Vec<f32>> = (0..40).map(|c| lcg_vec(1000 + c, dim)).collect();
         let docs: Vec<Vec<f32>> = (0..1000u64)
             .map(|i| {
                 let noise = lcg_vec(i, dim);
-                centers[(i % 40) as usize].iter().zip(&noise).map(|(c, n)| c + 0.8 * n).collect()
+                centers[(i % 40) as usize]
+                    .iter()
+                    .zip(&noise)
+                    .map(|(c, n)| c + 0.8 * n)
+                    .collect()
             })
             .collect();
         let quantized: Vec<QuantizedVec> = docs.iter().map(|d| QuantizedVec::from_f32(d)).collect();
         let mut overlap = 0usize;
         let queries = 40;
-        for q in 0..queries {
-            let query: Vec<f32> = centers[q].iter().zip(lcg_vec(5000 + q as u64, dim)).map(|(c, n)| c + 0.5 * n).collect();
+        for (q, center) in centers.iter().enumerate().take(queries) {
+            let query: Vec<f32> = center
+                .iter()
+                .zip(lcg_vec(5000 + q as u64, dim))
+                .map(|(c, n)| c + 0.5 * n)
+                .collect();
             let qq = QuantizedVec::from_f32(&query);
-            let mut exact: Vec<(f32, usize)> = docs.iter().enumerate().map(|(i, d)| (cosine(&query, d), i)).collect();
-            let mut approx: Vec<(f32, usize)> = quantized.iter().enumerate().map(|(i, d)| (qq.cosine(d), i)).collect();
+            let mut exact: Vec<(f32, usize)> = docs
+                .iter()
+                .enumerate()
+                .map(|(i, d)| (cosine(&query, d), i))
+                .collect();
+            let mut approx: Vec<(f32, usize)> = quantized
+                .iter()
+                .enumerate()
+                .map(|(i, d)| (qq.cosine(d), i))
+                .collect();
             exact.sort_by(|a, b| b.0.total_cmp(&a.0));
             approx.sort_by(|a, b| b.0.total_cmp(&a.0));
-            let top: std::collections::HashSet<usize> = exact.iter().take(10).map(|x| x.1).collect();
-            overlap += approx.iter().take(10).filter(|x| top.contains(&x.1)).count();
+            let top: std::collections::HashSet<usize> =
+                exact.iter().take(10).map(|x| x.1).collect();
+            overlap += approx
+                .iter()
+                .take(10)
+                .filter(|x| top.contains(&x.1))
+                .count();
         }
         let agreement = overlap as f64 / (queries * 10) as f64;
         eprintln!("i8 vs f32 top-10 agreement over {queries} queries: {agreement:.3}");

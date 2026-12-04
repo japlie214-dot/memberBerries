@@ -51,8 +51,16 @@ fn tokens(values: &[u32], query: bool) -> Vec<i64> {
 /// The two ONNX variants the loader accepts (one per model directory): the 4-bit one and
 /// the 8-bit one. The directory decides; the file names and sizes are part of the identity.
 const VARIANTS: [[&str; 3]; 2] = [
-    ["tokenizer.json", "onnx/model_q4.onnx", "onnx/model_q4.onnx_data"],
-    ["tokenizer.json", "onnx/model_quantized.onnx", "onnx/model_quantized.onnx_data"],
+    [
+        "tokenizer.json",
+        "onnx/model_q4.onnx",
+        "onnx/model_q4.onnx_data",
+    ],
+    [
+        "tokenizer.json",
+        "onnx/model_quantized.onnx",
+        "onnx/model_quantized.onnx_data",
+    ],
 ];
 
 /// The files of the variant present in `directory` (the 4-bit one when neither is, so
@@ -173,7 +181,9 @@ impl GemmaEmbedder {
             .map_err(|e| e.to_string())?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| e.to_string())?
-            .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(cpu_arena()).build()])
+            .with_execution_providers([ort::ep::CPU::default()
+                .with_arena_allocator(cpu_arena())
+                .build()])
             .map_err(|e| e.to_string())?
             .with_memory_pattern(cpu_arena())
             .map_err(|e| e.to_string())?
@@ -196,9 +206,15 @@ impl GemmaEmbedder {
         self.embed_tagged(text, false).map(|(_, v)| v)
     }
     pub fn embed_tagged(&self, text: &str, query: bool) -> Result<(String, Vec<f32>), String> {
-        self.model.with(|| self.load(), |model| self.infer(model, text, query))
+        self.model
+            .with(|| self.load(), |model| self.infer(model, text, query))
     }
-    fn infer(&self, model: &mut Model, text: &str, query: bool) -> Result<(String, Vec<f32>), String> {
+    fn infer(
+        &self,
+        model: &mut Model,
+        text: &str,
+        query: bool,
+    ) -> Result<(String, Vec<f32>), String> {
         if file_stamp(&self.directory)? != model.stamp {
             return Err("model files changed; restart to reload".into());
         }
@@ -297,7 +313,11 @@ mod tests {
         assert_eq!(capped[152], 152);
         assert_eq!(capped[153], 641);
         assert_eq!(tokens(&values, false).len(), 1000);
-        assert_eq!(tokens(&values[..400], true).len(), 400, "a query under the budget is untouched");
+        assert_eq!(
+            tokens(&values[..400], true).len(),
+            400,
+            "a query under the budget is untouched"
+        );
     }
     #[test]
     fn identity_changes_for_each_model_file() {
@@ -329,7 +349,11 @@ mod tests {
         std::fs::create_dir_all(&none).unwrap();
         assert_eq!(files(&q4)[1], "onnx/model_q4.onnx");
         assert_eq!(files(&q8)[1], "onnx/model_quantized.onnx");
-        assert_eq!(files(&none)[1], "onnx/model_q4.onnx", "a missing model is reported by the default names");
+        assert_eq!(
+            files(&none)[1],
+            "onnx/model_q4.onnx",
+            "a missing model is reported by the default names"
+        );
         assert!(file_stamp(&q8).is_ok() && file_stamp(&none).is_err());
         // Identical bytes in the two variants still give different identities (so vectors never mix).
         assert_ne!(model_identity(&q4).unwrap(), model_identity(&q8).unwrap());
@@ -337,9 +361,13 @@ mod tests {
     }
     #[test]
     fn default_threads_is_half_the_cores_between_2_and_8() {
-        let got: Vec<usize> = [1, 2, 4, 8, 12, 16, 64].iter().map(|c| default_threads(*c)).collect();
+        let got: Vec<usize> = [1, 2, 4, 8, 12, 16, 64]
+            .iter()
+            .map(|c| default_threads(*c))
+            .collect();
         assert_eq!(got, [2, 2, 2, 4, 6, 8, 8]);
-        assert!((2..=MAX_DEFAULT_THREADS).contains(&default_threads(memb_win::probe_hardware().physical_cores)));
+        assert!((2..=MAX_DEFAULT_THREADS)
+            .contains(&default_threads(memb_win::probe_hardware().physical_cores)));
     }
     #[test]
     fn missing_model_returns_error() {

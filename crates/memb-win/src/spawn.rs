@@ -12,15 +12,18 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
-    PROCESS_INFORMATION, STARTUPINFOW,
+    CreateProcessW, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+    DETACHED_PROCESS, PROCESS_INFORMATION, STARTUPINFOW,
 };
 
 const BS: u16 = 0x5c;
 
 fn quote(arg: &OsStr) -> Vec<u16> {
     let text: Vec<u16> = arg.encode_wide().collect();
-    let needs = text.is_empty() || text.iter().any(|c| *c == b' ' as u16 || *c == b'\t' as u16 || *c == b'"' as u16);
+    let needs = text.is_empty()
+        || text
+            .iter()
+            .any(|c| *c == b' ' as u16 || *c == b'\t' as u16 || *c == b'"' as u16);
     if !needs {
         return text;
     }
@@ -32,14 +35,14 @@ fn quote(arg: &OsStr) -> Vec<u16> {
             continue;
         }
         if c == b'"' as u16 {
-            out.extend(std::iter::repeat(BS).take(backslashes * 2 + 1));
+            out.extend(std::iter::repeat_n(BS, backslashes * 2 + 1));
         } else {
-            out.extend(std::iter::repeat(BS).take(backslashes));
+            out.extend(std::iter::repeat_n(BS, backslashes));
         }
         backslashes = 0;
         out.push(c);
     }
-    out.extend(std::iter::repeat(BS).take(backslashes * 2));
+    out.extend(std::iter::repeat_n(BS, backslashes * 2));
     out.push(b'"' as u16);
     out
 }
@@ -65,7 +68,18 @@ pub fn spawn_detached(exe: &Path, args: &[&str], breakaway: bool) -> io::Result<
         };
         let mut info: PROCESS_INFORMATION = std::mem::zeroed();
         // bInheritHandles = FALSE is the point of this function.
-        let ok = CreateProcessW(null(), line.as_mut_ptr(), null(), null(), 0, flags, null_mut(), null(), &startup, &mut info);
+        let ok = CreateProcessW(
+            null(),
+            line.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            flags,
+            null_mut(),
+            null(),
+            &startup,
+            &mut info,
+        );
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -91,6 +105,11 @@ mod tests {
 
     #[test]
     fn a_missing_program_is_an_error_not_a_panic() {
-        assert!(spawn_detached(Path::new(r"C:\no\such\memb-xyz.exe"), &["embed-service"], false).is_err());
+        assert!(spawn_detached(
+            Path::new(r"C:\no\such\memb-xyz.exe"),
+            &["embed-service"],
+            false
+        )
+        .is_err());
     }
 }

@@ -12,7 +12,9 @@ fn repo() -> PathBuf {
 }
 
 fn files_under(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.flatten() {
         let p = e.path();
         if p.is_dir() {
@@ -20,7 +22,11 @@ fn files_under(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
                 continue;
             }
             files_under(&p, exts, out);
-        } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| exts.contains(&x)) {
+        } else if p
+            .extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| exts.contains(&x))
+        {
             out.push(p);
         }
     }
@@ -35,7 +41,9 @@ fn says_note(line: &str) -> bool {
     while let Some(at) = lower[from..].find("note") {
         let i = from + at;
         let end = i + 4;
-        let before_ok = i == 0 || !b[i - 1].is_ascii_alphabetic() || (b[i] == b'N' && b[i - 1].is_ascii_lowercase());
+        let before_ok = i == 0
+            || !b[i - 1].is_ascii_alphabetic()
+            || (b[i] == b'N' && b[i - 1].is_ascii_lowercase());
         let mut after = end;
         if after < b.len() && b[after] == b's' {
             after += 1;
@@ -53,15 +61,15 @@ fn says_note(line: &str) -> bool {
 /// appears, and only that occurrence: any other use of the old word on the same line is still
 /// caught (T068; before, one allowed name let the whole line through).
 const ALLOWED: &[&str] = &[
-    "notes_v2",       // a redb table name is part of the file format
-    "\"note_id\"",    // persisted key of a revision, a ledger row and the embedding wire
+    "notes_v2",    // a redb table name is part of the file format
+    "\"note_id\"", // persisted key of a revision, a ledger row and the embedding wire
     "`note_id`",
     "\\\"notes\\\"", // the legacy fixture inside a raw string
     "related_note_ids",
-    "max_notes",      // the config key before 0.24.0, still accepted
-    "--note",         // the CLI flag before 0.24.0, still accepted
-    "\"notes\"",      // the legacy v1 project file and its migration test fixtures
-    "note:{}:{}",     // the evidence-packet hash input: changing it would re-judge every packet
+    "max_notes",            // the config key before 0.24.0, still accepted
+    "--note",               // the CLI flag before 0.24.0, still accepted
+    "\"notes\"",            // the legacy v1 project file and its migration test fixtures
+    "note:{}:{}", // the evidence-packet hash input: changing it would re-judge every packet
     "called these `notes`", // the store's comment on the v0.3.0 file format
 ];
 
@@ -108,10 +116,17 @@ fn offenders(root: &Path, files: &[PathBuf], skip: &[&str]) -> Vec<String> {
         if skip.contains(&name) {
             continue;
         }
-        let Ok(text) = fs::read_to_string(f) else { continue };
+        let Ok(text) = fs::read_to_string(f) else {
+            continue;
+        };
         for (n, line) in text.lines().enumerate() {
             if offends(line) {
-                out.push(format!("{}:{}: {}", f.strip_prefix(root).unwrap().display(), n + 1, line.trim().chars().take(110).collect::<String>()));
+                out.push(format!(
+                    "{}:{}: {}",
+                    f.strip_prefix(root).unwrap().display(),
+                    n + 1,
+                    line.trim().chars().take(110).collect::<String>()
+                ));
             }
         }
     }
@@ -130,19 +145,46 @@ fn docs_skills_config_scripts_and_sources_say_node_not_note() {
         files_under(&c.path().join("src"), &["rs", "html"], &mut sources);
     }
     // These tests and scripts drive OLD programs, so they must name what the old replies said.
-    let skip = ["migration-rehearsal.py", "form-compat-rehearsal.py", "node-compat-rehearsal.py", "node_rename.rs"];
+    let skip = [
+        "migration-rehearsal.py",
+        "form-compat-rehearsal.py",
+        "node-compat-rehearsal.py",
+        "node_rename.rs",
+    ];
     let mut bad = offenders(&root, &docs, &skip);
     bad.extend(offenders(&root, &sources, &skip));
-    assert!(bad.is_empty(), "the old word is still used:\n{}", bad.join("\n"));
-    assert!(docs.len() > 10 && sources.len() > 15, "the scan found too few files ({} docs, {} sources)", docs.len(), sources.len());
+    assert!(
+        bad.is_empty(),
+        "the old word is still used:\n{}",
+        bad.join("\n")
+    );
+    assert!(
+        docs.len() > 10 && sources.len() > 15,
+        "the scan found too few files ({} docs, {} sources)",
+        docs.len(),
+        sources.len()
+    );
 }
 
 #[test]
 fn the_scan_notices_the_old_word_and_lets_the_compatibility_names_through() {
-    for line in ["a note about orchards", "the Notes list", "struct NoteStatus {", "let old_note = 1;", "Vec<Note>", "\"note\": 5"] {
+    for line in [
+        "a note about orchards",
+        "the Notes list",
+        "struct NoteStatus {",
+        "let old_note = 1;",
+        "Vec<Note>",
+        "\"note\": 5",
+    ] {
         assert!(says_note(line), "{line}");
     }
-    for line in ["a notice", "denote x", "TableDoesNotExist", "Noted that", "nodes and nodes"] {
+    for line in [
+        "a notice",
+        "denote x",
+        "TableDoesNotExist",
+        "Noted that",
+        "nodes and nodes",
+    ] {
         assert!(!says_note(line), "{line}");
     }
     assert!(!offends("`max_notes` is still accepted"));

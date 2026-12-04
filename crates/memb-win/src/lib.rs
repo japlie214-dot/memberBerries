@@ -36,7 +36,10 @@ pub fn allow_background_jobs(level: PressureLevel) -> bool {
 
 /// True when caches and the idle embedding model should be dropped now.
 pub fn should_trim_caches(level: PressureLevel) -> bool {
-    matches!(level, PressureLevel::TrimCaches | PressureLevel::ShedHeavyWork)
+    matches!(
+        level,
+        PressureLevel::TrimCaches | PressureLevel::ShedHeavyWork
+    )
 }
 
 /// This process's private memory in MiB (what it has committed for itself), the
@@ -44,14 +47,21 @@ pub fn should_trim_caches(level: PressureLevel) -> bool {
 pub fn process_private_mib() -> Option<usize> {
     #[cfg(windows)]
     unsafe {
-        use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+        use windows_sys::Win32::System::ProcessStatus::{
+            GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
+        };
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
         let mut counters: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
         counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
-        if GetProcessMemoryInfo(GetCurrentProcess(), &mut counters as *mut _ as *mut _, counters.cb) == 0 {
+        if GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut counters as *mut _ as *mut _,
+            counters.cb,
+        ) == 0
+        {
             return None;
         }
-        return Some(counters.PrivateUsage / (1024 * 1024));
+        Some(counters.PrivateUsage / (1024 * 1024))
     }
     #[cfg(not(windows))]
     None
@@ -69,7 +79,12 @@ pub struct Hardware {
 
 impl Default for Hardware {
     fn default() -> Self {
-        Self { avx512: false, avx2_fma: false, physical_cores: 4, total_ram_mib: 8 * 1024 }
+        Self {
+            avx512: false,
+            avx2_fma: false,
+            physical_cores: 4,
+            total_ram_mib: 8 * 1024,
+        }
     }
 }
 
@@ -136,13 +151,14 @@ pub fn probe_hardware() -> Hardware {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         hw.avx512 = std::arch::is_x86_feature_detected!("avx512f");
-        hw.avx2_fma = std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma");
+        hw.avx2_fma = std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma");
     }
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::SystemInformation::{
-            GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, RelationProcessorCore, MEMORYSTATUSEX,
-            SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+            GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, RelationProcessorCore,
+            MEMORYSTATUSEX, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
         };
         let mut status: MEMORYSTATUSEX = std::mem::zeroed();
         status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
@@ -153,10 +169,16 @@ pub fn probe_hardware() -> Hardware {
         GetLogicalProcessorInformationEx(RelationProcessorCore, std::ptr::null_mut(), &mut length);
         if length > 0 {
             let mut buffer = vec![0u8; length as usize];
-            if GetLogicalProcessorInformationEx(RelationProcessorCore, buffer.as_mut_ptr() as *mut _, &mut length) != 0 {
+            if GetLogicalProcessorInformationEx(
+                RelationProcessorCore,
+                buffer.as_mut_ptr() as *mut _,
+                &mut length,
+            ) != 0
+            {
                 let (mut offset, mut cores) = (0usize, 0usize);
                 while offset < length as usize {
-                    let record = &*(buffer.as_ptr().add(offset) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX);
+                    let record = &*(buffer.as_ptr().add(offset)
+                        as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX);
                     if record.Size == 0 {
                         break;
                     }
@@ -179,7 +201,9 @@ pub struct JobGuard(windows_sys::Win32::Foundation::HANDLE);
 #[cfg(windows)]
 impl Drop for JobGuard {
     fn drop(&mut self) {
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0); }
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
     }
 }
 
@@ -193,7 +217,8 @@ pub fn attach_job_object_2gb_cap() -> Result<JobGuard, String> {
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
         SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_JOB_MEMORY,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -210,7 +235,9 @@ pub fn attach_job_object_2gb_cap() -> Result<JobGuard, String> {
         // Breakaway is allowed so that the shared embedding service, which several hosts use,
         // can be started outside this process's job instead of dying with the first host that
         // happened to start it (a child still has to ask for it explicitly).
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY
+            | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
         info.JobMemoryLimit = HARD_CAP_BYTES;
 
         let ok = SetInformationJobObject(
@@ -223,7 +250,10 @@ pub fn attach_job_object_2gb_cap() -> Result<JobGuard, String> {
             return Err("SetInformationJobObject failed".into());
         }
         if AssignProcessToJobObject(job, GetCurrentProcess()) == 0 {
-            return Err(format!("AssignProcessToJobObject failed: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "AssignProcessToJobObject failed: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         Ok(guard)
     }
@@ -279,7 +309,10 @@ impl KillOnCloseJob {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
         if unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as _) } == 0 {
-            return Err(format!("AssignProcessToJobObject failed: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "AssignProcessToJobObject failed: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         Ok(())
     }
@@ -288,7 +321,10 @@ impl KillOnCloseJob {
     /// assigned to the job and only then resumed, so it cannot start a grandchild that
     /// escapes the job in between. Returns the child and whether the assignment worked
     /// (if not, the child still runs, unconfined).
-    pub fn spawn(&self, command: &mut std::process::Command) -> std::io::Result<(std::process::Child, bool)> {
+    pub fn spawn(
+        &self,
+        command: &mut std::process::Command,
+    ) -> std::io::Result<(std::process::Child, bool)> {
         use std::os::windows::io::AsRawHandle;
         use std::os::windows::process::CommandExt;
         #[link(name = "ntdll")]
@@ -305,21 +341,27 @@ impl KillOnCloseJob {
             let mut child = child;
             let _ = child.kill();
             let _ = child.wait();
-            return Err(std::io::Error::other("could not resume the started process"));
+            return Err(std::io::Error::other(
+                "could not resume the started process",
+            ));
         }
         Ok((child, assigned))
     }
 
     /// Kills every process in the job now.
     pub fn terminate(&self) {
-        unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1); }
+        unsafe {
+            windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1);
+        }
     }
 }
 
 #[cfg(windows)]
 impl Drop for KillOnCloseJob {
     fn drop(&mut self) {
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0); }
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
     }
 }
 
@@ -339,7 +381,7 @@ pub fn local_utc_offset_minutes() -> i32 {
             2 => tz.DaylightBias,
             _ => 0,
         };
-        return -(tz.Bias + extra);
+        -(tz.Bias + extra)
     }
     #[cfg(not(windows))]
     0
@@ -348,23 +390,44 @@ pub fn local_utc_offset_minutes() -> i32 {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use windows_sys::Win32::System::JobObjects::{QueryInformationJobObject, JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
+    use windows_sys::Win32::System::JobObjects::{
+        JobObjectExtendedLimitInformation, QueryInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_JOB_MEMORY,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
 
     #[test]
     fn real_job_handle_has_limit() {
         if std::env::var_os("MEMB_JOB_TEST_CHILD").is_none() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "tests::real_job_handle_has_limit"])
-                .env("MEMB_JOB_TEST_CHILD", "1").status().unwrap();
+                .env("MEMB_JOB_TEST_CHILD", "1")
+                .status()
+                .unwrap();
             assert!(status.success());
             return;
         }
         let guard = attach_job_object_2gb_cap().unwrap();
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        let ok = unsafe { QueryInformationJobObject(guard.0, JobObjectExtendedLimitInformation, &mut info as *mut _ as *mut _, std::mem::size_of_val(&info) as u32, std::ptr::null_mut()) };
+        let ok = unsafe {
+            QueryInformationJobObject(
+                guard.0,
+                JobObjectExtendedLimitInformation,
+                &mut info as *mut _ as *mut _,
+                std::mem::size_of_val(&info) as u32,
+                std::ptr::null_mut(),
+            )
+        };
         assert_ne!(ok, 0);
-        assert_ne!(info.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY, 0, "job-wide, not per process");
-        assert_ne!(info.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0);
+        assert_ne!(
+            info.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY,
+            0,
+            "job-wide, not per process"
+        );
+        assert_ne!(
+            info.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            0
+        );
         assert_eq!(info.JobMemoryLimit, HARD_CAP_BYTES);
     }
 
@@ -381,7 +444,10 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        assert!(sleeper.try_wait().unwrap().is_none(), "still running while the job is open");
+        assert!(
+            sleeper.try_wait().unwrap().is_none(),
+            "still running while the job is open"
+        );
         let pid = sleeper.id();
         // Closing the only handle kills every process in the job, including this test
         // process, so the check happens from the parent: it reads the pid we print.
@@ -393,7 +459,11 @@ mod tests {
     #[test]
     fn closing_the_job_leaves_no_running_child() {
         let mut parent = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::a_child_started_inside_the_job_dies_when_the_job_closes", "--nocapture"])
+            .args([
+                "--exact",
+                "tests::a_child_started_inside_the_job_dies_when_the_job_closes",
+                "--nocapture",
+            ])
             .env("MEMB_JOB_TEST_CHILD2", "1")
             .stdout(std::process::Stdio::piped())
             .spawn()
@@ -414,7 +484,10 @@ mod tests {
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&listing.stdout);
-        assert!(!text.contains("ping.exe"), "the sleeper survived the job: {text}");
+        assert!(
+            !text.contains("ping.exe"),
+            "the sleeper survived the job: {text}"
+        );
     }
 }
 
@@ -442,14 +515,44 @@ mod governor_tests {
 
     #[test]
     fn the_tier_follows_the_cpu_report_and_sets_the_idle_timer() {
-        let big = Hardware { avx512: false, avx2_fma: true, physical_cores: 8, total_ram_mib: 16 * 1024 };
+        let big = Hardware {
+            avx512: false,
+            avx2_fma: true,
+            physical_cores: 8,
+            total_ram_mib: 16 * 1024,
+        };
         assert_eq!(choose_tier(&big), Tier::CpuBalanced);
         assert_eq!(Tier::CpuBalanced.idle_unload_secs(), 600);
         // Any one shortfall drops to Lite: cores, RAM, or no AVX2/AVX-512.
-        assert_eq!(choose_tier(&Hardware { physical_cores: 7, ..big }), Tier::CpuLite);
-        assert_eq!(choose_tier(&Hardware { total_ram_mib: 16 * 1024 - 1, ..big }), Tier::CpuLite);
-        assert_eq!(choose_tier(&Hardware { avx2_fma: false, ..big }), Tier::CpuLite);
-        assert_eq!(choose_tier(&Hardware { avx2_fma: false, avx512: true, ..big }), Tier::CpuBalanced);
+        assert_eq!(
+            choose_tier(&Hardware {
+                physical_cores: 7,
+                ..big
+            }),
+            Tier::CpuLite
+        );
+        assert_eq!(
+            choose_tier(&Hardware {
+                total_ram_mib: 16 * 1024 - 1,
+                ..big
+            }),
+            Tier::CpuLite
+        );
+        assert_eq!(
+            choose_tier(&Hardware {
+                avx2_fma: false,
+                ..big
+            }),
+            Tier::CpuLite
+        );
+        assert_eq!(
+            choose_tier(&Hardware {
+                avx2_fma: false,
+                avx512: true,
+                ..big
+            }),
+            Tier::CpuBalanced
+        );
         assert_eq!(Tier::CpuLite.idle_unload_secs(), 300);
         assert_eq!(choose_tier(&Hardware::default()), Tier::CpuLite);
     }
@@ -461,6 +564,6 @@ mod governor_tests {
         assert!(hw.physical_cores >= 1 && hw.physical_cores <= 512, "{hw:?}");
         assert!(hw.total_ram_mib >= 512, "{hw:?}");
         let used = process_private_mib().expect("a memory reading");
-        assert!(used >= 1 && used < 4096, "{used}");
+        assert!((1..4096).contains(&used), "{used}");
     }
 }

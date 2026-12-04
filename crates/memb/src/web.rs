@@ -34,7 +34,7 @@ pub fn serve(store: Store, port: u16) -> io::Result<()> {
                 let _ = handle(&mut stream, &host, &origin, &store, &access_key);
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err) => return Err(err.into()),
+            Err(err) => return Err(err),
         }
     }
 }

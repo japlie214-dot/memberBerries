@@ -6,8 +6,8 @@
 //! only changes a node when the user types its confirmation in `proposals apply`.
 use crate::config::Config;
 use memb_curator::backend::{self, Backend, PromptNode};
-use memb_curator::{links, packets, quota};
 use memb_curator::ledger::{self, Status, StoredProposal};
+use memb_curator::{links, packets, quota};
 use memb_curator::{CuratorAction, Proposal};
 use memb_store::Store;
 use serde_json::{json, Value};
@@ -29,7 +29,8 @@ fn build_backend(command: &str, data_root: &std::path::Path) -> Result<Backend, 
     // Started in an empty sandbox directory under the data directory so the model session
     // has no project files to read or change.
     let sandbox = data_root.join("curator-sandbox");
-    std::fs::create_dir_all(&sandbox).map_err(|_| "could not create the curator sandbox directory")?;
+    std::fs::create_dir_all(&sandbox)
+        .map_err(|_| "could not create the curator sandbox directory")?;
     let backend = Backend::from_command(command)?.with_cwd(sandbox);
     let is_agy = std::path::Path::new(backend.program())
         .file_stem()
@@ -38,7 +39,8 @@ fn build_backend(command: &str, data_root: &std::path::Path) -> Result<Backend, 
         // Antigravity speaks the stream protocol and has no switch to ignore the user's
         // plugins, MCP servers and rules, so it runs with an empty home directory.
         let home = data_root.join("curator-home");
-        std::fs::create_dir_all(&home).map_err(|_| "could not create the curator home directory")?;
+        std::fs::create_dir_all(&home)
+            .map_err(|_| "could not create the curator home directory")?;
         return Ok(backend.with_agy_stream(home));
     }
     Ok(backend)
@@ -65,7 +67,11 @@ fn in_words(ms: u64) -> String {
 impl Models {
     /// Program names for notices, e.g. `agy, then codex`.
     pub fn names(&self) -> String {
-        self.list.iter().map(Backend::program).collect::<Vec<_>>().join(", then ")
+        self.list
+            .iter()
+            .map(Backend::program)
+            .collect::<Vec<_>>()
+            .join(", then ")
     }
 
     /// One model call. A model whose quota is used up is not called again until the time
@@ -100,7 +106,9 @@ impl Models {
                         .clamp(quota::MIN_BACKOFF, quota::MAX_BACKOFF);
                     let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
                     let until = now.saturating_add(wait_ms);
-                    store.with_db(|db| links::set_quota_backoff(db, slot, until, strikes.saturating_add(1)))?;
+                    store.with_db(|db| {
+                        links::set_quota_backoff(db, slot, until, strikes.saturating_add(1))
+                    })?;
                     let _ = writeln!(
                         notice,
                         "memb: `{}` has used up its quota; not calling it for {}",
@@ -138,7 +146,11 @@ impl Models {
 /// that could only fail.
 pub fn model_ready(store: &Store, cfg: &Config, now: u64) -> bool {
     let slots = 1 + usize::from(cfg.curator.fallback().is_some());
-    (0..slots).any(|slot| store.with_db(|db| links::quota_backoff(db, slot)).map_or(true, |(until, _)| until <= now))
+    (0..slots).any(|slot| {
+        store
+            .with_db(|db| links::quota_backoff(db, slot))
+            .map_or(true, |(until, _)| until <= now)
+    })
 }
 
 pub fn ttl_ms(cfg: &Config) -> u64 {
@@ -247,12 +259,18 @@ pub fn run_curate(
     let mut staged = store.with_db(|db| memb_scroll::list_staged_chunks(db, MAX_CHUNKS_PER_RUN))?;
     let (mut summarized, mut embedded) = (0, 0);
     if dry_run {
-        summarized = staged.iter().filter(|c| c.summary.is_none()).count().min(MAX_SUMMARIES_PER_RUN);
+        summarized = staged
+            .iter()
+            .filter(|c| c.summary.is_none())
+            .count()
+            .min(MAX_SUMMARIES_PER_RUN);
     } else if !staged.is_empty() {
         // A run can add up to MAX_PROPOSALS_PER_RUN proposals: refuse before sending anything
         // if the pending list could not hold them, so no text is spent on proposals that
         // cannot be saved.
-        let pending = store.with_db(|db| ledger::list(db, Some(&Status::Pending), 200))?.len();
+        let pending = store
+            .with_db(|db| ledger::list(db, Some(&Status::Pending), 200))?
+            .len();
         if pending + backend::MAX_PROPOSALS_PER_RUN > ledger::MAX_PENDING {
             return Err("too many pending proposals; apply or reject some first".into());
         }
@@ -332,7 +350,11 @@ pub fn run_curate(
     let reply = models.run(store, now, &prompt, notice)?;
     let allowed: BTreeMap<String, String> = sent
         .iter()
-        .flat_map(|p| p.chunks.iter().map(|c| (c.chunk_id.clone(), c.session_id.clone())))
+        .flat_map(|p| {
+            p.chunks
+                .iter()
+                .map(|c| (c.chunk_id.clone(), c.session_id.clone()))
+        })
         .collect();
     let (proposals, mut skipped) = backend::parse_response(&reply, &allowed)?;
     let mut cited: Vec<String> = Vec::new();
@@ -344,7 +366,8 @@ pub fn run_curate(
             skipped += 1;
             continue;
         }
-        let id = store.with_db(|db| ledger::add(db, now, p.action_json.clone(), p.sources.clone()))?;
+        let id =
+            store.with_db(|db| ledger::add(db, now, p.action_json.clone(), p.sources.clone()))?;
         summary.proposals.push(id);
         cited.extend(p.sources.iter().map(|(_, chunk)| chunk.clone()));
     }
@@ -378,7 +401,13 @@ fn revision_ops(action: &CuratorAction) -> &'static [&'static str] {
 
 /// Claims `id`, applies it and records the revisions it wrote. The caller has the user's
 /// typed confirmation or, with `auto`, the `curator.auto_apply` setting.
-fn apply_recorded(store: &Store, id: u64, prepared: Proposal, now: u64, auto: bool) -> Result<Option<u64>, String> {
+fn apply_recorded(
+    store: &Store,
+    id: u64,
+    prepared: Proposal,
+    now: u64,
+    auto: bool,
+) -> Result<Option<u64>, String> {
     // Claim first: another process (or a second confirmation) cannot apply it again.
     store.with_db(|db| ledger::claim(db, id, now))?;
     let ops = revision_ops(prepared.action());
@@ -407,9 +436,13 @@ fn apply_recorded(store: &Store, id: u64, prepared: Proposal, now: u64, auto: bo
 /// True when the action would change more than one node or remove a whole subtree; those
 /// are never applied automatically.
 fn is_cascade(store: &Store, action: &CuratorAction) -> Result<bool, String> {
-    let CuratorAction::Retract { id, .. } = action else { return Ok(false) };
+    let CuratorAction::Retract { id, .. } = action else {
+        return Ok(false);
+    };
     let all = store.load_all_nodes()?;
-    let Some(target) = all.get(id) else { return Ok(false) };
+    let Some(target) = all.get(id) else {
+        return Ok(false);
+    };
     Ok(match target.form {
         memb_core::Form::Topic => true,
         memb_core::Form::Fact => all
@@ -434,28 +467,39 @@ fn auto_apply(
     notice: &mut impl Write,
 ) -> Result<(Vec<u64>, usize), String> {
     if store.with_db(links::auto_apply_paused)? {
-        writeln!(notice, "memb: auto-apply is paused; {} proposal(s) left pending", ids.len())
-            .map_err(|_| "output failed")?;
+        writeln!(
+            notice,
+            "memb: auto-apply is paused; {} proposal(s) left pending",
+            ids.len()
+        )
+        .map_err(|_| "output failed")?;
         return Ok((Vec::new(), ids.len()));
     }
     let limit = cfg.curator.max_auto_edits as usize;
     let (mut applied, mut held) = (Vec::new(), 0);
     for &id in ids {
-        let Some(p) = store.with_db(|db| ledger::get(db, id))? else { continue };
+        let Some(p) = store.with_db(|db| ledger::get(db, id))? else {
+            continue;
+        };
         let ready = (|| -> Result<Option<Proposal>, String> {
-            let action: CuratorAction = serde_json::from_value(p.action.clone()).map_err(|e| e.to_string())?;
+            let action: CuratorAction =
+                serde_json::from_value(p.action.clone()).map_err(|e| e.to_string())?;
             if applied.len() >= limit || is_cascade(store, &action)? {
                 return Ok(None);
             }
-            memb_core::reject_secrets(&p.action.to_string()).map_err(|_| "sensitive text".to_string())?;
+            memb_core::reject_secrets(&p.action.to_string())
+                .map_err(|_| "sensitive text".to_string())?;
             Ok(Some(Proposal::prepare(action, &p.sources)?))
         })();
         match ready {
             Ok(Some(prepared)) => match apply_recorded(store, id, prepared, now, true) {
                 Ok(_) => applied.push(id),
                 Err(reason) => {
-                    writeln!(notice, "memb: proposal {id} could not be applied and was rejected: {reason}")
-                        .map_err(|_| "output failed")?;
+                    writeln!(
+                        notice,
+                        "memb: proposal {id} could not be applied and was rejected: {reason}"
+                    )
+                    .map_err(|_| "output failed")?;
                 }
             },
             _ => held += 1,
@@ -479,12 +523,16 @@ pub fn rollback_interactive(
     input: &mut impl BufRead,
     output: &mut impl Write,
 ) -> Result<bool, String> {
-    let p = store.with_db(|db| ledger::get(db, id))?.ok_or("proposal not found")?;
+    let p = store
+        .with_db(|db| ledger::get(db, id))?
+        .ok_or("proposal not found")?;
     if p.status != Status::Applied {
         return Err(format!("proposal is {:?}, not applied", p.status).to_lowercase());
     }
     if p.revisions.is_empty() {
-        return Err("this proposal recorded no node edits (applied before rollback records existed)".into());
+        return Err(
+            "this proposal recorded no node edits (applied before rollback records existed)".into(),
+        );
     }
     let revisions: Vec<Value> = p
         .revisions
@@ -498,8 +546,11 @@ pub fn rollback_interactive(
         .collect();
     let display = serde_json::to_string(&json!({"proposal": brief(&p), "undoes": revisions}))
         .map_err(|_| "preview failed")?;
-    writeln!(output, "{display}\nType ROLLBACK {id} to confirm, or anything else to cancel:")
-        .map_err(|_| "output failed")?;
+    writeln!(
+        output,
+        "{display}\nType ROLLBACK {id} to confirm, or anything else to cancel:"
+    )
+    .map_err(|_| "output failed")?;
     output.flush().map_err(|_| "output failed")?;
     let mut line = String::new();
     input.read_line(&mut line).map_err(|_| "input failed")?;
@@ -522,8 +573,12 @@ pub const THRESHOLD_COOLDOWN_MS: u64 = 60 * 60 * 1000;
 /// after the daily sweep. True when there are at least [`THRESHOLD_CHUNKS`] such chunks
 /// and the last run (of any kind) was at least an hour ago.
 pub fn threshold_due(store: &Store, now: u64) -> Result<bool, String> {
-    let unstaged = store.with_db(|db| memb_scroll::list_uncurated_chunks(db, THRESHOLD_CHUNKS))?.len();
-    let staged = store.with_db(|db| memb_scroll::list_staged_chunks(db, THRESHOLD_CHUNKS))?.len();
+    let unstaged = store
+        .with_db(|db| memb_scroll::list_uncurated_chunks(db, THRESHOLD_CHUNKS))?
+        .len();
+    let staged = store
+        .with_db(|db| memb_scroll::list_staged_chunks(db, THRESHOLD_CHUNKS))?
+        .len();
     if unstaged + staged < THRESHOLD_CHUNKS {
         return Ok(false);
     }
@@ -545,7 +600,9 @@ pub fn consolidation_pass(
     now: u64,
     vectors: &[(u64, memb_embed::QuantizedVec)],
 ) -> Result<usize, String> {
-    let pending = store.with_db(|db| ledger::list(db, Some(&Status::Pending), 200))?.len();
+    let pending = store
+        .with_db(|db| ledger::list(db, Some(&Status::Pending), 200))?
+        .len();
     if pending + 2 * MAX_MERGES_PER_RUN > ledger::MAX_PENDING {
         return Ok(0);
     }
@@ -569,7 +626,7 @@ pub fn consolidation_pass(
         store.with_db(|db| {
             ledger::add(db, now, update.clone(), plan.sources.clone())?;
             ledger::add(db, now, retract.clone(), plan.sources.clone())?;
-            links::record_hashes(db, &[plan.hash.clone()], now, ttl)
+            links::record_hashes(db, std::slice::from_ref(&plan.hash), now, ttl)
         })?;
         made += 1;
     }
@@ -617,11 +674,15 @@ fn summarize_staged(
         let prompt = backend::build_summary_prompt(&flatten(&chunk.messages));
         memb_core::reject_secrets(&prompt).map_err(|_| "sensitive text found; nothing was sent")?;
         let reply = models.run(store, now, &prompt, notice)?;
-        let Ok((text, explicit)) = backend::parse_summary(&reply) else { continue };
+        let Ok((text, explicit)) = backend::parse_summary(&reply) else {
+            continue;
+        };
         if memb_core::reject_secrets(&text).is_err() {
             continue;
         }
-        if store.with_db(|db| memb_scroll::set_chunk_summary(db, &chunk.chunk_id, &text, explicit))? {
+        if store
+            .with_db(|db| memb_scroll::set_chunk_summary(db, &chunk.chunk_id, &text, explicit))?
+        {
             summarized += 1;
         }
     }
@@ -629,8 +690,14 @@ fn summarize_staged(
     let fresh = store.with_db(|db| memb_scroll::list_staged_chunks(db, MAX_CHUNKS_PER_RUN))?;
     for chunk in fresh.iter().filter(|c| c.summary_vec.is_none()) {
         let Some(text) = &chunk.summary else { continue };
-        let Ok(Some((model, vector))) = memb_rag::embed_text(text, false) else { continue };
-        let stored = memb_scroll::ChunkVec { model, scale: vector.scale, data: vector.data };
+        let Ok(Some((model, vector))) = memb_rag::embed_text(text, false) else {
+            continue;
+        };
+        let stored = memb_scroll::ChunkVec {
+            model,
+            scale: vector.scale,
+            data: vector.data,
+        };
         if store.with_db(|db| memb_scroll::set_chunk_vector(db, &chunk.chunk_id, stored))? {
             embedded += 1;
         }
@@ -643,7 +710,12 @@ fn action_name(action: &Value) -> &str {
 }
 
 fn brief(p: &StoredProposal) -> Value {
-    let target = p.action.get("id").or_else(|| p.action.get("old_id")).cloned().unwrap_or(Value::Null);
+    let target = p
+        .action
+        .get("id")
+        .or_else(|| p.action.get("old_id"))
+        .cloned()
+        .unwrap_or(Value::Null);
     json!({"id": p.id, "status": p.status, "created_ms": p.created_ms,
            "action": action_name(&p.action), "node": target, "sources": p.sources.len(),
            "applied_node": p.node_id})
@@ -716,8 +788,11 @@ pub fn apply_interactive(
     let prepared = Proposal::prepare(action, &proposal.sources)?;
     let display = serde_json::to_string(&show(store, id)?).map_err(|_| "preview failed")?;
     memb_core::reject_secrets(&display).map_err(|_| "sensitive preview rejected")?;
-    writeln!(output, "{display}\nType APPLY {id} to confirm, or anything else to cancel:")
-        .map_err(|_| "output failed")?;
+    writeln!(
+        output,
+        "{display}\nType APPLY {id} to confirm, or anything else to cancel:"
+    )
+    .map_err(|_| "output failed")?;
     output.flush().map_err(|_| "output failed")?;
     let mut line = String::new();
     input.read_line(&mut line).map_err(|_| "input failed")?;
@@ -726,8 +801,12 @@ pub fn apply_interactive(
     }
     match apply_recorded(store, id, prepared, now, false) {
         Ok(node) => {
-            writeln!(output, "Applied; node {}.", node.map_or_else(|| "unchanged".into(), |n| n.to_string()))
-                .map_err(|_| "output failed after apply")?;
+            writeln!(
+                output,
+                "Applied; node {}.",
+                node.map_or_else(|| "unchanged".into(), |n| n.to_string())
+            )
+            .map_err(|_| "output failed after apply")?;
             Ok(true)
         }
         Err(reason) => Err(format!("could not be applied and was rejected: {reason}")),
@@ -780,9 +859,9 @@ pub fn parse_proposals(args: &[String]) -> Option<ProposalsCommand> {
         [c] if c == "resume" => Some(ProposalsCommand::Resume),
         [f, s] if f == "--status" => parse_status(s).map(|s| ProposalsCommand::List(Some(s), 20)),
         [f, n] if f == "--limit" => limit(n).map(|n| ProposalsCommand::List(None, n)),
-        [f1, s, f2, n] if f1 == "--status" && f2 == "--limit" => {
-            parse_status(s).zip(limit(n)).map(|(s, n)| ProposalsCommand::List(Some(s), n))
-        }
+        [f1, s, f2, n] if f1 == "--status" && f2 == "--limit" => parse_status(s)
+            .zip(limit(n))
+            .map(|(s, n)| ProposalsCommand::List(Some(s), n)),
         _ => None,
     }
 }
@@ -798,9 +877,18 @@ mod tests {
     #[test]
     fn proposals_command_lines_are_parsed_strictly() {
         assert_eq!(parse_proposals(&[]), Some(ProposalsCommand::List(None, 20)));
-        assert_eq!(parse_proposals(&strings(&["show", "3"])), Some(ProposalsCommand::Show(3)));
-        assert_eq!(parse_proposals(&strings(&["apply", "12"])), Some(ProposalsCommand::Apply(12)));
-        assert_eq!(parse_proposals(&strings(&["reject", "1"])), Some(ProposalsCommand::Reject(1)));
+        assert_eq!(
+            parse_proposals(&strings(&["show", "3"])),
+            Some(ProposalsCommand::Show(3))
+        );
+        assert_eq!(
+            parse_proposals(&strings(&["apply", "12"])),
+            Some(ProposalsCommand::Apply(12))
+        );
+        assert_eq!(
+            parse_proposals(&strings(&["reject", "1"])),
+            Some(ProposalsCommand::Reject(1))
+        );
         assert_eq!(
             parse_proposals(&strings(&["--status", "pending", "--limit", "5"])),
             Some(ProposalsCommand::List(Some(Status::Pending), 5))
@@ -820,7 +908,8 @@ mod tests {
     }
 
     fn temp_store(name: &str) -> (Store, std::path::PathBuf) {
-        let root = std::env::temp_dir().join(format!("memb-curate-unit-{name}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("memb-curate-unit-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         (Store::open(&root).unwrap(), root)
     }
@@ -835,23 +924,42 @@ mod tests {
     fn a_model_that_used_up_its_quota_is_skipped_until_it_returns_and_the_fallback_answers() {
         let (store, root) = temp_store("quota-fallback");
         let quota_msg = "cmd /C echo ERROR: You have hit your usage limit. Try again in 5 minutes. 1>&2 & exit 1";
-        let models = Models { list: vec![fake(quota_msg), fake("cmd /C echo FALLBACK-ANSWER")] };
+        let models = Models {
+            list: vec![fake(quota_msg), fake("cmd /C echo FALLBACK-ANSWER")],
+        };
         let mut notice = Vec::new();
         let now = 1_000_000_000_000u64;
         let reply = models.run(&store, now, "prompt", &mut notice).unwrap();
         assert!(reply.contains("FALLBACK-ANSWER"), "{reply}");
         let (until, strikes) = store.with_db(|db| links::quota_backoff(db, 0)).unwrap();
-        assert_eq!((until, strikes), (now + 300_000, 1), "the wait it named, one strike");
-        assert_eq!(store.with_db(|db| links::quota_backoff(db, 1)).unwrap(), (0, 0));
+        assert_eq!(
+            (until, strikes),
+            (now + 300_000, 1),
+            "the wait it named, one strike"
+        );
+        assert_eq!(
+            store.with_db(|db| links::quota_backoff(db, 1)).unwrap(),
+            (0, 0)
+        );
         assert!(String::from_utf8_lossy(&notice).contains("used up its quota"));
         // Two minutes later the first model is still resting: it is not called, so its
         // strike count and wait do not change; the fallback answers again.
-        let reply = models.run(&store, now + 120_000, "prompt", &mut Vec::new()).unwrap();
+        let reply = models
+            .run(&store, now + 120_000, "prompt", &mut Vec::new())
+            .unwrap();
         assert!(reply.contains("FALLBACK-ANSWER"));
-        assert_eq!(store.with_db(|db| links::quota_backoff(db, 0)).unwrap(), (until, 1));
+        assert_eq!(
+            store.with_db(|db| links::quota_backoff(db, 0)).unwrap(),
+            (until, 1)
+        );
         // After the wait it is called again (and hits the quota again: second strike).
-        models.run(&store, until + 1, "prompt", &mut Vec::new()).unwrap();
-        assert_eq!(store.with_db(|db| links::quota_backoff(db, 0)).unwrap().1, 2);
+        models
+            .run(&store, until + 1, "prompt", &mut Vec::new())
+            .unwrap();
+        assert_eq!(
+            store.with_db(|db| links::quota_backoff(db, 0)).unwrap().1,
+            2
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -860,21 +968,38 @@ mod tests {
     fn when_every_model_is_out_of_quota_the_error_says_when_to_come_back_and_nothing_is_retried() {
         let (store, root) = temp_store("quota-all");
         // No time named: the wait starts at 15 minutes and doubles.
-        let msg = "cmd /C echo RESOURCE_EXHAUSTED (code 429): Individual quota reached. 1>&2 & exit 3";
-        let models = Models { list: vec![fake(msg)] };
+        let msg =
+            "cmd /C echo RESOURCE_EXHAUSTED (code 429): Individual quota reached. 1>&2 & exit 3";
+        let models = Models {
+            list: vec![fake(msg)],
+        };
         let now = 5_000_000_000_000u64;
         let e = models.run(&store, now, "p", &mut Vec::new()).unwrap_err();
         assert!(e.contains("quota is used up") && e.contains("15m"), "{e}");
-        assert_eq!(store.with_db(|db| links::quota_backoff(db, 0)).unwrap(), (now + 900_000, 1));
-        let again = models.run(&store, now + 60_000, "p", &mut Vec::new()).unwrap_err();
+        assert_eq!(
+            store.with_db(|db| links::quota_backoff(db, 0)).unwrap(),
+            (now + 900_000, 1)
+        );
+        let again = models
+            .run(&store, now + 60_000, "p", &mut Vec::new())
+            .unwrap_err();
         assert!(again.contains("14m"), "{again}");
-        assert_eq!(store.with_db(|db| links::quota_backoff(db, 0)).unwrap().1, 1, "not called while waiting");
+        assert_eq!(
+            store.with_db(|db| links::quota_backoff(db, 0)).unwrap().1,
+            1,
+            "not called while waiting"
+        );
         assert!(!model_ready_for(&store, 1, now + 60_000));
         assert!(model_ready_for(&store, 1, now + 900_001));
         // A model that works again clears its wait.
-        let ok = Models { list: vec![fake("cmd /C echo fine")] };
+        let ok = Models {
+            list: vec![fake("cmd /C echo fine")],
+        };
         ok.run(&store, now + 900_001, "p", &mut Vec::new()).unwrap();
-        assert_eq!(store.with_db(|db| links::quota_backoff(db, 0)).unwrap(), (0, 0));
+        assert_eq!(
+            store.with_db(|db| links::quota_backoff(db, 0)).unwrap(),
+            (0, 0)
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -882,23 +1007,42 @@ mod tests {
     #[test]
     fn an_ordinary_failure_falls_back_but_does_not_start_a_quota_wait() {
         let (store, root) = temp_store("plain-fail");
-        let models = Models { list: vec![fake("cmd /C exit 1"), fake("cmd /C echo SECOND")] };
+        let models = Models {
+            list: vec![fake("cmd /C exit 1"), fake("cmd /C echo SECOND")],
+        };
         let reply = models.run(&store, 1, "p", &mut Vec::new()).unwrap();
         assert!(reply.contains("SECOND"));
-        assert_eq!(store.with_db(|db| links::quota_backoff(db, 0)).unwrap(), (0, 0));
-        let only = Models { list: vec![fake("cmd /C exit 1")] };
-        assert!(only.run(&store, 1, "p", &mut Vec::new()).unwrap_err().contains("exit 1"));
+        assert_eq!(
+            store.with_db(|db| links::quota_backoff(db, 0)).unwrap(),
+            (0, 0)
+        );
+        let only = Models {
+            list: vec![fake("cmd /C exit 1")],
+        };
+        assert!(only
+            .run(&store, 1, "p", &mut Vec::new())
+            .unwrap_err()
+            .contains("exit 1"));
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[cfg(windows)]
     fn model_ready_for(store: &Store, slots: usize, now: u64) -> bool {
-        (0..slots).any(|slot| store.with_db(|db| links::quota_backoff(db, slot)).unwrap().0 <= now)
+        (0..slots).any(|slot| {
+            store
+                .with_db(|db| links::quota_backoff(db, slot))
+                .unwrap()
+                .0
+                <= now
+        })
     }
 
     fn knowledge(store: &Store, title: &str, parent: u64, chunk: &str) -> u64 {
         let mut properties = std::collections::BTreeMap::new();
-        properties.insert("source_chunks".to_owned(), json!([{"session_id": "s", "chunk_id": chunk}]));
+        properties.insert(
+            "source_chunks".to_owned(),
+            json!([{"session_id": "s", "chunk_id": chunk}]),
+        );
         store
             .remember(memb_core::Draft {
                 title: title.into(),
@@ -917,52 +1061,112 @@ mod tests {
     }
 
     #[test]
-    fn a_seeded_near_duplicate_pair_is_proposed_once_merged_on_approval_and_the_merge_is_reversible() {
+    fn a_seeded_near_duplicate_pair_is_proposed_once_merged_on_approval_and_the_merge_is_reversible(
+    ) {
         let (store, root) = temp_store("consolidate");
         let cfg = Config::default();
         let topic = store
-            .remember(memb_core::Draft { title: "topic".into(), desc: "t".into(), form: memb_core::Form::Topic, edges: vec![], properties: Default::default() })
+            .remember(memb_core::Draft {
+                title: "topic".into(),
+                desc: "t".into(),
+                form: memb_core::Form::Topic,
+                edges: vec![],
+                properties: Default::default(),
+            })
             .unwrap()
             .id;
         let other_topic = store
-            .remember(memb_core::Draft { title: "other".into(), desc: "t".into(), form: memb_core::Form::Topic, edges: vec![], properties: Default::default() })
+            .remember(memb_core::Draft {
+                title: "other".into(),
+                desc: "t".into(),
+                form: memb_core::Form::Topic,
+                edges: vec![],
+                properties: Default::default(),
+            })
             .unwrap()
             .id;
         let a = knowledge(&store, "use redb", topic, "c1");
         let b = knowledge(&store, "we use redb", other_topic, "c2");
         let c = knowledge(&store, "something else", topic, "c3");
-        let vectors = vec![(a, unit(1.0, 0.0)), (b, unit(0.99, 0.1)), (c, unit(0.0, 1.0))];
+        let vectors = vec![
+            (a, unit(1.0, 0.0)),
+            (b, unit(0.99, 0.1)),
+            (c, unit(0.0, 1.0)),
+        ];
         let now = 5_000_000_000_000u64;
         assert_eq!(consolidation_pass(&store, &cfg, now, &vectors).unwrap(), 1);
-        let pending = store.with_db(|db| ledger::list(db, Some(&Status::Pending), 50)).unwrap();
-        assert_eq!(pending.len(), 2, "an update of the survivor and a retraction of the duplicate");
+        let pending = store
+            .with_db(|db| ledger::list(db, Some(&Status::Pending), 50))
+            .unwrap();
+        assert_eq!(
+            pending.len(),
+            2,
+            "an update of the survivor and a retraction of the duplicate"
+        );
         // Not proposed again for the same pair at the same versions.
-        assert_eq!(consolidation_pass(&store, &cfg, now + 1000, &vectors).unwrap(), 0);
-        assert_eq!(store.with_db(|db| ledger::list(db, Some(&Status::Pending), 50)).unwrap().len(), 2);
+        assert_eq!(
+            consolidation_pass(&store, &cfg, now + 1000, &vectors).unwrap(),
+            0
+        );
+        assert_eq!(
+            store
+                .with_db(|db| ledger::list(db, Some(&Status::Pending), 50))
+                .unwrap()
+                .len(),
+            2
+        );
         // Nothing changed until the user approves.
-        assert_eq!(store.load_all_nodes().unwrap().get(&b).unwrap().status, memb_core::NodeStatus::Active);
+        assert_eq!(
+            store.load_all_nodes().unwrap().get(&b).unwrap().status,
+            memb_core::NodeStatus::Active
+        );
         let ids: Vec<u64> = pending.iter().map(|p| p.id).collect();
         for id in &ids {
             let mut out = Vec::new();
-            let applied = apply_interactive(&store, &cfg, *id, now + 2000, &mut std::io::Cursor::new(format!("APPLY {id}\n")), &mut out).unwrap();
+            let applied = apply_interactive(
+                &store,
+                &cfg,
+                *id,
+                now + 2000,
+                &mut std::io::Cursor::new(format!("APPLY {id}\n")),
+                &mut out,
+            )
+            .unwrap();
             assert!(applied, "{}", String::from_utf8_lossy(&out));
         }
         let nodes = store.load_all_nodes().unwrap();
-        assert_eq!(nodes.get(&b).unwrap().status, memb_core::NodeStatus::Retracted);
+        assert_eq!(
+            nodes.get(&b).unwrap().status,
+            memb_core::NodeStatus::Retracted
+        );
         let survivor = nodes.get(&a).unwrap();
         assert_eq!(survivor.properties["merged_from"], json!([b]));
-        assert!(survivor.has_edge_to(topic) && survivor.has_edge_to(other_topic), "the duplicate's parent edge moved to the survivor");
+        assert!(
+            survivor.has_edge_to(topic) && survivor.has_edge_to(other_topic),
+            "the duplicate's parent edge moved to the survivor"
+        );
         let sources = survivor.properties["source_chunks"].as_array().unwrap();
         assert!(sources.len() >= 2, "provenance of both nodes: {sources:?}");
         // Reversible: roll both proposals back and the graph is as it was.
         for id in ids.iter().rev() {
             let mut out = Vec::new();
-            let done = rollback_interactive(&store, *id, now + 3000, &mut std::io::Cursor::new(format!("ROLLBACK {id}\n")), &mut out).unwrap();
+            let done = rollback_interactive(
+                &store,
+                *id,
+                now + 3000,
+                &mut std::io::Cursor::new(format!("ROLLBACK {id}\n")),
+                &mut out,
+            )
+            .unwrap();
             assert!(done, "{}", String::from_utf8_lossy(&out));
         }
         let nodes = store.load_all_nodes().unwrap();
         assert_eq!(nodes.get(&b).unwrap().status, memb_core::NodeStatus::Active);
-        assert!(nodes.get(&a).unwrap().properties.get("merged_from").is_none());
+        assert!(!nodes
+            .get(&a)
+            .unwrap()
+            .properties
+            .contains_key("merged_from"));
         assert_eq!(nodes.get(&a).unwrap().parent_ids(), vec![topic]);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -972,30 +1176,73 @@ mod tests {
         let (store, root) = temp_store("ttl");
         let mut cfg = Config::default();
         cfg.curator.staging_ttl_days = 30;
-        let limits = memb_scroll::ScrollLimits { max_messages: 10, retain_tail: 2, ..Default::default() };
+        let limits = memb_scroll::ScrollLimits {
+            max_messages: 10,
+            retain_tail: 2,
+            ..Default::default()
+        };
         for i in 0..10 {
-            store.with_db(|db| memb_scroll::append_message_with(db, "s1", "cc", memb_scroll::Role::User, format!("message {i}"), true, &limits)).unwrap();
+            store
+                .with_db(|db| {
+                    memb_scroll::append_message_with(
+                        db,
+                        "s1",
+                        "cc",
+                        memb_scroll::Role::User,
+                        format!("message {i}"),
+                        true,
+                        &limits,
+                    )
+                })
+                .unwrap();
         }
-        let chunk = store.with_db(|db| memb_scroll::list_uncurated_chunks(db, 5)).unwrap().remove(0);
-        assert!(store.with_db(|db| memb_scroll::stage_chunk_evidence(db, &chunk.chunk_id)).unwrap());
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let chunk = store
+            .with_db(|db| memb_scroll::list_uncurated_chunks(db, 5))
+            .unwrap()
+            .remove(0);
+        assert!(store
+            .with_db(|db| memb_scroll::stage_chunk_evidence(db, &chunk.chunk_id))
+            .unwrap());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
         let id = store
-            .with_db(|db| ledger::add(db, now, json!({"action":"KNOWLEDGE_UPSERT","title":"t","desc":"d","parents":[1]}), vec![("s1".into(), chunk.chunk_id.clone())]))
+            .with_db(|db| {
+                ledger::add(
+                    db,
+                    now,
+                    json!({"action":"KNOWLEDGE_UPSERT","title":"t","desc":"d","parents":[1]}),
+                    vec![("s1".into(), chunk.chunk_id.clone())],
+                )
+            })
             .unwrap();
 
         assert_eq!(expire_old(&store, &cfg, now + 29 * DAY_MS).unwrap(), (0, 0));
         // Past the limit: the staged chunk and the unanswered proposal both expire, and
         // applying is refused even with a correct confirmation.
-        let mut input = std::io::Cursor::new(format!("APPLY {id}
-"));
+        let mut input = std::io::Cursor::new(format!(
+            "APPLY {id}
+"
+        ));
         let mut output = Vec::new();
-        let err = apply_interactive(&store, &cfg, id, now + 31 * DAY_MS, &mut input, &mut output).unwrap_err();
+        let err = apply_interactive(&store, &cfg, id, now + 31 * DAY_MS, &mut input, &mut output)
+            .unwrap_err();
         assert!(err.contains("expired"), "{err}");
-        assert!(output.is_empty(), "nothing was shown or asked for an expired proposal");
-        assert!(store.with_db(|db| memb_scroll::list_staged_chunks(db, 5)).unwrap().is_empty());
+        assert!(
+            output.is_empty(),
+            "nothing was shown or asked for an expired proposal"
+        );
+        assert!(store
+            .with_db(|db| memb_scroll::list_staged_chunks(db, 5))
+            .unwrap()
+            .is_empty());
         assert_eq!(store.load_all_nodes().unwrap().len(), 0);
         // The raw chunk is kept for the owner; it is only no longer offered for curation.
-        assert!(store.with_db(|db| memb_scroll::read_chunk(db, &chunk.chunk_id, 0, 1)).unwrap().is_some());
+        assert!(store
+            .with_db(|db| memb_scroll::read_chunk(db, &chunk.chunk_id, 0, 1))
+            .unwrap()
+            .is_some());
         // A configured shorter limit is honored.
         cfg.curator.staging_ttl_days = 1;
         assert_eq!(ttl_ms(&cfg), DAY_MS);
@@ -1006,30 +1253,66 @@ mod tests {
     #[test]
     fn three_uncurated_chunks_make_curation_due_at_most_once_an_hour() {
         let (store, root) = temp_store("threshold");
-        let limits = memb_scroll::ScrollLimits { max_messages: 10, retain_tail: 2, ..Default::default() };
+        let limits = memb_scroll::ScrollLimits {
+            max_messages: 10,
+            retain_tail: 2,
+            ..Default::default()
+        };
         let add_chunk = |session: &str| {
             for i in 0..10 {
-                store.with_db(|db| memb_scroll::append_message_with(db, session, "cc", memb_scroll::Role::User, format!("m{i}"), true, &limits)).unwrap();
+                store
+                    .with_db(|db| {
+                        memb_scroll::append_message_with(
+                            db,
+                            session,
+                            "cc",
+                            memb_scroll::Role::User,
+                            format!("m{i}"),
+                            true,
+                            &limits,
+                        )
+                    })
+                    .unwrap();
             }
         };
         let now = 10 * DAY_MS;
         add_chunk("a");
         add_chunk("b");
-        assert!(!threshold_due(&store, now).unwrap(), "two chunks are not enough");
+        assert!(
+            !threshold_due(&store, now).unwrap(),
+            "two chunks are not enough"
+        );
         add_chunk("c");
-        assert!(threshold_due(&store, now).unwrap(), "three uncurated chunks, never curated");
+        assert!(
+            threshold_due(&store, now).unwrap(),
+            "three uncurated chunks, never curated"
+        );
         // Staged chunks still count (they are uncurated).
-        for c in store.with_db(|db| memb_scroll::list_uncurated_chunks(db, 10)).unwrap() {
-            store.with_db(|db| memb_scroll::stage_chunk_evidence(db, &c.chunk_id)).unwrap();
+        for c in store
+            .with_db(|db| memb_scroll::list_uncurated_chunks(db, 10))
+            .unwrap()
+        {
+            store
+                .with_db(|db| memb_scroll::stage_chunk_evidence(db, &c.chunk_id))
+                .unwrap();
         }
         assert!(threshold_due(&store, now).unwrap());
         // A run just happened: not due again until an hour has passed.
-        store.with_db(|db| links::set_last_curation_ms(db, now)).unwrap();
+        store
+            .with_db(|db| links::set_last_curation_ms(db, now))
+            .unwrap();
         assert!(!threshold_due(&store, now + THRESHOLD_COOLDOWN_MS - 1).unwrap());
         assert!(threshold_due(&store, now + THRESHOLD_COOLDOWN_MS).unwrap());
         // Curated chunks no longer count.
-        let ids: Vec<String> = store.with_db(|db| memb_scroll::list_staged_chunks(db, 10)).unwrap().into_iter().map(|c| c.chunk_id).collect();
-        store.with_db(|db| memb_scroll::mark_chunks_curated(db, &ids[..2])).unwrap();
+        let ids: Vec<String> = store
+            .with_db(|db| memb_scroll::list_staged_chunks(db, 10))
+            .unwrap()
+            .into_iter()
+            .map(|c| c.chunk_id)
+            .collect();
+        store
+            .with_db(|db| memb_scroll::mark_chunks_curated(db, &ids[..2]))
+            .unwrap();
         assert!(!threshold_due(&store, now + 2 * THRESHOLD_COOLDOWN_MS).unwrap());
         drop(store);
         let _ = std::fs::remove_dir_all(root);

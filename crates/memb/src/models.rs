@@ -59,21 +59,48 @@ impl Variant {
     }
 
     pub fn manifest(self) -> Manifest {
-        let file = |path: &str, size: u64, sha256: &str| ModelFile { path: path.into(), size, sha256: sha256.into() };
-        let tokenizer = file("tokenizer.json", 32_170_510, "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4");
+        let file = |path: &str, size: u64, sha256: &str| ModelFile {
+            path: path.into(),
+            size,
+            sha256: sha256.into(),
+        };
+        let tokenizer = file(
+            "tokenizer.json",
+            32_170_510,
+            "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4",
+        );
         let files = match self {
             Variant::Q4 => vec![
                 tokenizer,
-                file("onnx/model_q4.onnx", 490_742, "f9eeba97acddf139b8ee2ddf04bc30dceafa88de93fadf74d7644e0d61a477a9"),
-                file("onnx/model_q4.onnx_data", 174_028_800, "c3975f2d1ab7a1878ae31a7d7a9b7804a827aff3800b60dfceafce21cac3df49"),
+                file(
+                    "onnx/model_q4.onnx",
+                    490_742,
+                    "f9eeba97acddf139b8ee2ddf04bc30dceafa88de93fadf74d7644e0d61a477a9",
+                ),
+                file(
+                    "onnx/model_q4.onnx_data",
+                    174_028_800,
+                    "c3975f2d1ab7a1878ae31a7d7a9b7804a827aff3800b60dfceafce21cac3df49",
+                ),
             ],
             Variant::Int8 => vec![
                 tokenizer,
-                file("onnx/model_quantized.onnx", 495_165, "d06edd601f851c633a2519304cbeb8dc6170d7ceb61b436625c17fb9b6e74953"),
-                file("onnx/model_quantized.onnx_data", 313_724_928, "278a7ff1248c3618e4bd11a607fc54f7bdc7778854230f3956d3f86bd9db4f3b"),
+                file(
+                    "onnx/model_quantized.onnx",
+                    495_165,
+                    "d06edd601f851c633a2519304cbeb8dc6170d7ceb61b436625c17fb9b6e74953",
+                ),
+                file(
+                    "onnx/model_quantized.onnx_data",
+                    313_724_928,
+                    "278a7ff1248c3618e4bd11a607fc54f7bdc7778854230f3956d3f86bd9db4f3b",
+                ),
             ],
         };
-        Manifest { base_url: format!("https://huggingface.co/{REPOSITORY}/resolve/{REVISION}"), files }
+        Manifest {
+            base_url: format!("https://huggingface.co/{REPOSITORY}/resolve/{REVISION}"),
+            files,
+        }
     }
 }
 
@@ -126,15 +153,16 @@ pub fn installed_variant(root: &Path, hw: &memb_win::Hardware) -> Option<(Varian
 }
 
 fn file_path(dir: &Path, file: &ModelFile) -> PathBuf {
-    file.path.split('/').fold(dir.to_path_buf(), |p, part| p.join(part))
+    file.path
+        .split('/')
+        .fold(dir.to_path_buf(), |p, part| p.join(part))
 }
 
 /// Every file exists with exactly the pinned size (a cheap check; `verify` also hashes).
 pub fn is_complete(dir: &Path, manifest: &Manifest) -> bool {
-    manifest
-        .files
-        .iter()
-        .all(|f| std::fs::metadata(file_path(dir, f)).is_ok_and(|m| m.is_file() && m.len() == f.size))
+    manifest.files.iter().all(|f| {
+        std::fs::metadata(file_path(dir, f)).is_ok_and(|m| m.is_file() && m.len() == f.size)
+    })
 }
 
 /// When no backend was chosen (no `MEMB_GEMMA_MODEL_DIR`, no loopback port, not disabled) and
@@ -189,7 +217,9 @@ pub fn inspect(dir: &Path, manifest: &Manifest, hash: bool) -> Vec<(String, File
 }
 
 fn curl_exe() -> Result<PathBuf, String> {
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let curl = root.join("System32").join("curl.exe");
     if curl.is_file() {
         Ok(curl)
@@ -202,44 +232,85 @@ fn curl_exe() -> Result<PathBuf, String> {
 }
 
 fn download(curl: &Path, url: &str, part: &Path, progress: bool) -> Result<(), String> {
-    let scheme = if url.starts_with("https://") { "=https" } else { "=http" };
+    let scheme = if url.starts_with("https://") {
+        "=https"
+    } else {
+        "=http"
+    };
     let mut cmd = Command::new(curl);
-    cmd.args(["--fail", "--location", "--show-error", "--retry", "3", "--connect-timeout", "30"])
-        .args(["--proto", scheme, "--proto-redir", "=https,http", "-C", "-"])
-        .arg(if progress { "--progress-bar" } else { "--silent" })
-        .arg("--output")
-        .arg(part)
-        .arg(url)
-        .stdin(Stdio::null());
-    let status = cmd.status().map_err(|e| format!("could not start curl.exe: {e}"))?;
+    cmd.args([
+        "--fail",
+        "--location",
+        "--show-error",
+        "--retry",
+        "3",
+        "--connect-timeout",
+        "30",
+    ])
+    .args(["--proto", scheme, "--proto-redir", "=https,http", "-C", "-"])
+    .arg(if progress {
+        "--progress-bar"
+    } else {
+        "--silent"
+    })
+    .arg("--output")
+    .arg(part)
+    .arg(url)
+    .stdin(Stdio::null());
+    let status = cmd
+        .status()
+        .map_err(|e| format!("could not start curl.exe: {e}"))?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("download failed (curl exit {}); run the command again to resume", status.code().unwrap_or(-1)))
+        Err(format!(
+            "download failed (curl exit {}); run the command again to resume",
+            status.code().unwrap_or(-1)
+        ))
     }
 }
 
 /// Downloads and verifies every file that is not already correct. A file becomes visible
 /// under its final name only after its size and SHA-256 match; a failed or interrupted
 /// download leaves a `.part` file that the next run resumes. Returns how many were fetched.
-pub fn install(dir: &Path, manifest: &Manifest, progress: bool, out: &mut dyn Write) -> Result<usize, String> {
+pub fn install(
+    dir: &Path,
+    manifest: &Manifest,
+    progress: bool,
+    out: &mut dyn Write,
+) -> Result<usize, String> {
     let curl = curl_exe()?;
     let mut fetched = 0;
     for file in &manifest.files {
         let dest = file_path(dir, file);
-        if inspect(dir, &Manifest { base_url: String::new(), files: vec![file.clone()] }, true)[0].1 == FileState::Verified {
+        if inspect(
+            dir,
+            &Manifest {
+                base_url: String::new(),
+                files: vec![file.clone()],
+            },
+            true,
+        )[0]
+        .1 == FileState::Verified
+        {
             let _ = writeln!(out, "ok       {} (already present)", file.path);
             continue;
         }
         if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }
         let part = PathBuf::from(format!("{}.part", dest.display()));
         let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
         if have > file.size {
             let _ = std::fs::remove_file(&part);
         }
-        let _ = writeln!(out, "fetching {} ({:.1} MB)", file.path, file.size as f64 / 1e6);
+        let _ = writeln!(
+            out,
+            "fetching {} ({:.1} MB)",
+            file.path,
+            file.size as f64 / 1e6
+        );
         let _ = out.flush();
         let url = format!("{}/{}", manifest.base_url.trim_end_matches('/'), file.path);
         if std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0) != file.size {
@@ -255,7 +326,8 @@ pub fn install(dir: &Path, manifest: &Manifest, progress: bool, out: &mut dyn Wr
             ));
         }
         let _ = std::fs::remove_file(&dest);
-        std::fs::rename(&part, &dest).map_err(|e| format!("cannot move {} into place: {e}", file.path))?;
+        std::fs::rename(&part, &dest)
+            .map_err(|e| format!("cannot move {} into place: {e}", file.path))?;
         fetched += 1;
     }
     Ok(fetched)
@@ -275,7 +347,10 @@ fn confirm(prompt: &str) -> bool {
 /// Which variant `install` should fetch: the one asked for with `--variant`, otherwise the
 /// one that fits this machine. A machine below the floor gets an explanation, not a model
 /// that cannot serve a search (the user can still ask for one with `--variant`).
-pub fn plan_install(hw: &memb_win::Hardware, requested: Option<Variant>) -> Result<Variant, String> {
+pub fn plan_install(
+    hw: &memb_win::Hardware,
+    requested: Option<Variant>,
+) -> Result<Variant, String> {
     match (requested, recommend(hw)) {
         (Some(v), _) => Ok(v),
         (None, Ok(v)) => Ok(v),
@@ -288,10 +363,16 @@ pub fn plan_install(hw: &memb_win::Hardware, requested: Option<Variant>) -> Resu
 fn describe(hw: &memb_win::Hardware) -> String {
     let plan = match memb_win::plan_local(hw) {
         memb_win::LocalPlan::Local(tier) => match recommend(hw) {
-            Ok(v) => format!("tier {tier:?}: recommended build {} with {}-wide vectors", v.name(), v.mrl_dim()),
+            Ok(v) => format!(
+                "tier {tier:?}: recommended build {} with {}-wide vectors",
+                v.name(),
+                v.mrl_dim()
+            ),
             Err(_) => format!("tier {tier:?}"),
         },
-        memb_win::LocalPlan::Unsupported(reason) => format!("below the floor for a local model: {reason}"),
+        memb_win::LocalPlan::Unsupported(reason) => {
+            format!("below the floor for a local model: {reason}")
+        }
     };
     format!(
         "{} physical cores, {} MiB RAM, AVX-512 {}, AVX2+FMA {}; {plan}",
@@ -342,7 +423,13 @@ fn run_with(root: &Path, args: &[String], confirm: &mut dyn FnMut(&str) -> bool)
             let mut corrupt: Vec<Variant> = Vec::new();
             for variant in Variant::ALL {
                 let (dir, manifest) = (variant_dir(root, variant), variant.manifest());
-                println!("{} ({:.0} MB, {}-wide vectors): {}", variant.name(), manifest.total_bytes() as f64 / 1e6, variant.mrl_dim(), dir.display());
+                println!(
+                    "{} ({:.0} MB, {}-wide vectors): {}",
+                    variant.name(),
+                    manifest.total_bytes() as f64 / 1e6,
+                    variant.mrl_dim(),
+                    dir.display()
+                );
                 let states = inspect(&dir, &manifest, verify);
                 if states.iter().any(|(_, s)| *s == FileState::Corrupt) {
                     corrupt.push(variant);
@@ -351,7 +438,9 @@ fn run_with(root: &Path, args: &[String], confirm: &mut dyn FnMut(&str) -> bool)
                     let text = match state {
                         FileState::Missing => "missing".to_string(),
                         FileState::WrongSize(n) => format!("wrong size ({n} bytes)"),
-                        FileState::Present => "present (size matches; use --verify to check the content)".to_string(),
+                        FileState::Present => {
+                            "present (size matches; use --verify to check the content)".to_string()
+                        }
                         FileState::Verified => "verified (SHA-256 matches)".to_string(),
                         FileState::Corrupt => "CORRUPT (SHA-256 does not match)".to_string(),
                     };
@@ -363,7 +452,11 @@ fn run_with(root: &Path, args: &[String], confirm: &mut dyn FnMut(&str) -> bool)
             }
             match installed_variant(root, &hw) {
                 Some((v, dir)) if is_disabled(root) => {
-                    println!("installed but not in use: the {} build in {}", v.name(), dir.display());
+                    println!(
+                        "installed but not in use: the {} build in {}",
+                        v.name(),
+                        dir.display()
+                    );
                     1
                 }
                 Some((v, dir)) => {
@@ -408,7 +501,12 @@ fn run_with(root: &Path, args: &[String], confirm: &mut dyn FnMut(&str) -> bool)
                 eprintln!("memb: not downloaded (pass --yes to confirm without a prompt)");
                 return 1;
             }
-            match install(&dir, &manifest, std::io::stderr().is_terminal(), &mut std::io::stdout()) {
+            match install(
+                &dir,
+                &manifest,
+                std::io::stderr().is_terminal(),
+                &mut std::io::stdout(),
+            ) {
                 Ok(n) => {
                     let _ = std::fs::remove_file(disabled_marker(root));
                     println!("done: {n} file(s) downloaded; memb now uses the model automatically with {}-wide vectors (restart a running memb server or host to pick it up)", variant.mrl_dim());
@@ -420,13 +518,21 @@ fn run_with(root: &Path, args: &[String], confirm: &mut dyn FnMut(&str) -> bool)
                 }
             }
         }
-        "disable" => match std::fs::create_dir_all(root.join("models")).and_then(|()| std::fs::write(disabled_marker(root), b"disabled by `memb models disable`\n")) {
+        "disable" => match std::fs::create_dir_all(root.join("models")).and_then(|()| {
+            std::fs::write(
+                disabled_marker(root),
+                b"disabled by `memb models disable`\n",
+            )
+        }) {
             Ok(()) => {
                 println!("disabled: memb no longer uses an installed model automatically (files are kept; `memb models enable` undoes this; restart a running memb server or host)");
                 0
             }
             Err(e) => {
-                eprintln!("memb: cannot write {}: {e}", disabled_marker(root).display());
+                eprintln!(
+                    "memb: cannot write {}: {e}",
+                    disabled_marker(root).display()
+                );
                 1
             }
         },
@@ -440,17 +546,31 @@ fn run_with(root: &Path, args: &[String], confirm: &mut dyn FnMut(&str) -> bool)
                 0
             }
             Err(e) => {
-                eprintln!("memb: cannot remove {}: {e}", disabled_marker(root).display());
+                eprintln!(
+                    "memb: cannot remove {}: {e}",
+                    disabled_marker(root).display()
+                );
                 1
             }
         },
         "remove" => {
-            let present: Vec<PathBuf> = Variant::ALL.into_iter().map(|v| variant_dir(root, v)).filter(|d| d.exists()).collect();
+            let present: Vec<PathBuf> = Variant::ALL
+                .into_iter()
+                .map(|v| variant_dir(root, v))
+                .filter(|d| d.exists())
+                .collect();
             if present.is_empty() {
-                println!("nothing to remove: no model directory exists under {}", root.join("models").display());
+                println!(
+                    "nothing to remove: no model directory exists under {}",
+                    root.join("models").display()
+                );
                 return 0;
             }
-            let list = present.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ");
+            let list = present
+                .iter()
+                .map(|d| d.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
             if !yes && !confirm(&format!("Type yes to delete {list}: ")) {
                 eprintln!("memb: not removed (pass --yes to confirm without a prompt)");
                 return 1;
@@ -461,7 +581,9 @@ fn run_with(root: &Path, args: &[String], confirm: &mut dyn FnMut(&str) -> bool)
                     return 1;
                 }
             }
-            println!("removed {list}; search is lexical again unless another backend is configured");
+            println!(
+                "removed {list}; search is lexical again unless another backend is configured"
+            );
             0
         }
         _ => {
@@ -493,22 +615,45 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let mut asked = Vec::new();
-        assert_eq!(run_with(&root, &args(&["remove"]), &mut |q| { asked.push(q.to_string()); false }), 1);
+        assert_eq!(
+            run_with(&root, &args(&["remove"]), &mut |q| {
+                asked.push(q.to_string());
+                false
+            }),
+            1
+        );
         assert_eq!(asked.len(), 1, "asked once");
         assert!(asked[0].starts_with("Type yes to delete"), "{asked:?}");
         assert!(dir.exists(), "a no keeps the files");
         let mut asked = 0;
-        assert_eq!(run_with(&root, &args(&["remove", "--yes"]), &mut |_| { asked += 1; false }), 0);
+        assert_eq!(
+            run_with(&root, &args(&["remove", "--yes"]), &mut |_| {
+                asked += 1;
+                false
+            }),
+            0
+        );
         assert_eq!(asked, 0, "--yes never asks");
         assert!(!dir.exists());
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(run_with(&root, &args(&["remove"]), &mut |_| true), 0, "a yes removes");
+        assert_eq!(
+            run_with(&root, &args(&["remove"]), &mut |_| true),
+            0,
+            "a yes removes"
+        );
         assert!(!dir.exists());
         let _ = std::fs::remove_dir_all(root);
     }
 
     fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("memb-models-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!(
+            "memb-models-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -543,22 +688,36 @@ mod tests {
                 let path = text.split_whitespace().nth(1).unwrap_or("").to_string();
                 let range = text
                     .lines()
-                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(|r| r.trim_end_matches('-').to_string()))
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("range: bytes=")
+                            .map(|r| r.trim_end_matches('-').to_string())
+                    })
                     .and_then(|r| r.parse::<usize>().ok());
                 seen.lock().unwrap().push(format!("{path} range={range:?}"));
                 let Some((_, body)) = files.iter().find(|(p, _)| path.ends_with(p.as_str())) else {
-                    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
                     continue;
                 };
                 let (status, slice, extra) = match range {
                     Some(from) if from < body.len() => (
                         "206 Partial Content",
                         &body[from..],
-                        format!("Content-Range: bytes {from}-{}/{}\r\n", body.len() - 1, body.len()),
+                        format!(
+                            "Content-Range: bytes {from}-{}/{}\r\n",
+                            body.len() - 1,
+                            body.len()
+                        ),
                     ),
                     _ => ("200 OK", &body[..], String::new()),
                 };
-                let _ = write!(stream, "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n", slice.len());
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    slice.len()
+                );
                 let _ = stream.write_all(slice);
             }
         });
@@ -569,8 +728,16 @@ mod tests {
         Manifest {
             base_url: format!("http://127.0.0.1:{port}/repo"),
             files: vec![
-                ModelFile { path: "tokenizer.json".into(), size: a.len() as u64, sha256: sha(a) },
-                ModelFile { path: "onnx/model.bin".into(), size: b.len() as u64, sha256: sha(b) },
+                ModelFile {
+                    path: "tokenizer.json".into(),
+                    size: a.len() as u64,
+                    sha256: sha(a),
+                },
+                ModelFile {
+                    path: "onnx/model.bin".into(),
+                    size: b.len() as u64,
+                    sha256: sha(b),
+                },
             ],
         }
     }
@@ -579,8 +746,17 @@ mod tests {
     fn the_pinned_manifest_names_exactly_the_files_the_loader_needs() {
         let m = Variant::Q4.manifest();
         let paths: Vec<&str> = m.files.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(paths, ["tokenizer.json", "onnx/model_q4.onnx", "onnx/model_q4.onnx_data"]);
-        assert!(m.base_url.starts_with("https://huggingface.co/") && m.base_url.ends_with(REVISION));
+        assert_eq!(
+            paths,
+            [
+                "tokenizer.json",
+                "onnx/model_q4.onnx",
+                "onnx/model_q4.onnx_data"
+            ]
+        );
+        assert!(
+            m.base_url.starts_with("https://huggingface.co/") && m.base_url.ends_with(REVISION)
+        );
         assert!(m.files.iter().all(|f| f.sha256.len() == 64 && f.size > 0));
         assert_eq!(m.total_bytes(), 206_690_052);
     }
@@ -589,7 +765,10 @@ mod tests {
     fn install_downloads_verifies_skips_what_is_present_and_resumes_a_partial_file() {
         let a: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
         let b: Vec<u8> = (0..70_000u32).map(|i| (i % 241) as u8).collect();
-        let (port, log) = serve(vec![("/repo/tokenizer.json".into(), a.clone()), ("/repo/onnx/model.bin".into(), b.clone())]);
+        let (port, log) = serve(vec![
+            ("/repo/tokenizer.json".into(), a.clone()),
+            ("/repo/onnx/model.bin".into(), b.clone()),
+        ]);
         let m = manifest(port, &a, &b);
         let dir = temp("install");
         assert!(!is_complete(&dir, &m));
@@ -597,13 +776,28 @@ mod tests {
         std::fs::create_dir_all(dir.join("onnx")).unwrap();
         std::fs::write(dir.join("onnx").join("model.bin.part"), &b[..30_000]).unwrap();
         let mut out = Vec::new();
-        assert_eq!(install(&dir, &m, false, &mut out).unwrap(), 2, "{}", String::from_utf8_lossy(&out));
+        assert_eq!(
+            install(&dir, &m, false, &mut out).unwrap(),
+            2,
+            "{}",
+            String::from_utf8_lossy(&out)
+        );
         assert!(is_complete(&dir, &m));
-        assert_eq!(std::fs::read(dir.join("onnx").join("model.bin")).unwrap(), b);
+        assert_eq!(
+            std::fs::read(dir.join("onnx").join("model.bin")).unwrap(),
+            b
+        );
         assert!(!dir.join("onnx").join("model.bin.part").exists());
-        assert!(inspect(&dir, &m, true).iter().all(|(_, s)| *s == FileState::Verified));
+        assert!(inspect(&dir, &m, true)
+            .iter()
+            .all(|(_, s)| *s == FileState::Verified));
         let requests = log.lock().unwrap().clone();
-        assert!(requests.iter().any(|r| r.contains("model.bin") && r.contains("range=Some(30000)")), "{requests:?}");
+        assert!(
+            requests
+                .iter()
+                .any(|r| r.contains("model.bin") && r.contains("range=Some(30000)")),
+            "{requests:?}"
+        );
         // A second run changes nothing and asks the server for nothing.
         let before = log.lock().unwrap().len();
         let mut out = Vec::new();
@@ -619,23 +813,44 @@ mod tests {
         let b = b"the real model".to_vec();
         // The server serves a file of the right size with different content.
         let bad = vec![b'x'; b.len()];
-        let (port, _) = serve(vec![("/repo/tokenizer.json".into(), a.clone()), ("/repo/onnx/model.bin".into(), bad)]);
+        let (port, _) = serve(vec![
+            ("/repo/tokenizer.json".into(), a.clone()),
+            ("/repo/onnx/model.bin".into(), bad),
+        ]);
         let m = manifest(port, &a, &b);
         let dir = temp("tamper");
         let err = install(&dir, &m, false, &mut Vec::new()).unwrap_err();
-        assert!(err.contains("onnx/model.bin") && err.contains("SHA-256"), "{err}");
-        assert!(!dir.join("onnx").join("model.bin").exists(), "a file that fails verification is never visible");
-        assert!(!dir.join("onnx").join("model.bin.part").exists(), "the bad partial file is removed");
+        assert!(
+            err.contains("onnx/model.bin") && err.contains("SHA-256"),
+            "{err}"
+        );
+        assert!(
+            !dir.join("onnx").join("model.bin").exists(),
+            "a file that fails verification is never visible"
+        );
+        assert!(
+            !dir.join("onnx").join("model.bin.part").exists(),
+            "the bad partial file is removed"
+        );
         assert!(!is_complete(&dir, &m));
         // The first file was good and stays; a damaged copy of it is detected and replaced.
         assert_eq!(inspect(&dir, &m, true)[0].1, FileState::Verified);
         std::fs::write(dir.join("tokenizer.json"), b"the fake tokenizer").unwrap();
-        assert_eq!(inspect(&dir, &m, false)[0].1, FileState::Present, "same size, so only hashing finds it");
+        assert_eq!(
+            inspect(&dir, &m, false)[0].1,
+            FileState::Present,
+            "same size, so only hashing finds it"
+        );
         assert_eq!(inspect(&dir, &m, true)[0].1, FileState::Corrupt);
-        let (port, _) = serve(vec![("/repo/tokenizer.json".into(), a.clone()), ("/repo/onnx/model.bin".into(), b.clone())]);
+        let (port, _) = serve(vec![
+            ("/repo/tokenizer.json".into(), a.clone()),
+            ("/repo/onnx/model.bin".into(), b.clone()),
+        ]);
         let m = manifest(port, &a, &b);
         assert_eq!(install(&dir, &m, false, &mut Vec::new()).unwrap(), 2);
-        assert!(inspect(&dir, &m, true).iter().all(|(_, s)| *s == FileState::Verified));
+        assert!(inspect(&dir, &m, true)
+            .iter()
+            .all(|(_, s)| *s == FileState::Verified));
         // A missing file on the server fails the install with a resumable message.
         let (port, _) = serve(vec![]);
         let m = manifest(port, &a, &b);
@@ -646,20 +861,25 @@ mod tests {
     }
 
     fn hw(avx2: bool, avx512: bool, cores: usize, ram_mib: usize) -> memb_win::Hardware {
-        memb_win::Hardware { avx512, avx2_fma: avx2, physical_cores: cores, total_ram_mib: ram_mib }
+        memb_win::Hardware {
+            avx512,
+            avx2_fma: avx2,
+            physical_cores: cores,
+            total_ram_mib: ram_mib,
+        }
     }
 
     #[test]
     fn the_variant_follows_the_machine_and_a_machine_below_the_floor_gets_an_explanation() {
         // (hardware, expected build or reason fragment)
         let table = [
-            (hw(true, false, 12, 16 * 1024), Ok(Variant::Int8)),   // 8+ cores, 16 GB, AVX2: balanced
-            (hw(false, true, 8, 32 * 1024), Ok(Variant::Int8)),    // AVX-512 only, still balanced
-            (hw(true, false, 12, 15 * 1024), Ok(Variant::Q4)),     // under 16 GB: lite
-            (hw(true, false, 4, 32 * 1024), Ok(Variant::Q4)),      // under 8 cores: lite
-            (hw(true, false, 4, 8 * 1024), Ok(Variant::Q4)),       // exactly 8 GB: lite, still allowed
-            (hw(true, false, 16, 8 * 1024 - 1), Err("RAM")),       // under 8 GB: below the floor
-            (hw(false, false, 16, 32 * 1024), Err("AVX2")),        // no AVX2/FMA or AVX-512: below the floor
+            (hw(true, false, 12, 16 * 1024), Ok(Variant::Int8)), // 8+ cores, 16 GB, AVX2: balanced
+            (hw(false, true, 8, 32 * 1024), Ok(Variant::Int8)),  // AVX-512 only, still balanced
+            (hw(true, false, 12, 15 * 1024), Ok(Variant::Q4)),   // under 16 GB: lite
+            (hw(true, false, 4, 32 * 1024), Ok(Variant::Q4)),    // under 8 cores: lite
+            (hw(true, false, 4, 8 * 1024), Ok(Variant::Q4)), // exactly 8 GB: lite, still allowed
+            (hw(true, false, 16, 8 * 1024 - 1), Err("RAM")), // under 8 GB: below the floor
+            (hw(false, false, 16, 32 * 1024), Err("AVX2")), // no AVX2/FMA or AVX-512: below the floor
         ];
         for (hardware, expected) in table {
             match (recommend(&hardware), expected) {
@@ -673,17 +893,29 @@ mod tests {
         // install without --variant refuses below the floor and says how to override; with it, it proceeds.
         let weak = hw(false, false, 2, 4 * 1024);
         let err = plan_install(&weak, None).unwrap_err();
-        assert!(err.contains("cannot run EmbeddingGemma 2 well") && err.contains("--variant q4"), "{err}");
+        assert!(
+            err.contains("cannot run EmbeddingGemma 2 well") && err.contains("--variant q4"),
+            "{err}"
+        );
         assert_eq!(plan_install(&weak, Some(Variant::Q4)).unwrap(), Variant::Q4);
-        assert_eq!(plan_install(&hw(true, false, 12, 16 * 1024), Some(Variant::Q4)).unwrap(), Variant::Q4, "the user's choice wins");
-        assert_eq!(plan_install(&hw(true, false, 12, 16 * 1024), None).unwrap(), Variant::Int8);
+        assert_eq!(
+            plan_install(&hw(true, false, 12, 16 * 1024), Some(Variant::Q4)).unwrap(),
+            Variant::Q4,
+            "the user's choice wins"
+        );
+        assert_eq!(
+            plan_install(&hw(true, false, 12, 16 * 1024), None).unwrap(),
+            Variant::Int8
+        );
         assert_eq!(Variant::parse("int8"), Some(Variant::Int8));
         assert_eq!(Variant::parse("q8"), None);
     }
 
     #[test]
     fn status_is_not_ready_when_verification_finds_a_corrupt_file_and_arguments_are_checked() {
-        let _guard = crate::config::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::config::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let root = temp("status");
         // Right sizes, wrong content: present by size, corrupt by hash.
         let v = Variant::Q4;
@@ -694,8 +926,16 @@ mod tests {
         }
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         // Only the 4-bit build exists, so this is the build status reports on any hardware.
-        assert_eq!(run(&root, &args(&["status"])), 0, "sizes match: ready without hashing");
-        assert_eq!(run(&root, &args(&["status", "--verify"])), 1, "the content does not match the pinned SHA-256");
+        assert_eq!(
+            run(&root, &args(&["status"])),
+            0,
+            "sizes match: ready without hashing"
+        );
+        assert_eq!(
+            run(&root, &args(&["status", "--verify"])),
+            1,
+            "the content does not match the pinned SHA-256"
+        );
         // Argument handling: unknown flags, a missing or unknown --variant value, no command.
         assert_eq!(run(&root, &args(&["status", "--bogus"])), 2);
         assert_eq!(run(&root, &args(&["install", "--variant"])), 2);
@@ -712,7 +952,9 @@ mod tests {
 
     #[test]
     fn disable_stops_automatic_use_without_deleting_and_enable_restores_it() {
-        let _guard = crate::config::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::config::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let root = temp("disable");
         let v = Variant::Q4;
         for f in &v.manifest().files {
@@ -721,7 +963,15 @@ mod tests {
             std::fs::File::create(&p).unwrap().set_len(f.size).unwrap();
         }
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let saved: Vec<_> = ["MEMB_GEMMA_MODEL_DIR", "MEMB_EMBED_PORT", "MEMB_EMBED_DISABLE", "MEMB_EMBED_MRL_DIM"].iter().map(|k| (*k, std::env::var_os(k))).collect();
+        let saved: Vec<_> = [
+            "MEMB_GEMMA_MODEL_DIR",
+            "MEMB_EMBED_PORT",
+            "MEMB_EMBED_DISABLE",
+            "MEMB_EMBED_MRL_DIM",
+        ]
+        .iter()
+        .map(|k| (*k, std::env::var_os(k)))
+        .collect();
         for (k, _) in &saved {
             std::env::remove_var(k);
         }
@@ -736,9 +986,20 @@ mod tests {
         assert_eq!(run(&root, &args(&["disable"])), 0);
         assert!(is_disabled(&root) && variant_dir(&root, v).exists());
         apply_default(&root);
-        assert!(std::env::var_os("MEMB_GEMMA_MODEL_DIR").is_none() && std::env::var_os("MEMB_EMBED_MRL_DIM").is_none());
-        assert_eq!(run(&root, &args(&["status"])), 1, "installed but not in use");
-        assert_eq!(run(&root, &args(&["disable"])), 0, "disabling twice is fine");
+        assert!(
+            std::env::var_os("MEMB_GEMMA_MODEL_DIR").is_none()
+                && std::env::var_os("MEMB_EMBED_MRL_DIM").is_none()
+        );
+        assert_eq!(
+            run(&root, &args(&["status"])),
+            1,
+            "installed but not in use"
+        );
+        assert_eq!(
+            run(&root, &args(&["disable"])),
+            0,
+            "disabling twice is fine"
+        );
         // Enabled again: used.
         assert_eq!(run(&root, &args(&["enable"])), 0);
         assert_eq!(run(&root, &args(&["enable"])), 0, "enabling twice is fine");
@@ -760,14 +1021,27 @@ mod tests {
     fn the_pinned_int8_manifest_and_the_installed_variant_choice() {
         let m = Variant::Int8.manifest();
         let paths: Vec<&str> = m.files.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(paths, ["tokenizer.json", "onnx/model_quantized.onnx", "onnx/model_quantized.onnx_data"]);
+        assert_eq!(
+            paths,
+            [
+                "tokenizer.json",
+                "onnx/model_quantized.onnx",
+                "onnx/model_quantized.onnx_data"
+            ]
+        );
         assert_eq!(m.total_bytes(), 346_390_603);
         assert!(m.files.iter().all(|f| f.sha256.len() == 64));
-        assert_ne!(variant_dir(Path::new("r"), Variant::Q4), variant_dir(Path::new("r"), Variant::Int8));
+        assert_ne!(
+            variant_dir(Path::new("r"), Variant::Q4),
+            variant_dir(Path::new("r"), Variant::Int8)
+        );
         // A balanced machine prefers int8 when both are present, falls back to q4 when only that is,
         // and a below-floor machine still uses what the user chose to install.
         let root = temp("variants");
-        let (balanced, weak) = (hw(true, false, 12, 16 * 1024), hw(false, false, 2, 4 * 1024));
+        let (balanced, weak) = (
+            hw(true, false, 12, 16 * 1024),
+            hw(false, false, 2, 4 * 1024),
+        );
         assert!(installed_variant(&root, &balanced).is_none());
         let fill = |v: Variant| {
             for f in &v.manifest().files {
@@ -780,19 +1054,40 @@ mod tests {
         assert_eq!(installed_variant(&root, &balanced).unwrap().0, Variant::Q4);
         assert_eq!(installed_variant(&root, &weak).unwrap().0, Variant::Q4);
         fill(Variant::Int8);
-        assert_eq!(installed_variant(&root, &balanced).unwrap().0, Variant::Int8);
-        assert_eq!(installed_variant(&root, &hw(true, false, 4, 8 * 1024)).unwrap().0, Variant::Q4, "a lite machine prefers q4");
+        assert_eq!(
+            installed_variant(&root, &balanced).unwrap().0,
+            Variant::Int8
+        );
+        assert_eq!(
+            installed_variant(&root, &hw(true, false, 4, 8 * 1024))
+                .unwrap()
+                .0,
+            Variant::Q4,
+            "a lite machine prefers q4"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn a_complete_default_directory_is_used_unless_a_backend_was_chosen() {
-        let _guard = crate::config::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::config::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let m = Variant::Q4.manifest();
         let root = temp("default");
         let dir = variant_dir(&root, Variant::Q4);
-        assert!(dir.ends_with("models\\embeddinggemma-2") || dir.ends_with("models/embeddinggemma-2"));
-        let saved: Vec<_> = ["MEMB_GEMMA_MODEL_DIR", "MEMB_EMBED_PORT", "MEMB_EMBED_DISABLE", "MEMB_EMBED_MRL_DIM"].iter().map(|k| (*k, std::env::var_os(k))).collect();
+        assert!(
+            dir.ends_with("models\\embeddinggemma-2") || dir.ends_with("models/embeddinggemma-2")
+        );
+        let saved: Vec<_> = [
+            "MEMB_GEMMA_MODEL_DIR",
+            "MEMB_EMBED_PORT",
+            "MEMB_EMBED_DISABLE",
+            "MEMB_EMBED_MRL_DIM",
+        ]
+        .iter()
+        .map(|k| (*k, std::env::var_os(k)))
+        .collect();
         for (k, _) in &saved {
             std::env::remove_var(k);
         }
@@ -817,14 +1112,30 @@ mod tests {
         assert!(std::env::var_os("MEMB_GEMMA_MODEL_DIR").is_none());
         std::env::remove_var("MEMB_EMBED_DISABLE");
         apply_default(&root);
-        assert_eq!(std::env::var_os("MEMB_GEMMA_MODEL_DIR").map(PathBuf::from), Some(dir.clone()));
-        assert_eq!(std::env::var("MEMB_EMBED_MRL_DIM").unwrap(), "256", "the width paired with the 4-bit build");
+        assert_eq!(
+            std::env::var_os("MEMB_GEMMA_MODEL_DIR").map(PathBuf::from),
+            Some(dir.clone())
+        );
+        assert_eq!(
+            std::env::var("MEMB_EMBED_MRL_DIM").unwrap(),
+            "256",
+            "the width paired with the 4-bit build"
+        );
         std::env::remove_var("MEMB_GEMMA_MODEL_DIR");
         std::env::set_var("MEMB_EMBED_MRL_DIM", "512");
         apply_default(&root);
-        assert_eq!(std::env::var("MEMB_EMBED_MRL_DIM").unwrap(), "512", "a width the user chose is kept");
+        assert_eq!(
+            std::env::var("MEMB_EMBED_MRL_DIM").unwrap(),
+            "512",
+            "a width the user chose is kept"
+        );
         // A size that is off by one makes it incomplete again.
-        std::fs::File::options().write(true).open(file_path(&dir, &m.files[1])).unwrap().set_len(m.files[1].size - 1).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(file_path(&dir, &m.files[1]))
+            .unwrap()
+            .set_len(m.files[1].size - 1)
+            .unwrap();
         assert!(!is_complete(&dir, &m));
         for (k, v) in saved {
             match v {

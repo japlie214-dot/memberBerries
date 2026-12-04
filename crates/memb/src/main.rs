@@ -81,7 +81,11 @@ fn main() {
     }
     if args.first().is_some_and(|a| a == "uninstall") {
         match setup::resolve_from_env() {
-            Ok(resolved) => std::process::exit(setup::run_uninstall(&resolved, &args[1..], &mut io::stdin().lock())),
+            Ok(resolved) => std::process::exit(setup::run_uninstall(
+                &resolved,
+                &args[1..],
+                &mut io::stdin().lock(),
+            )),
             Err(reason) => {
                 eprintln!("memb: uninstall refused: {reason}; USERPROFILE and LOCALAPPDATA must both be set to absolute folders, because memb will not guess which folder to delete");
                 std::process::exit(1);
@@ -151,7 +155,9 @@ fn main() {
             eprintln!("{INSPECT_USAGE}");
             std::process::exit(2);
         }
-        match settings_with_config().and_then(|(store, cfg)| diag::inspect_session(&store, &cfg, id)) {
+        match settings_with_config()
+            .and_then(|(store, cfg)| diag::inspect_session(&store, &cfg, id))
+        {
             Ok(found) if !found.is_empty() => {
                 for session in found {
                     println!("{session}");
@@ -205,14 +211,28 @@ fn main() {
             }
         }
     }
-    if args.first().is_some_and(|a| a == "revisions" || a == "history") {
+    if args
+        .first()
+        .is_some_and(|a| a == "revisions" || a == "history")
+    {
         let parsed = match args.as_slice() {
             [_] => Some((None, 20)),
-            [_, f, id] if f == "--node" || f == "--note" => id.parse::<u64>().ok().filter(|n| *n > 0).map(|n| (Some(n), 20)),
-            [_, f, n] if f == "--limit" => n.parse::<usize>().ok().filter(|n| (1..=200).contains(n)).map(|n| (None, n)),
-            [_, f1, id, f2, n] if (f1 == "--node" || f1 == "--note") && f2 == "--limit" => {
-                id.parse::<u64>().ok().filter(|v| *v > 0).zip(n.parse::<usize>().ok().filter(|n| (1..=200).contains(n))).map(|(id, n)| (Some(id), n))
-            }
+            [_, f, id] if f == "--node" || f == "--note" => id
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .map(|n| (Some(n), 20)),
+            [_, f, n] if f == "--limit" => n
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (1..=200).contains(n))
+                .map(|n| (None, n)),
+            [_, f1, id, f2, n] if (f1 == "--node" || f1 == "--note") && f2 == "--limit" => id
+                .parse::<u64>()
+                .ok()
+                .filter(|v| *v > 0)
+                .zip(n.parse::<usize>().ok().filter(|n| (1..=200).contains(n)))
+                .map(|(id, n)| (Some(id), n)),
             _ => None,
         };
         let Some((node, limit)) = parsed else {
@@ -311,8 +331,7 @@ fn main() {
                 | curate::ProposalsCommand::Rollback(_)
                 | curate::ProposalsCommand::Pause
                 | curate::ProposalsCommand::Resume
-        )
-            && env::var("MEMB_INTERNAL").ok().as_deref() == Some("1")
+        ) && env::var("MEMB_INTERNAL").ok().as_deref() == Some("1")
         {
             eprintln!("memb: proposals failed: refusing to decide a proposal from inside a curation session");
             std::process::exit(1);
@@ -336,12 +355,21 @@ fn main() {
                     println!("Rejected proposal {id}.");
                     Ok(true)
                 }
-                curate::ProposalsCommand::Apply(id) => {
-                    curate::apply_interactive(&store, &cfg, id, now, &mut io::stdin().lock(), &mut io::stdout().lock())
-                }
-                curate::ProposalsCommand::Rollback(id) => {
-                    curate::rollback_interactive(&store, id, now, &mut io::stdin().lock(), &mut io::stdout().lock())
-                }
+                curate::ProposalsCommand::Apply(id) => curate::apply_interactive(
+                    &store,
+                    &cfg,
+                    id,
+                    now,
+                    &mut io::stdin().lock(),
+                    &mut io::stdout().lock(),
+                ),
+                curate::ProposalsCommand::Rollback(id) => curate::rollback_interactive(
+                    &store,
+                    id,
+                    now,
+                    &mut io::stdin().lock(),
+                    &mut io::stdout().lock(),
+                ),
                 curate::ProposalsCommand::Audit(limit) => {
                     for row in curate::audit(&store, limit)? {
                         println!("{row}");
@@ -351,7 +379,10 @@ fn main() {
                 curate::ProposalsCommand::Pause | curate::ProposalsCommand::Resume => {
                     let pause = matches!(command, curate::ProposalsCommand::Pause);
                     store.with_db(|db| memb_curator::links::set_auto_apply_paused(db, pause))?;
-                    println!("Auto-apply is {}.", if pause { "paused" } else { "resumed" });
+                    println!(
+                        "Auto-apply is {}.",
+                        if pause { "paused" } else { "resumed" }
+                    );
                     Ok(true)
                 }
             }
@@ -372,7 +403,15 @@ fn main() {
         if matches!(args.as_slice(), [_, sub] if sub == "install-exe") {
             match stable_bin_dir().and_then(|bin| install_stable_exe(&bin)) {
                 Ok((dest, changed)) => {
-                    println!("{} {}", if changed { "Installed" } else { "Already in place:" }, dest.display());
+                    println!(
+                        "{} {}",
+                        if changed {
+                            "Installed"
+                        } else {
+                            "Already in place:"
+                        },
+                        dest.display()
+                    );
                     println!("Point the scheduled task at it with: scripts\\install-daemon-task.ps1 -Repoint (or without -Repoint to register it).");
                 }
                 Err(reason) => {
@@ -385,7 +424,10 @@ fn main() {
         let mirror_root = match args.as_slice() {
             [_] => None,
             [_, flag, path] if flag == "--mirror-out" => Some(PathBuf::from(path)),
-            _ => { eprintln!("Usage: memb daemon [--mirror-out <existing-directory>]"); std::process::exit(2); }
+            _ => {
+                eprintln!("Usage: memb daemon [--mirror-out <existing-directory>]");
+                std::process::exit(2);
+            }
         };
         if daemon(mirror_root.as_deref()).is_err() {
             eprintln!("memb: daemon could not start or stopped");
@@ -585,8 +627,20 @@ fn now_ms() -> Result<u64, String> {
 /// is set, curate. Proposals never apply themselves.
 /// Returns None when no routine was due or another process holds the claim.
 #[cfg(test)]
-fn daemon_once(store: &Store, cfg: &config::Config, now: u64, mirror_root: Option<&Path>) -> Result<Option<(usize, usize)>, String> {
-    daemon_once_report(store, cfg, now, mirror_root, false, &mut Maintenance::default())
+fn daemon_once(
+    store: &Store,
+    cfg: &config::Config,
+    now: u64,
+    mirror_root: Option<&Path>,
+) -> Result<Option<(usize, usize)>, String> {
+    daemon_once_report(
+        store,
+        cfg,
+        now,
+        mirror_root,
+        false,
+        &mut Maintenance::default(),
+    )
 }
 
 /// What the Phase 4 maintenance steps of one routine pass did.
@@ -609,20 +663,33 @@ fn daemon_once_report(
     report: &mut Maintenance,
 ) -> Result<Option<(usize, usize)>, String> {
     let d = &cfg.scheduler;
-    let policy = memb_ops::RoutinePolicy::new(d.routine_wib_hour, d.routine_wib_minute, d.cooldown_hours)?;
+    let policy =
+        memb_ops::RoutinePolicy::new(d.routine_wib_hour, d.routine_wib_minute, d.cooldown_hours)?;
     let minute_of_day = ((now / 60_000) % 1440 + 7 * 60) % 1440; // WIB
     let (h, m) = ((minute_of_day / 60) as u8, (minute_of_day % 60) as u8);
     let claimed = if force {
         store.with_db(|db| memb_ops::claim_routine_now(db, now, 30 * 60 * 1000))?
     } else {
-        store.with_db(|db| memb_ops::claim_daily_routine_with(&policy, db, now, h, m, 30 * 60 * 1000))?
+        store.with_db(|db| {
+            memb_ops::claim_daily_routine_with(&policy, db, now, h, m, 30 * 60 * 1000)
+        })?
     };
     let Some(claim) = claimed else {
         return Ok(None);
     };
     let started = std::time::Instant::now();
     let outcome = (|| -> Result<(usize, usize), String> {
-        let swept = store.with_db(|db| memb_scroll::sweep_idle_scrolls_with(db, now, d.idle_sweep_hours * 3600 * 1000, d.idle_sweep_min_messages, cfg.scroll.retain_tail))?.len();
+        let swept = store
+            .with_db(|db| {
+                memb_scroll::sweep_idle_scrolls_with(
+                    db,
+                    now,
+                    d.idle_sweep_hours * 3600 * 1000,
+                    d.idle_sweep_min_messages,
+                    cfg.scroll.retain_tail,
+                )
+            })?
+            .len();
         let mut staged = 0;
         for chunk in store.with_db(|db| memb_scroll::list_uncurated_chunks(db, 100))? {
             if store.with_db(|db| memb_scroll::stage_chunk_evidence(db, &chunk.chunk_id))? {
@@ -639,7 +706,12 @@ fn daemon_once_report(
         // what is left of a session after its chunks were saved) is dropped after 14 days.
         // Nodes and chunks are never touched.
         report.pruned_scrolls = store.with_db(|db| {
-            memb_scroll::prune_thin_idle_scrolls(db, now, d.idle_sweep_min_messages, 14 * 24 * 3600 * 1000)
+            memb_scroll::prune_thin_idle_scrolls(
+                db,
+                now,
+                d.idle_sweep_min_messages,
+                14 * 24 * 3600 * 1000,
+            )
         })?;
         ensure_embedding_model(store.root(), cfg);
         // Phase 4 consolidation: near-duplicate knowledge or claims become pending merge
@@ -666,7 +738,8 @@ fn daemon_once_report(
 fn ensure_embedding_model(root: &Path, cfg: &config::Config) {
     let e = &cfg.embeddings;
     let chosen = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-    if models::is_disabled(root) || !e.auto_download
+    if models::is_disabled(root)
+        || !e.auto_download
         || !e.enabled
         || e.port.is_some()
         || e.gemma_model_dir.is_some()
@@ -677,7 +750,9 @@ fn ensure_embedding_model(root: &Path, cfg: &config::Config) {
     }
     // The build that fits this machine; a machine below the floor downloads nothing.
     let hw = memb_win::probe_hardware();
-    let Ok(variant) = models::recommend(&hw) else { return };
+    let Ok(variant) = models::recommend(&hw) else {
+        return;
+    };
     if models::installed_variant(root, &hw).is_some() {
         return;
     }
@@ -688,7 +763,9 @@ fn ensure_embedding_model(root: &Path, cfg: &config::Config) {
             eprintln!("memb: embedding model installed ({n} file(s) downloaded)");
             models::apply_default(root);
         }
-        Err(reason) => eprintln!("memb: embedding model download failed, will retry on the next run: {reason}"),
+        Err(reason) => {
+            eprintln!("memb: embedding model download failed, will retry on the next run: {reason}")
+        }
     }
 }
 
@@ -706,7 +783,10 @@ fn daemon_curate(store: &Store, cfg: &config::Config, now: u64) {
     let curated = curate::models_for(cfg, store.root())
         .and_then(|b| curate::run_curate(store, cfg, &b, now, false, &mut io::stderr()));
     match curated {
-        Ok(summary) => daemon_log(&format!("memb: curation done; {} proposal(s) now await review", summary.proposals.len())),
+        Ok(summary) => daemon_log(&format!(
+            "memb: curation done; {} proposal(s) now await review",
+            summary.proposals.len()
+        )),
         Err(reason) => daemon_log(&format!("memb: curation skipped: {reason}")),
     }
 }
@@ -714,13 +794,17 @@ fn daemon_curate(store: &Store, cfg: &config::Config, now: u64) {
 /// Is the main or fallback curation program on this machine? (A test double on PATH counts.)
 fn curation_program_found(cfg: &config::Config) -> bool {
     let first = |command: &str| command.split_whitespace().next().map(str::to_owned);
-    [first(&cfg.curator.cli_command), cfg.curator.fallback().and_then(first)]
-        .into_iter()
-        .flatten()
-        .any(|program| diag::resolve_program(&program).is_some())
+    [
+        first(&cfg.curator.cli_command),
+        cfg.curator.fallback().and_then(first),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|program| diag::resolve_program(&program).is_some())
 }
 
-const INSPECT_USAGE: &str = "Usage: memb inspect session <session id> | memb inspect node <node id> [--pocket <pocket id>]";
+const INSPECT_USAGE: &str =
+    "Usage: memb inspect session <session id> | memb inspect node <node id> [--pocket <pocket id>]";
 
 /// `memb inspect node <id> [--pocket <id>]` (T062 P5): the node-level `inspect` for its owner, the
 /// same reply as the tool (`{"node": ...}`, with the form, the edges and the pocket). It reads one
@@ -758,7 +842,10 @@ fn run_inspect_node(args: &[String]) -> i32 {
     };
     match store.inspect(id) {
         Ok(Some(node)) => {
-            println!("{}", serde_json::to_string_pretty(&json!({"node": node})).unwrap_or_default());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({"node": node})).unwrap_or_default()
+            );
             0
         }
         Ok(None) => {
@@ -792,9 +879,18 @@ fn run_doctor() -> i32 {
     for check in &checks {
         println!("{}", check.line());
     }
-    let failed = checks.iter().filter(|c| c.status == diag::Status::Fail).count();
-    let warned = checks.iter().filter(|c| c.status == diag::Status::Warn).count();
-    println!("{} check(s), {failed} failed, {warned} warning(s)", checks.len());
+    let failed = checks
+        .iter()
+        .filter(|c| c.status == diag::Status::Fail)
+        .count();
+    let warned = checks
+        .iter()
+        .filter(|c| c.status == diag::Status::Warn)
+        .count();
+    println!(
+        "{} check(s), {failed} failed, {warned} warning(s)",
+        checks.len()
+    );
     i32::from(failed > 0)
 }
 
@@ -810,7 +906,9 @@ fn run_chunk_read(args: &[String]) -> i32 {
     if read != "read"
         || id.is_empty()
         || id.len() > 160
-        || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
     {
         eprintln!("{USAGE}");
         return 2;
@@ -828,7 +926,9 @@ fn run_chunk_read(args: &[String]) -> i32 {
             }
         }
     }
-    let cwd = env::current_dir().ok().and_then(|p| p.to_str().map(str::to_owned));
+    let cwd = env::current_dir()
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_owned));
     let (store, cfg) = match settings_with_config() {
         Ok(pair) => pair,
         Err(_) => return 1,
@@ -858,7 +958,15 @@ fn run_routine_now() -> i32 {
     let result = settings_with_config().and_then(|(store, cfg)| {
         let mirror = cfg.mirror_root(None)?;
         let mut report = Maintenance::default();
-        daemon_once_report(&store, &cfg, now_ms()?, mirror.as_deref(), true, &mut report).map(|ran| (ran, report))
+        daemon_once_report(
+            &store,
+            &cfg,
+            now_ms()?,
+            mirror.as_deref(),
+            true,
+            &mut report,
+        )
+        .map(|ran| (ran, report))
     });
     match result {
         Ok((Some((swept, staged)), report)) => {
@@ -877,7 +985,10 @@ fn run_routine_now() -> i32 {
             0
         }
         Ok((None, _)) => {
-            println!("{}", json!({"ran": false, "reason": "another routine run holds the lease"}));
+            println!(
+                "{}",
+                json!({"ran": false, "reason": "another routine run holds the lease"})
+            );
             1
         }
         Err(reason) => {
@@ -926,7 +1037,12 @@ fn utc_stamp(ms: u64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 /// One daemon console line with the time it happened, so a console left open works as a log.
@@ -1014,7 +1130,9 @@ fn daemon(cli_mirror_root: Option<&Path>) -> Result<(), String> {
         // (at most once an hour), still only with `curator.daemon_enabled`.
         if cfg.curator.daemon_enabled {
             if let Ok(now) = now_ms() {
-                if curate::threshold_due(&store, now).unwrap_or(false) && curate::model_ready(&store, &cfg, now) {
+                if curate::threshold_due(&store, now).unwrap_or(false)
+                    && curate::model_ready(&store, &cfg, now)
+                {
                     // run_curate stages new chunks itself.
                     daemon_curate(&store, &cfg, now);
                 }
@@ -1073,10 +1191,20 @@ fn agy_transcript_path(path: &str, conversation: &str) -> Result<PathBuf, String
         .collect();
     let n = parts.len();
     let matches_layout = |name: &str| {
-        let layout = [".gemini", "antigravity-cli", "brain", conversation, ".system_generated", "logs", name];
+        let layout = [
+            ".gemini",
+            "antigravity-cli",
+            "brain",
+            conversation,
+            ".system_generated",
+            "logs",
+            name,
+        ];
         n >= layout.len() && parts[n - layout.len()..] == layout
     };
-    if !(matches_layout("transcript_full.jsonl") || matches_layout("transcript.jsonl")) || !canonical.is_file() {
+    if !(matches_layout("transcript_full.jsonl") || matches_layout("transcript.jsonl"))
+        || !canonical.is_file()
+    {
         return Err("transcript outside the Antigravity layout".into());
     }
     Ok(canonical)
@@ -1085,7 +1213,10 @@ fn agy_transcript_path(path: &str, conversation: &str) -> Result<PathBuf, String
 /// agy wraps what the user typed in `<USER_REQUEST>...</USER_REQUEST>` and appends its own
 /// metadata blocks; only what the user typed is a message.
 fn unwrap_user_request(content: &str) -> String {
-    match (content.find("<USER_REQUEST>"), content.find("</USER_REQUEST>")) {
+    match (
+        content.find("<USER_REQUEST>"),
+        content.find("</USER_REQUEST>"),
+    ) {
         (Some(start), Some(end)) if start + 14 <= end => content[start + 14..end].trim().to_owned(),
         _ => content.to_owned(),
     }
@@ -1099,9 +1230,12 @@ fn agy_turn(transcript: &Path) -> Result<Vec<(memb_scroll::Role, String)>, Strin
     let mut file = std::fs::File::open(transcript).map_err(|_| "transcript")?;
     let length = file.metadata().map_err(|_| "transcript")?.len();
     let start = length.saturating_sub(MAX_TRANSCRIPT_TAIL);
-    file.seek(SeekFrom::Start(start)).map_err(|_| "transcript")?;
+    file.seek(SeekFrom::Start(start))
+        .map_err(|_| "transcript")?;
     let mut raw = Vec::new();
-    file.take(MAX_TRANSCRIPT_TAIL).read_to_end(&mut raw).map_err(|_| "transcript")?;
+    file.take(MAX_TRANSCRIPT_TAIL)
+        .read_to_end(&mut raw)
+        .map_err(|_| "transcript")?;
     let text = String::from_utf8_lossy(&raw);
     let mut lines = text.lines();
     if start > 0 {
@@ -1109,7 +1243,9 @@ fn agy_turn(transcript: &Path) -> Result<Vec<(memb_scroll::Role, String)>, Strin
     }
     let (mut user, mut turn): (Option<String>, Option<(Option<String>, String)>) = (None, None);
     for line in lines {
-        let Ok(record) = serde_json::from_str::<Value>(line) else { continue };
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
         let field = |name: &str| record.get(name).and_then(Value::as_str);
         let content = match field("content") {
             Some(c) if !c.trim().is_empty() => c,
@@ -1123,9 +1259,14 @@ fn agy_turn(transcript: &Path) -> Result<Vec<(memb_scroll::Role, String)>, Strin
             continue;
         }
         match (field("source"), field("type"), field("status")) {
-            (Some("USER_EXPLICIT"), Some("USER_INPUT"), Some("DONE")) => user = Some(unwrap_user_request(content)),
+            (Some("USER_EXPLICIT"), Some("USER_INPUT"), Some("DONE")) => {
+                user = Some(unwrap_user_request(content))
+            }
             (Some("MODEL"), Some("PLANNER_RESPONSE"), Some("DONE"))
-                if record.get("tool_calls").and_then(Value::as_array).is_none_or(|c| c.is_empty()) =>
+                if record
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .is_none_or(|c| c.is_empty()) =>
             {
                 turn = Some((user.clone(), content.to_owned()));
             }
@@ -1217,7 +1358,10 @@ fn hook(event: &str, cli: &str) -> Result<(), String> {
         } else {
             (memb_scroll::Role::Assistant, "last_assistant_message")
         };
-        let content = value.get(field).and_then(Value::as_str).ok_or("missing message")?;
+        let content = value
+            .get(field)
+            .and_then(Value::as_str)
+            .ok_or("missing message")?;
         vec![(role, content.to_owned())]
     };
     for (_, content) in &messages {
@@ -1244,7 +1388,15 @@ fn hook(event: &str, cli: &str) -> Result<(), String> {
     }
     store.with_db(|db| {
         for (role, content) in &messages {
-            memb_scroll::append_message_with(db, &session_key, cli, role.clone(), content.clone(), true, &limits)?;
+            memb_scroll::append_message_with(
+                db,
+                &session_key,
+                cli,
+                role.clone(),
+                content.clone(),
+                true,
+                &limits,
+            )?;
         }
         Ok(())
     })?;
@@ -1283,7 +1435,15 @@ fn hook(event: &str, cli: &str) -> Result<(), String> {
         if used + cost > budget {
             continue;
         }
-        if store.with_db(|db| memb_scroll::should_inject_and_mark_version(db, &session, node.id, limits.dedup_reset_chunks, node.updated_at_ms))? {
+        if store.with_db(|db| {
+            memb_scroll::should_inject_and_mark_version(
+                db,
+                &session,
+                node.id,
+                limits.dedup_reset_chunks,
+                node.updated_at_ms,
+            )
+        })? {
             used += cost;
             selected.push(node);
         }
@@ -1313,10 +1473,15 @@ fn hook(event: &str, cli: &str) -> Result<(), String> {
 fn stable_bin_dir() -> Result<PathBuf, String> {
     if let Some(dir) = env::var_os("MEMB_BIN_DIR") {
         let dir = PathBuf::from(dir);
-        return if dir.is_absolute() { Ok(dir) } else { Err("MEMB_BIN_DIR must be an absolute path".into()) };
+        return if dir.is_absolute() {
+            Ok(dir)
+        } else {
+            Err("MEMB_BIN_DIR must be an absolute path".into())
+        };
     }
     if cfg!(windows) {
-        let home = env::var_os("USERPROFILE").ok_or_else(|| "no USERPROFILE; set MEMB_BIN_DIR".to_string())?;
+        let home = env::var_os("USERPROFILE")
+            .ok_or_else(|| "no USERPROFILE; set MEMB_BIN_DIR".to_string())?;
         return Ok(PathBuf::from(home).join(".memberBerries").join("bin"));
     }
     Ok(data_root()?.join("bin"))
@@ -1345,7 +1510,10 @@ fn install_stable_exe(bin: &Path) -> Result<(PathBuf, bool), String> {
         return Ok((dest, false));
     }
     if std::fs::symlink_metadata(&dest).is_ok() && !setup::is_plain_file(&dest) {
-        return Err(format!("{} exists and is not an ordinary file (a folder or a link); refused", dest.display()));
+        return Err(format!(
+            "{} exists and is not an ordinary file (a folder or a link); refused",
+            dest.display()
+        ));
     }
     // Temporary names carry this process's id, so two memb processes installing at once never
     // write or rename each other's half-copied file. Leftovers of earlier runs are removed when
@@ -1364,7 +1532,10 @@ fn install_stable_exe(bin: &Path) -> Result<(PathBuf, bool), String> {
             // Only names of exactly the form `<name>.old.<digits>` / `<name>.new.<digits>`, and
             // only ordinary files: a folder or link that merely has such a name is left alone
             // (never recursed into, never removed).
-            let Some(is_new) = setup::exe_leftover(name, &entry.file_name().to_string_lossy()) else { continue };
+            let Some(is_new) = setup::exe_leftover(name, &entry.file_name().to_string_lossy())
+            else {
+                continue;
+            };
             if !setup::is_plain_file(&path) {
                 continue;
             }
@@ -1385,7 +1556,8 @@ fn install_stable_exe(bin: &Path) -> Result<(PathBuf, bool), String> {
     // is removed, anything else in the way (a folder, a link) is refused.
     setup::remove_plain_file(bin, &staged)?;
     setup::remove_plain_file(bin, &old)?;
-    setup::guarded_copy(bin, &src, &staged).map_err(|e| format!("cannot copy to {}: {e}", staged.display()))?;
+    setup::guarded_copy(bin, &src, &staged)
+        .map_err(|e| format!("cannot copy to {}: {e}", staged.display()))?;
     // Another memb may be installing at the same moment: between our look at `dest` and our
     // rename it can move `dest` aside or put its own copy there. So each attempt looks again, and
     // a byte-identical program that another process placed meanwhile counts as done (T063).
@@ -1415,7 +1587,8 @@ fn install_stable_exe(bin: &Path) -> Result<(PathBuf, bool), String> {
 fn place_staged(bin: &Path, staged: &Path, dest: &Path, old: &Path) -> Result<(), String> {
     let had_old = std::fs::symlink_metadata(dest).is_ok();
     if had_old {
-        setup::guarded_rename(bin, dest, old).map_err(|e| format!("cannot move the existing {} aside: {e}", dest.display()))?;
+        setup::guarded_rename(bin, dest, old)
+            .map_err(|e| format!("cannot move the existing {} aside: {e}", dest.display()))?;
     }
     if let Err(e) = setup::guarded_rename(bin, staged, dest) {
         if had_old && std::fs::symlink_metadata(dest).is_err() {
@@ -1431,14 +1604,20 @@ fn place_staged(bin: &Path, staged: &Path, dest: &Path, old: &Path) -> Result<()
 /// difference. Any read error counts as "not identical" (the caller then copies as before).
 fn files_identical(a: &Path, b: &Path) -> bool {
     use std::io::Read;
-    let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
+    let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
     if ma.len() != mb.len() {
         return false;
     }
-    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else { return false };
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
     let (mut ba, mut bb) = (vec![0u8; 65536], vec![0u8; 65536]);
     loop {
-        let Ok(na) = fa.read(&mut ba) else { return false };
+        let Ok(na) = fa.read(&mut ba) else {
+            return false;
+        };
         if na == 0 {
             return matches!(fb.read(&mut bb), Ok(0));
         }
@@ -1488,13 +1667,22 @@ fn load_config(root: &Path) -> Result<config::Config, String> {
 /// else waits for it. Not used by the service itself, with `MEMB_EMBED_SERVICE=0`, or without
 /// a local model.
 fn configure_embedding_service(root: &Path) {
-    let off = env::var("MEMB_EMBED_SERVICE").ok().as_deref() == Some("0") || env::var("MEMB_IN_SERVICE").ok().as_deref() == Some("1");
+    let off = env::var("MEMB_EMBED_SERVICE").ok().as_deref() == Some("0")
+        || env::var("MEMB_IN_SERVICE").ok().as_deref() == Some("1");
     if off || env::var_os("MEMB_GEMMA_MODEL_DIR").is_none() {
         return;
     }
     let Ok(exe) = env::current_exe() else { return };
-    let start = if env::var("MEMB_EMBED_SERVICE_START").ok().as_deref() == Some("kick") { memb_rag::StartMode::Kick } else { memb_rag::StartMode::Wait };
-    memb_rag::configure_service(memb_rag::ServiceConfig { name: memb_embed::service::pipe_name(root), exe, start });
+    let start = if env::var("MEMB_EMBED_SERVICE_START").ok().as_deref() == Some("kick") {
+        memb_rag::StartMode::Kick
+    } else {
+        memb_rag::StartMode::Wait
+    };
+    memb_rag::configure_service(memb_rag::ServiceConfig {
+        name: memb_embed::service::pipe_name(root),
+        exe,
+        start,
+    });
 }
 
 fn open_store(root: &Path, cfg: &config::Config) -> Result<Store, String> {
@@ -1528,7 +1716,12 @@ fn run() -> Result<(), String> {
         Err(e) => {
             let sentence = report("startup", &root, e);
             eprintln!("memb: {sentence}");
-            Session::Waiting(Waiting { root: root.clone(), cfg: cfg.clone(), initialized: false, ready: false })
+            Session::Waiting(Box::new(Waiting {
+                root: root.clone(),
+                cfg: cfg.clone(),
+                initialized: false,
+                ready: false,
+            }))
         }
     };
     let mut input = io::stdin().lock();
@@ -1565,7 +1758,7 @@ fn run() -> Result<(), String> {
 
 enum Session {
     Live(Box<Server>),
-    Waiting(Waiting),
+    Waiting(Box<Waiting>),
 }
 
 /// The MCP server while the store cannot be opened: it speaks the protocol (so the host sees a
@@ -1593,7 +1786,9 @@ impl Waiting {
         {
             return Waited::Reply(Some(error(Value::Null, -32600, "Invalid request")));
         }
-        let Some(method) = method else { return Waited::Reply(None) };
+        let Some(method) = method else {
+            return Waited::Reply(None);
+        };
         if req.get("id").is_none() {
             if method == "notifications/initialized" && self.initialized {
                 self.ready = true;
@@ -1610,11 +1805,15 @@ impl Waiting {
                 initialize_result(requested)
             }
             "ping" => json!({}),
-            _ if !self.ready => return Waited::Reply(Some(error(id, -32002, "Server not initialized"))),
+            _ if !self.ready => {
+                return Waited::Reply(Some(error(id, -32002, "Server not initialized")))
+            }
             "tools/list" => json!({"tools":tool_list()}),
             "resources/list" => json!({"resources":[]}),
             "resources/templates/list" => json!({"resourceTemplates":[]}),
-            "resources/read" => return Waited::Reply(Some(error(id, -32002, "Resource not found"))),
+            "resources/read" => {
+                return Waited::Reply(Some(error(id, -32002, "Resource not found")))
+            }
             "tools/call" => {
                 let Some(name) = p["name"].as_str() else {
                     return Waited::Reply(Some(error(id, -32602, "Missing tool name")));
@@ -1797,7 +1996,9 @@ impl Server {
         // The pocket and form tools answer in their own module (their refusals can name a form or
         // a pocket, so they are not all fixed strings).
         if pockets::is_pocket_tool(name) {
-            let Some(map) = args.as_object().cloned() else { return Err(Cow::Borrowed("arguments must be an object")) };
+            let Some(map) = args.as_object().cloned() else {
+                return Err(Cow::Borrowed("arguments must be an object"));
+            };
             // With custom pockets off, the tools that only read still answer (and say so); the
             // others are refused. A pocket the owner switched off is not changed or deleted by an
             // agent either: a delete is not a way around a switch.
@@ -1814,16 +2015,33 @@ impl Server {
                 }
             }
             return pockets::call(name, map, self.store.root(), &self.store, &self.switches)
-                .map_err(|m| if is_shape_error(&m) { Cow::Borrowed(argument_rule(name)) } else { m });
+                .map_err(|m| {
+                    if is_shape_error(&m) {
+                        Cow::Borrowed(argument_rule(name))
+                    } else {
+                        m
+                    }
+                });
         }
         // A node of a custom form is written and updated against its form (see `pockets`).
         if matches!(name, "remember" | "update" | "supersede") {
             if let Some(reply) = self.custom_write(name, args) {
-                return reply.map_err(|m| if is_shape_error(&m) { Cow::Borrowed(argument_rule(name)) } else { m });
+                return reply.map_err(|m| {
+                    if is_shape_error(&m) {
+                        Cow::Borrowed(argument_rule(name))
+                    } else {
+                        m
+                    }
+                });
             }
         }
-        self.call_inner(name, args)
-            .map_err(|message| Cow::Borrowed(if is_shape_error(message) { argument_rule(name) } else { message }))
+        self.call_inner(name, args).map_err(|message| {
+            Cow::Borrowed(if is_shape_error(message) {
+                argument_rule(name)
+            } else {
+                message
+            })
+        })
     }
 
     /// `remember` with a custom `form`, and `update` of a node of a custom form. `None` when the
@@ -1841,7 +2059,9 @@ impl Server {
             Some(Value::String(p)) => Some(p.clone()),
             Some(_) => return None,
         };
-        let on_memory = pocket.as_deref().is_none_or(|p| p == memb_store::MEMORY_POCKET);
+        let on_memory = pocket
+            .as_deref()
+            .is_none_or(|p| p == memb_store::MEMORY_POCKET);
         let store: Store = if on_memory {
             self.store.clone()
         } else {
@@ -1852,7 +2072,11 @@ impl Server {
             }
             let (opened, meta) = Store::open_pocket(&root, id).ok()?;
             if !meta.enabled {
-                return Some(Err(Cow::Borrowed(report(name, &root, "pocket is switched off".into()))));
+                return Some(Err(Cow::Borrowed(report(
+                    name,
+                    &root,
+                    "pocket is switched off".into(),
+                ))));
             }
             opened
         };
@@ -1860,7 +2084,10 @@ impl Server {
         match name {
             "remember" => {
                 let form = args.get("form").and_then(Value::as_str)?;
-                if !matches!(memb_core::Form::from_name(form), Ok(memb_core::Form::Custom(_))) {
+                if !matches!(
+                    memb_core::Form::from_name(form),
+                    Ok(memb_core::Form::Custom(_))
+                ) {
                     return None;
                 }
                 args.remove("confirmed");
@@ -1873,7 +2100,10 @@ impl Server {
             }
             "supersede" => {
                 let form = args.get("form").and_then(Value::as_str)?;
-                if !matches!(memb_core::Form::from_name(form), Ok(memb_core::Form::Custom(_))) {
+                if !matches!(
+                    memb_core::Form::from_name(form),
+                    Ok(memb_core::Form::Custom(_))
+                ) {
                     return None;
                 }
                 let id = args.get("id").and_then(Value::as_u64).filter(|i| *i > 0)?;
@@ -1926,7 +2156,10 @@ impl Server {
         // for this call only (never created: a typo is "no such pocket"); the Memory Pocket is
         // the server's own store. The curator and scroll tools have no `pocket`: they are
         // Memory Pocket tools by definition.
-        let node_tool = matches!(name, "remember" | "search" | "inspect" | "update" | "supersede" | "retract");
+        let node_tool = matches!(
+            name,
+            "remember" | "search" | "inspect" | "update" | "supersede" | "retract"
+        );
         let mut pocket_store: Option<Store> = None;
         if node_tool {
             if let Some(pocket) = args.remove("pocket") {
@@ -1934,9 +2167,13 @@ impl Server {
                 if id != memb_store::MEMORY_POCKET {
                     // The owner's layer first, with the sentence that names it. Read tools
                     // (search, inspect) pass a read-only pocket; the others do not.
-                    self.switches.check_node_tool(id, matches!(name, "remember" | "update" | "supersede" | "retract"))?;
+                    self.switches.check_node_tool(
+                        id,
+                        matches!(name, "remember" | "update" | "supersede" | "retract"),
+                    )?;
                     let root = self.store.root().to_path_buf();
-                    let (opened, meta) = Store::open_pocket(&root, id).map_err(|e| report(name, &root, e))?;
+                    let (opened, meta) =
+                        Store::open_pocket(&root, id).map_err(|e| report(name, &root, e))?;
                     if !meta.enabled {
                         return Err(report(name, &root, "pocket is switched off".into()));
                     }
@@ -2212,7 +2449,8 @@ fn with_warnings(mut result: Value, warnings: Vec<String>) -> Value {
 
 /// The sentence a write reply carries when a node was saved but its embedding backend gave no
 /// vector in time (see `memb_rag::embed_after_write`).
-const EMBED_PENDING_NOTICE: &str = "saved; it will be searchable by meaning once the embedding backend answers";
+const EMBED_PENDING_NOTICE: &str =
+    "saved; it will be searchable by meaning once the embedding backend answers";
 
 /// Embeds the node just written, best effort and bounded; `true` when a configured backend gave
 /// no vector (the node has none yet). No backend configured is not pending: nothing will fill it.
@@ -2302,9 +2540,8 @@ fn kind_sentence(kind: memb_store::ErrorKind) -> &'static str {
 /// classifier (a fixed hint for a caller mistake has no kind).
 fn public_error_kind(error: &str) -> (&'static str, Option<memb_store::ErrorKind>) {
     if error.starts_with("topic ")
-        && error.ends_with(
-            " sole-linked fact node(s); pass migrate_to_topic_id or force_cascade=true",
-        )
+        && error
+            .ends_with(" sole-linked fact node(s); pass migrate_to_topic_id or force_cascade=true")
     {
         return ("This topic has sole-linked fact nodes. Choose a different active topic with migrate_to_topic_id or explicitly approve force_cascade; review the dependent nodes before confirming.", None);
     }
@@ -2337,7 +2574,10 @@ fn public_error_kind(error: &str) -> (&'static str, Option<memb_store::ErrorKind
         return (sentence, None);
     }
     if error.starts_with("pocket limit reached") {
-        return ("memb holds 16 custom pockets already: delete one first, or use an existing pocket", None);
+        return (
+            "memb holds 16 custom pockets already: delete one first, or use an existing pocket",
+            None,
+        );
     }
     if error.starts_with("trash is full") {
         return ("the trash holds 16 pockets already: ask the owner to free it before deleting another pocket", None);
@@ -2610,16 +2850,32 @@ mod rollback_output_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir).unwrap();
         let node = store
-            .remember(Draft { title: "T".into(), desc: "before".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() })
+            .remember(Draft {
+                title: "T".into(),
+                desc: "before".into(),
+                form: Form::Topic,
+                edges: vec![],
+                properties: BTreeMap::new(),
+            })
             .unwrap();
-        store.update(node.id, NodePatch { desc: Some("after".into()), ..Default::default() }).unwrap();
+        store
+            .update(
+                node.id,
+                NodePatch {
+                    desc: Some("after".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         std::env::set_var("MEMB_DATA_DIR", &dir);
         let mut out = FailsOnConfirmation(Vec::new());
         let result = rollback_interactive(2, &mut "ROLLBACK 2\n".as_bytes(), &mut out);
         assert_eq!(result.unwrap_err(), ROLLBACK_OUTPUT_FAILED);
         // The store change really was committed, even though the message could not be written.
         assert_eq!(store.inspect(node.id).unwrap().unwrap().desc, "before");
-        assert!(String::from_utf8(out.0).unwrap().contains("Type ROLLBACK 2"));
+        assert!(String::from_utf8(out.0)
+            .unwrap()
+            .contains("Type ROLLBACK 2"));
         std::env::remove_var("MEMB_DATA_DIR");
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
@@ -2648,8 +2904,16 @@ mod daemon_log_tests {
         let mut cfg = config::Config::default();
         // Curation is on by default (it still only runs when agy or codex is found).
         let on = daemon_banner(&store, &cfg, None);
-        assert!(on.contains(env!("CARGO_PKG_VERSION")) && on.contains(&dir.display().to_string()), "{on}");
-        assert!(on.contains("curation on, auto-apply off") && on.contains("routine at 15:45 WIB") && on.ends_with("mirror off"), "{on}");
+        assert!(
+            on.contains(env!("CARGO_PKG_VERSION")) && on.contains(&dir.display().to_string()),
+            "{on}"
+        );
+        assert!(
+            on.contains("curation on, auto-apply off")
+                && on.contains("routine at 15:45 WIB")
+                && on.ends_with("mirror off"),
+            "{on}"
+        );
         cfg.curator.daemon_enabled = false;
         assert!(daemon_banner(&store, &cfg, Some(&dir)).contains("curation off, auto-apply off"));
         drop(store);
@@ -2677,19 +2941,34 @@ mod daemon_tests {
         std::fs::create_dir_all(&data).unwrap();
         std::fs::create_dir_all(&mirror_root).unwrap();
         let store = Store::open(&data).unwrap();
-        store.with_db(|db| {
-            for i in 0..45 {
-                memb_scroll::append_message(db, "s1", "test", memb_scroll::Role::User, format!("message {i}"), true)?;
-            }
-            Ok(())
-        }).unwrap();
+        store
+            .with_db(|db| {
+                for i in 0..45 {
+                    memb_scroll::append_message(
+                        db,
+                        "s1",
+                        "test",
+                        memb_scroll::Role::User,
+                        format!("message {i}"),
+                        true,
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
         // 16:00 WIB (09:00 UTC) on a day more than 24h after the messages.
         let day = 24 * 3600 * 1000u64;
         let now = (now_ms().unwrap() / day + 2) * day + 9 * 3600 * 1000;
-        assert_eq!(daemon_once(&store, &quiet_cfg(), now, Some(&mirror_root)).unwrap(), Some((1, 1)));
+        assert_eq!(
+            daemon_once(&store, &quiet_cfg(), now, Some(&mirror_root)).unwrap(),
+            Some((1, 1))
+        );
         assert_eq!(std::fs::read_dir(&mirror_root).unwrap().count(), 1);
         // Success starts the cooldown; a second pass does nothing.
-        assert_eq!(daemon_once(&store, &quiet_cfg(), now + 60_000, Some(&mirror_root)).unwrap(), None);
+        assert_eq!(
+            daemon_once(&store, &quiet_cfg(), now + 60_000, Some(&mirror_root)).unwrap(),
+            None
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2708,34 +2987,68 @@ mod daemon_tests {
                 properties: Default::default(),
             })
             .unwrap();
-        store.with_db(|db| {
-            for i in 0..5 {
-                memb_scroll::append_message(db, "thin", "test", memb_scroll::Role::User, format!("m {i}"), true)?;
-            }
-            for i in 0..45 {
-                memb_scroll::append_message(db, "thick", "test", memb_scroll::Role::User, format!("m {i}"), true)?;
-            }
-            Ok(())
-        }).unwrap();
+        store
+            .with_db(|db| {
+                for i in 0..5 {
+                    memb_scroll::append_message(
+                        db,
+                        "thin",
+                        "test",
+                        memb_scroll::Role::User,
+                        format!("m {i}"),
+                        true,
+                    )?;
+                }
+                for i in 0..45 {
+                    memb_scroll::append_message(
+                        db,
+                        "thick",
+                        "test",
+                        memb_scroll::Role::User,
+                        format!("m {i}"),
+                        true,
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
         let day = 24 * 3600 * 1000u64;
         let at = |days: u64| (now_ms().unwrap() / day + days) * day + 9 * 3600 * 1000;
         // 13 days on: thin scroll is not old enough (the 45-message one is swept into a chunk).
         let mut report = Maintenance::default();
         daemon_once_report(&store, &quiet_cfg(), at(13), None, false, &mut report).unwrap();
         assert_eq!(report.pruned_scrolls, 0);
-        assert!(store.with_db(|db| memb_scroll::read_scroll(db, "thin")).unwrap().is_some());
+        assert!(store
+            .with_db(|db| memb_scroll::read_scroll(db, "thin"))
+            .unwrap()
+            .is_some());
         // 16 days on: the thin one is pruned, and what the sweep left of the thick one
         // (its 10-message tail) is thin and old too. Nodes and chunks stay.
         let mut report = Maintenance::default();
         daemon_once_report(&store, &quiet_cfg(), at(16), None, true, &mut report).unwrap();
         assert_eq!(report.pruned_scrolls, 2, "{report:?}");
-        assert!(store.with_db(|db| memb_scroll::read_scroll(db, "thin")).unwrap().is_none());
-        assert!(store.with_db(|db| memb_scroll::read_scroll(db, "thick")).unwrap().is_none());
-        assert_eq!(store.load_all_nodes().unwrap().get(&node.id).unwrap().desc, "a node the routine must never touch");
-        let chunks = store.with_db(|db| memb_scroll::list_uncurated_chunks(db, 10).map(|c| c.len())).unwrap()
-            + store.with_db(|db| memb_scroll::list_staged_chunks(db, 10).map(|c| c.len())).unwrap();
+        assert!(store
+            .with_db(|db| memb_scroll::read_scroll(db, "thin"))
+            .unwrap()
+            .is_none());
+        assert!(store
+            .with_db(|db| memb_scroll::read_scroll(db, "thick"))
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            store.load_all_nodes().unwrap().get(&node.id).unwrap().desc,
+            "a node the routine must never touch"
+        );
+        let chunks = store
+            .with_db(|db| memb_scroll::list_uncurated_chunks(db, 10).map(|c| c.len()))
+            .unwrap()
+            + store
+                .with_db(|db| memb_scroll::list_staged_chunks(db, 10).map(|c| c.len()))
+                .unwrap();
         assert!(chunks >= 1, "the chunk saved by the sweep is kept");
-        let (before, after) = report.compacted.expect("the routine compacted the database");
+        let (before, after) = report
+            .compacted
+            .expect("the routine compacted the database");
         assert!(after <= before);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2746,28 +3059,53 @@ mod daemon_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir).unwrap();
-        store.with_db(|db| {
-            for i in 0..25 {
-                memb_scroll::append_message(db, "s1", "test", memb_scroll::Role::User, format!("message {i}"), true)?;
-            }
-            Ok(())
-        }).unwrap();
+        store
+            .with_db(|db| {
+                for i in 0..25 {
+                    memb_scroll::append_message(
+                        db,
+                        "s1",
+                        "test",
+                        memb_scroll::Role::User,
+                        format!("message {i}"),
+                        true,
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
         let day = 24 * 3600 * 1000u64;
         let now = (now_ms().unwrap() / day + 2) * day + 9 * 3600 * 1000;
         // Default thresholds (45 messages) leave a 25-message scroll alone.
-        assert_eq!(daemon_once(&store, &quiet_cfg(), now, None).unwrap(), Some((0, 0)));
+        assert_eq!(
+            daemon_once(&store, &quiet_cfg(), now, None).unwrap(),
+            Some((0, 0))
+        );
         // A lower threshold sweeps it, keeping the configured tail (cooldown must pass first).
-        let cfg = config::Config::parse("[scroll]
+        let cfg = config::Config::parse(
+            "[scroll]
 retain_tail = 5
 [scheduler]
 idle_sweep_min_messages = 20
 cooldown_hours = 1
 [curator]
 daemon_enabled = false
-").unwrap();
-        assert_eq!(daemon_once(&store, &cfg, now + 2 * 3600 * 1000, None).unwrap(), Some((1, 1)));
-        let live = store.with_db(|db| memb_scroll::read_scroll(db, "s1")).unwrap().unwrap();
-        assert_eq!(live.messages.len(), 5, "the configured retain_tail stays in the live scroll");
+",
+        )
+        .unwrap();
+        assert_eq!(
+            daemon_once(&store, &cfg, now + 2 * 3600 * 1000, None).unwrap(),
+            Some((1, 1))
+        );
+        let live = store
+            .with_db(|db| memb_scroll::read_scroll(db, "s1"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            live.messages.len(),
+            5,
+            "the configured retain_tail stays in the live scroll"
+        );
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2778,23 +3116,47 @@ daemon_enabled = false
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir).unwrap();
-        store.with_db(|db| {
-            for i in 0..45 {
-                memb_scroll::append_message(db, "s1", "test", memb_scroll::Role::User, format!("message {i}"), true)?;
-            }
-            Ok(())
-        }).unwrap();
+        store
+            .with_db(|db| {
+                for i in 0..45 {
+                    memb_scroll::append_message(
+                        db,
+                        "s1",
+                        "test",
+                        memb_scroll::Role::User,
+                        format!("message {i}"),
+                        true,
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
         let day = 24 * 3600 * 1000u64;
         let now = (now_ms().unwrap() / day + 2) * day + 9 * 3600 * 1000;
         let cfg = quiet_cfg();
         assert_eq!(daemon_once(&store, &cfg, now, None).unwrap(), Some((1, 1)));
-        assert_eq!(store.with_db(|db| memb_scroll::list_staged_chunks(db, 10)).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .with_db(|db| memb_scroll::list_staged_chunks(db, 10))
+                .unwrap()
+                .len(),
+            1
+        );
         // Staging is stamped with the real clock and `now` here is a day or two ahead of it:
         // about three weeks on the chunk is still waiting; past the 30-day limit it is gone.
         daemon_once(&store, &cfg, now + 20 * day, None).unwrap();
-        assert_eq!(store.with_db(|db| memb_scroll::list_staged_chunks(db, 10)).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .with_db(|db| memb_scroll::list_staged_chunks(db, 10))
+                .unwrap()
+                .len(),
+            1
+        );
         daemon_once(&store, &cfg, now + 60 * day, None).unwrap();
-        assert!(store.with_db(|db| memb_scroll::list_staged_chunks(db, 10)).unwrap().is_empty());
+        assert!(store
+            .with_db(|db| memb_scroll::list_staged_chunks(db, 10))
+            .unwrap()
+            .is_empty());
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2808,7 +3170,10 @@ daemon_enabled = false
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let reply = dir.join("reply.json");
-        if reply.to_str().is_none_or(|p| p.contains(char::is_whitespace)) {
+        if reply
+            .to_str()
+            .is_none_or(|p| p.contains(char::is_whitespace))
+        {
             return; // the command line is split on spaces; a spaced temp path cannot be used
         }
         std::fs::write(&reply, r#"{"summary":["A synthetic summary bullet"],"explicit_signal":true,"proposals":[{"action":"KNOWLEDGE_UPSERT","title":"From the daemon","desc":"Needs review","parents":[1],"source_chunks":["chk_s1_0000"]}]}"#).unwrap();
@@ -2818,42 +3183,97 @@ daemon_enabled = false
             std::fs::create_dir_all(&root).unwrap();
             let store = Store::open(&root).unwrap();
             // Node 1: the topic the proposal below hangs under.
-            store.remember(memb_core::Draft { title: "Topic".into(), desc: "A topic".into(), form: memb_core::Form::Topic, edges: vec![], properties: Default::default() }).unwrap();
-            store.with_db(|db| {
-                for i in 0..45 {
-                    // The first message is a standing directive: that alone puts the chunk in a packet.
-                    let text = if i == 0 { "Remember that releases need the gate".to_string() } else { format!("message {i}") };
-                    memb_scroll::append_message(db, "s1", "test", memb_scroll::Role::User, text, true)?;
-                }
-                Ok(())
-            }).unwrap();
+            store
+                .remember(memb_core::Draft {
+                    title: "Topic".into(),
+                    desc: "A topic".into(),
+                    form: memb_core::Form::Topic,
+                    edges: vec![],
+                    properties: Default::default(),
+                })
+                .unwrap();
+            store
+                .with_db(|db| {
+                    for i in 0..45 {
+                        // The first message is a standing directive: that alone puts the chunk in a packet.
+                        let text = if i == 0 {
+                            "Remember that releases need the gate".to_string()
+                        } else {
+                            format!("message {i}")
+                        };
+                        memb_scroll::append_message(
+                            db,
+                            "s1",
+                            "test",
+                            memb_scroll::Role::User,
+                            text,
+                            true,
+                        )?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
             store
         };
         let now = (now_ms().unwrap() / day + 2) * day + 9 * 3600 * 1000;
-        let pending = |store: &Store| store.with_db(|db| memb_curator::ledger::list(db, Some(&memb_curator::ledger::Status::Pending), 10)).unwrap().len();
+        let pending = |store: &Store| {
+            store
+                .with_db(|db| {
+                    memb_curator::ledger::list(db, Some(&memb_curator::ledger::Status::Pending), 10)
+                })
+                .unwrap()
+                .len()
+        };
         let command = format!("cmd /C type {}", reply.display());
 
         // Off (curation is on by default, so the test switches it off): the chunk is staged, no model is run, nothing is proposed.
         let off = seeded("off");
-        assert_eq!(daemon_once(&off, &quiet_cfg(), now, None).unwrap(), Some((1, 1)));
+        assert_eq!(
+            daemon_once(&off, &quiet_cfg(), now, None).unwrap(),
+            Some((1, 1))
+        );
         assert_eq!(pending(&off), 0);
-        assert_eq!(off.with_db(|db| memb_scroll::list_staged_chunks(db, 5)).unwrap().len(), 1);
+        assert_eq!(
+            off.with_db(|db| memb_scroll::list_staged_chunks(db, 5))
+                .unwrap()
+                .len(),
+            1
+        );
 
         // On: one pending proposal, no node written, the chunk leaves staging.
         let on = seeded("on");
         // A TOML literal string (single quotes) keeps the backslashes of the path as they are.
-        let cfg = config::Config::parse(&format!("[curator]\ndaemon_enabled = true\ncli_command = '{command}'\n")).unwrap();
+        let cfg = config::Config::parse(&format!(
+            "[curator]\ndaemon_enabled = true\ncli_command = '{command}'\n"
+        ))
+        .unwrap();
         assert_eq!(daemon_once(&on, &cfg, now, None).unwrap(), Some((1, 1)));
         assert_eq!(pending(&on), 1);
-        assert_eq!(on.load_all_nodes().unwrap().len(), 1, "the daemon never applies a proposal (only the seeded topic exists)");
-        assert!(on.with_db(|db| memb_scroll::list_staged_chunks(db, 5)).unwrap().is_empty());
+        assert_eq!(
+            on.load_all_nodes().unwrap().len(),
+            1,
+            "the daemon never applies a proposal (only the seeded topic exists)"
+        );
+        assert!(on
+            .with_db(|db| memb_scroll::list_staged_chunks(db, 5))
+            .unwrap()
+            .is_empty());
 
         // On with a model that cannot start: the routine still succeeds and the chunk stays staged.
         let broken = seeded("broken");
-        let cfg = config::Config::parse("[curator]\ndaemon_enabled = true\ncli_command = \"memb-no-such-program-xyz\"\n").unwrap();
+        let cfg = config::Config::parse(
+            "[curator]\ndaemon_enabled = true\ncli_command = \"memb-no-such-program-xyz\"\n",
+        )
+        .unwrap();
         assert_eq!(daemon_once(&broken, &cfg, now, None).unwrap(), Some((1, 1)));
         assert_eq!(pending(&broken), 0);
-        assert_eq!(broken.with_db(|db| memb_scroll::list_staged_chunks(db, 5)).unwrap().len(), 1);
+        assert_eq!(
+            broken
+                .with_db(|db| memb_scroll::list_staged_chunks(db, 5))
+                .unwrap()
+                .len(),
+            1
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -47,7 +47,9 @@ impl Fake {
                                 if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
                                     break;
                                 }
-                                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                                if let Some(v) =
+                                    line.to_ascii_lowercase().strip_prefix("content-length:")
+                                {
                                     length = v.trim().parse().unwrap_or(0);
                                 }
                             }
@@ -94,7 +96,13 @@ impl Env {
         std::fs::create_dir_all(&data).unwrap();
         let store = Store::open(&data).unwrap();
         let topic = store
-            .remember(Draft { title: "Billing service".into(), desc: "handles invoices".into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() })
+            .remember(Draft {
+                title: "Billing service".into(),
+                desc: "handles invoices".into(),
+                form: Form::Topic,
+                edges: vec![],
+                properties: BTreeMap::new(),
+            })
             .unwrap();
         for i in 0..NODES - 1 {
             store
@@ -118,7 +126,10 @@ impl Env {
             .env("USERPROFILE", &self.root)
             .env("LOCALAPPDATA", self.root.join("local"))
             .env("MEMB_DATA_DIR", &self.data)
-            .env("MEMB_DAEMON_TASK_NAME", format!("MemberBerriesDaemon-test-{}", std::process::id()))
+            .env(
+                "MEMB_DAEMON_TASK_NAME",
+                format!("MemberBerriesDaemon-test-{}", std::process::id()),
+            )
             .env("MEMB_EMBED_PORT", fake.port.to_string())
             .env("MEMB_EMBED_MODEL_ID", "bg-test-v1")
             .env("MEMB_RETRIEVAL_EDGE_TEXT", "1")
@@ -134,7 +145,17 @@ impl Drop for Env {
 }
 
 fn search_cli(e: &Env, fake: &Fake) -> Value {
-    let out = e.command(fake).args(["search", "--json", "billing rule 3 rule number 3 about invoices"]).stdin(Stdio::null()).stderr(Stdio::null()).output().unwrap();
+    let out = e
+        .command(fake)
+        .args([
+            "search",
+            "--json",
+            "billing rule 3 rule number 3 about invoices",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
     assert!(out.status.success());
     serde_json::from_slice(&out.stdout).unwrap()
 }
@@ -144,8 +165,23 @@ fn a_hook_and_a_plain_cli_search_never_embed_documents() {
     let e = Env::new("short");
     let fake = Fake::start();
     // Hooks do not search at all: nothing reaches the embedding server.
-    let mut hook = e.command(&fake).args(["hook", "prompt-submit", "--cli", "cc"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-    hook.stdin.take().unwrap().write_all(json!({"session_id":"s1","prompt":"billing","cwd": e.root.to_str().unwrap()}).to_string().as_bytes()).unwrap();
+    let mut hook = e
+        .command(&fake)
+        .args(["hook", "prompt-submit", "--cli", "cc"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    hook.stdin
+        .take()
+        .unwrap()
+        .write_all(
+            json!({"session_id":"s1","prompt":"billing","cwd": e.root.to_str().unwrap()})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
     assert!(hook.wait().unwrap().success());
     assert_eq!(fake.count(), 0, "a hook embedded something");
     // A CLI search embeds the query only (one request), however many nodes lack vectors, and
@@ -153,18 +189,36 @@ fn a_hook_and_a_plain_cli_search_never_embed_documents() {
     // a build the first started.
     for run in 1..=2 {
         let found = search_cli(&e, &fake);
-        assert!(!found["hits"].as_array().unwrap().is_empty(), "keyword search still answers: {found}");
-        assert!(fake.count() <= run, "run {run}: {} embedding requests, more than one per query", fake.count());
+        assert!(
+            !found["hits"].as_array().unwrap().is_empty(),
+            "keyword search still answers: {found}"
+        );
+        assert!(
+            fake.count() <= run,
+            "run {run}: {} embedding requests, more than one per query",
+            fake.count()
+        );
     }
     std::thread::sleep(Duration::from_millis(1500));
-    assert!(fake.count() <= 2, "a build started in the background after the CLI exited: {}", fake.count());
+    assert!(
+        fake.count() <= 2,
+        "a build started in the background after the CLI exited: {}",
+        fake.count()
+    );
 }
 
 #[test]
 fn the_mcp_server_builds_the_index_in_the_background() {
     let e = Env::new("mcp");
     let fake = Fake::start();
-    let mut child = e.command(&fake).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut child = e
+        .command(&fake)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
     let mut rpc = |id: u64, method: &str, params: Value| -> Value {
@@ -172,14 +226,27 @@ fn the_mcp_server_builds_the_index_in_the_background() {
             writeln!(input, "{}", json!({"jsonrpc":"2.0","method":method})).unwrap();
             return Value::Null;
         }
-        writeln!(input, "{}", json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).unwrap();
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        )
+        .unwrap();
         let mut line = String::new();
         output.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
     };
-    rpc(1, "initialize", json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}));
+    rpc(
+        1,
+        "initialize",
+        json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}),
+    );
     rpc(0, "notifications/initialized", Value::Null);
-    let reply = rpc(2, "tools/call", json!({"name":"search","arguments":{"query":"billing"}}));
+    let reply = rpc(
+        2,
+        "tools/call",
+        json!({"name":"search","arguments":{"query":"billing"}}),
+    );
     assert_eq!(reply["result"]["isError"], json!(false), "{reply}");
     let deadline = Instant::now() + Duration::from_secs(30);
     while fake.count() < NODES && Instant::now() < deadline {
@@ -188,5 +255,8 @@ fn the_mcp_server_builds_the_index_in_the_background() {
     let embedded = fake.count();
     let _ = child.kill();
     let _ = child.wait();
-    assert!(embedded >= NODES, "the server embedded {embedded} requests, expected the {NODES} nodes (plus the query)");
+    assert!(
+        embedded >= NODES,
+        "the server embedded {embedded} requests, expected the {NODES} nodes (plus the query)"
+    );
 }

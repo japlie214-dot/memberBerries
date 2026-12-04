@@ -84,7 +84,10 @@ pub struct View {
 }
 
 fn form_name(node: &Node) -> String {
-    serde_json::to_value(node.form).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+    serde_json::to_value(node.form)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 fn dir_name(dir: EdgeDir) -> &'static str {
@@ -134,17 +137,33 @@ pub fn excerpt(text: &str, max: usize) -> String {
 
 /// Every edge that touches `node`, read from `node`: its own edges in declared order, then the
 /// edges other active nodes declare towards it, newest (highest id) first. Only active peers.
-fn edges_of(node: &Node, all: &BTreeMap<u64, Node>, incoming: &BTreeMap<u64, Vec<(u64, usize)>>) -> Vec<EdgeView> {
+fn edges_of(
+    node: &Node,
+    all: &BTreeMap<u64, Node>,
+    incoming: &BTreeMap<u64, Vec<(u64, usize)>>,
+) -> Vec<EdgeView> {
     let active = |id: u64| all.get(&id).filter(|n| n.status == NodeStatus::Active);
     let mut out: Vec<EdgeView> = node
         .edges
         .iter()
-        .filter_map(|e| active(e.to).map(|peer| EdgeView { label: e.label.clone(), dir: e.dir, to: e.to, title: excerpt(&peer.title, PEER_TITLE_CHARS) }))
+        .filter_map(|e| {
+            active(e.to).map(|peer| EdgeView {
+                label: e.label.clone(),
+                dir: e.dir,
+                to: e.to,
+                title: excerpt(&peer.title, PEER_TITLE_CHARS),
+            })
+        })
         .collect();
     for (from, index) in incoming.get(&node.id).into_iter().flatten() {
         let Some(peer) = active(*from) else { continue };
         let e = &peer.edges[*index];
-        out.push(EdgeView { label: e.label.clone(), dir: flip(e.dir), to: *from, title: excerpt(&peer.title, PEER_TITLE_CHARS) });
+        out.push(EdgeView {
+            label: e.label.clone(),
+            dir: flip(e.dir),
+            to: *from,
+            title: excerpt(&peer.title, PEER_TITLE_CHARS),
+        });
     }
     out
 }
@@ -153,7 +172,11 @@ fn edges_of(node: &Node, all: &BTreeMap<u64, Node>, incoming: &BTreeMap<u64, Vec
 /// towards it, declaring node newest (highest id) first.
 fn incoming_index(all: &BTreeMap<u64, Node>) -> BTreeMap<u64, Vec<(u64, usize)>> {
     let mut map: BTreeMap<u64, Vec<(u64, usize)>> = BTreeMap::new();
-    for node in all.values().rev().filter(|n| n.status == NodeStatus::Active) {
+    for node in all
+        .values()
+        .rev()
+        .filter(|n| n.status == NodeStatus::Active)
+    {
         for (i, e) in node.edges.iter().enumerate() {
             if e.to != node.id {
                 map.entry(e.to).or_default().push((node.id, i));
@@ -167,10 +190,18 @@ impl View {
     /// Describes a listing: `nodes` in the order the search listed them, `trace` the candidates
     /// that matched on their own text, `all` the pocket's nodes (for peer titles, incoming edges
     /// and the active count).
-    pub fn build(nodes: &[Node], signals: Signals, trace: &Trace, all: &BTreeMap<u64, Node>) -> View {
+    pub fn build(
+        nodes: &[Node],
+        signals: Signals,
+        trace: &Trace,
+        all: &BTreeMap<u64, Node>,
+    ) -> View {
         let incoming = incoming_index(all);
         let direct: Vec<&Node> = nodes.iter().filter(|n| trace.contains_key(&n.id)).collect();
-        let best = direct.iter().map(|n| trace[&n.id].score).fold(f64::NEG_INFINITY, f64::max);
+        let best = direct
+            .iter()
+            .map(|n| trace[&n.id].score)
+            .fold(f64::NEG_INFINITY, f64::max);
         let mut hits: Vec<(usize, Hit)> = direct
             .iter()
             .enumerate()
@@ -201,7 +232,11 @@ impl View {
         hits.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then(a.0.cmp(&b.0)));
         let hits: Vec<Hit> = hits.into_iter().map(|(_, h)| h).collect();
         let listed: Vec<u64> = nodes.iter().map(|n| n.id).collect();
-        let anchors: Vec<u64> = hits.iter().map(|h| h.id).chain(listed.iter().copied().filter(|id| !trace.contains_key(id))).collect();
+        let anchors: Vec<u64> = hits
+            .iter()
+            .map(|h| h.id)
+            .chain(listed.iter().copied().filter(|id| !trace.contains_key(id)))
+            .collect();
         let related = nodes
             .iter()
             .filter(|n| !trace.contains_key(&n.id))
@@ -213,16 +248,31 @@ impl View {
                     .take_while(|id| **id != n.id || trace.contains_key(id))
                     .filter(|id| **id != n.id)
                     .find_map(|id| around.iter().find(|e| e.to == *id))
-                    .map(|e| Via { id: e.to, label: e.label.clone(), dir: e.dir });
-                Related { id: n.id, form: form_name(n), title: one_line(&n.title), via }
+                    .map(|e| Via {
+                        id: e.to,
+                        label: e.label.clone(),
+                        dir: e.dir,
+                    });
+                Related {
+                    id: n.id,
+                    form: form_name(n),
+                    title: one_line(&n.title),
+                    via,
+                }
             })
             .collect();
         View {
-            pocket: nodes.first().map(|n| n.pocket.clone()).unwrap_or_else(|| memb_core::DEFAULT_POCKET.to_string()),
+            pocket: nodes
+                .first()
+                .map(|n| n.pocket.clone())
+                .unwrap_or_else(|| memb_core::DEFAULT_POCKET.to_string()),
             degraded: signals.degraded(),
             hits,
             related,
-            active: all.values().filter(|n| n.status == NodeStatus::Active).count(),
+            active: all
+                .values()
+                .filter(|n| n.status == NodeStatus::Active)
+                .count(),
         }
     }
 
@@ -231,12 +281,19 @@ impl View {
     }
 
     fn empty_sentence(&self, text: bool) -> String {
-        let where_ = if text { format!(" in pocket {}", self.pocket) } else { String::new() };
+        let where_ = if text {
+            format!(" in pocket {}", self.pocket)
+        } else {
+            String::new()
+        };
         if self.active == 0 {
             format!("0 nodes match{where_}. The pocket holds 0 nodes. remember writes the first.")
         } else {
             let s = if self.active == 1 { "" } else { "s" };
-            format!("0 nodes match{where_}. The pocket holds {} active node{s}.", self.active)
+            format!(
+                "0 nodes match{where_}. The pocket holds {} active node{s}.",
+                self.active
+            )
         }
     }
 
@@ -250,7 +307,12 @@ impl View {
         let body = if self.total() == 0 {
             self.empty_sentence(false)
         } else {
-            format!("{}: {} direct, {} related.", self.counts(), self.hits.len(), self.related.len())
+            format!(
+                "{}: {} direct, {} related.",
+                self.counts(),
+                self.hits.len(),
+                self.related.len()
+            )
         };
         if self.degraded.is_empty() {
             body
@@ -281,12 +343,19 @@ impl View {
         if !self.hits.is_empty() {
             out.push_str("\nDIRECT\n");
             for h in &self.hits {
-                out.push_str(&format!("#{} {} · {} · {} {:.2}\n", h.id, h.form, h.title, h.matched, h.score));
+                out.push_str(&format!(
+                    "#{} {} · {} · {} {:.2}\n",
+                    h.id, h.form, h.title, h.matched, h.score
+                ));
                 if !h.desc.is_empty() {
                     out.push_str(&format!("   {}\n", h.desc));
                 }
                 if !h.edges.is_empty() {
-                    let mut line: Vec<String> = h.edges.iter().map(|e| format!("{} {} #{} {}", arrow(e.dir), e.label, e.to, e.title)).collect();
+                    let mut line: Vec<String> = h
+                        .edges
+                        .iter()
+                        .map(|e| format!("{} {} #{} {}", arrow(e.dir), e.label, e.to, e.title))
+                        .collect();
                     if h.edges_more > 0 {
                         line.push(format!("(+{} more)", h.edges_more));
                     }
@@ -298,7 +367,15 @@ impl View {
             out.push_str("\nRELATED\n");
             for r in &self.related {
                 match &r.via {
-                    Some(v) => out.push_str(&format!("#{} {} · {} · {} {} #{}\n", r.id, r.form, r.title, arrow(v.dir), v.label, v.id)),
+                    Some(v) => out.push_str(&format!(
+                        "#{} {} · {} · {} {} #{}\n",
+                        r.id,
+                        r.form,
+                        r.title,
+                        arrow(v.dir),
+                        v.label,
+                        v.id
+                    )),
                     None => out.push_str(&format!("#{} {} · {}\n", r.id, r.form, r.title)),
                 }
             }
@@ -318,7 +395,14 @@ impl View {
                 let edges = h
                     .edges
                     .iter()
-                    .map(|e| ordered(vec![("label", json!(e.label).to_string()), ("dir", json!(dir_name(e.dir)).to_string()), ("to", e.to.to_string()), ("title", json!(e.title).to_string())]))
+                    .map(|e| {
+                        ordered(vec![
+                            ("label", json!(e.label).to_string()),
+                            ("dir", json!(dir_name(e.dir)).to_string()),
+                            ("to", e.to.to_string()),
+                            ("title", json!(e.title).to_string()),
+                        ])
+                    })
                     .collect();
                 let mut f = vec![
                     ("id", h.id.to_string()),
@@ -339,9 +423,20 @@ impl View {
             .related
             .iter()
             .map(|r| {
-                let mut f = vec![("id", r.id.to_string()), ("form", json!(r.form).to_string()), ("title", json!(r.title).to_string())];
+                let mut f = vec![
+                    ("id", r.id.to_string()),
+                    ("form", json!(r.form).to_string()),
+                    ("title", json!(r.title).to_string()),
+                ];
                 if let Some(v) = &r.via {
-                    f.push(("via", ordered(vec![("id", v.id.to_string()), ("label", json!(v.label).to_string()), ("dir", json!(dir_name(v.dir)).to_string())])));
+                    f.push((
+                        "via",
+                        ordered(vec![
+                            ("id", v.id.to_string()),
+                            ("label", json!(v.label).to_string()),
+                            ("dir", json!(dir_name(v.dir)).to_string()),
+                        ]),
+                    ));
                 }
                 ordered(f)
             })
@@ -351,7 +446,10 @@ impl View {
             ("pocket", json!(self.pocket).to_string()),
             ("partial", (!self.degraded.is_empty()).to_string()),
             ("degraded", json!(self.degraded).to_string()),
-            ("notices", json!(self.degraded.iter().map(|f| notice(f)).collect::<Vec<_>>()).to_string()),
+            (
+                "notices",
+                json!(self.degraded.iter().map(|f| notice(f)).collect::<Vec<_>>()).to_string(),
+            ),
             ("hits", array(hits)),
             ("related", array(related)),
         ])
@@ -360,7 +458,10 @@ impl View {
 
 /// A JSON object with its keys in the given order; each value is already JSON text.
 fn ordered(fields: Vec<(&str, String)>) -> String {
-    let parts: Vec<String> = fields.into_iter().map(|(k, v)| format!("{}:{v}", Value::String(k.to_string()))).collect();
+    let parts: Vec<String> = fields
+        .into_iter()
+        .map(|(k, v)| format!("{}:{v}", Value::String(k.to_string())))
+        .collect();
     format!("{{{}}}", parts.join(","))
 }
 
@@ -387,45 +488,125 @@ mod tests {
         }
     }
     fn e(to: u64, label: &str) -> Edge {
-        Edge { to, label: label.into(), dir: EdgeDir::Out }
+        Edge {
+            to,
+            label: label.into(),
+            dir: EdgeDir::Out,
+        }
     }
     fn graph() -> BTreeMap<u64, Node> {
         [
             node(1, "Windows paths", Form::Topic, vec![]),
             node(2, "Daemon task", Form::Topic, vec![]),
-            node(4, "Packaged apps redirect AppData writes", Form::Fact, vec![e(1, "about")]),
-            node(6, "The daemon is a console process", Form::Fact, vec![e(2, "about")]),
-            node(7, "Task logon failed", Form::Fact, vec![e(2, "about"), e(1, "about")]),
-            node(8, "Redirection explains the split", Form::Claim, vec![e(4, "cites")]),
-            node(10, "Moving the exe fixed it", Form::Claim, vec![e(7, "cites")]),
+            node(
+                4,
+                "Packaged apps redirect AppData writes",
+                Form::Fact,
+                vec![e(1, "about")],
+            ),
+            node(
+                6,
+                "The daemon is a console process",
+                Form::Fact,
+                vec![e(2, "about")],
+            ),
+            node(
+                7,
+                "Task logon failed",
+                Form::Fact,
+                vec![e(2, "about"), e(1, "about")],
+            ),
+            node(
+                8,
+                "Redirection explains the split",
+                Form::Claim,
+                vec![e(4, "cites")],
+            ),
+            node(
+                10,
+                "Moving the exe fixed it",
+                Form::Claim,
+                vec![e(7, "cites")],
+            ),
         ]
         .into_iter()
         .map(|n| (n.id, n))
         .collect()
     }
     fn trace(entries: &[(u64, bool, bool, f64)]) -> Trace {
-        entries.iter().map(|(id, k, m, s)| (*id, HitTrace { keyword: *k, meaning: *m, score: *s })).collect()
+        entries
+            .iter()
+            .map(|(id, k, m, s)| {
+                (
+                    *id,
+                    HitTrace {
+                        keyword: *k,
+                        meaning: *m,
+                        score: *s,
+                    },
+                )
+            })
+            .collect()
     }
 
     #[test]
     fn direct_hits_are_by_score_with_match_and_incoming_edges_and_related_nodes_carry_via() {
         let all = graph();
-        let listed: Vec<Node> = [7, 6, 4, 2, 1, 10, 8].iter().map(|id| all[id].clone()).collect();
-        let t = trace(&[(7, true, true, 1.6), (6, false, true, 1.1), (4, false, true, 1.024)]);
+        let listed: Vec<Node> = [7, 6, 4, 2, 1, 10, 8]
+            .iter()
+            .map(|id| all[id].clone())
+            .collect();
+        let t = trace(&[
+            (7, true, true, 1.6),
+            (6, false, true, 1.1),
+            (4, false, true, 1.024),
+        ]);
         let v = View::build(&listed, Signals::default(), &t, &all);
-        assert_eq!(v.hits.iter().map(|h| h.id).collect::<Vec<_>>(), vec![7, 6, 4]);
+        assert_eq!(
+            v.hits.iter().map(|h| h.id).collect::<Vec<_>>(),
+            vec![7, 6, 4]
+        );
         assert_eq!((v.hits[0].matched, v.hits[0].score), ("both", 1.0));
         assert_eq!((v.hits[1].matched, v.hits[1].score), ("meaning", 0.69));
         assert_eq!(v.hits[2].score, 0.64);
-        let e7: Vec<(u64, EdgeDir, &str)> = v.hits[0].edges.iter().map(|e| (e.to, e.dir, e.label.as_str())).collect();
-        assert_eq!(e7, vec![(2, EdgeDir::Out, "about"), (1, EdgeDir::Out, "about"), (10, EdgeDir::In, "cites")]);
-        let via: Vec<(u64, u64, EdgeDir)> = v.related.iter().map(|r| r.via.as_ref().map(|x| (r.id, x.id, x.dir)).unwrap()).collect();
-        assert_eq!(via, vec![(2, 7, EdgeDir::In), (1, 7, EdgeDir::In), (10, 7, EdgeDir::Out), (8, 4, EdgeDir::Out)]);
+        let e7: Vec<(u64, EdgeDir, &str)> = v.hits[0]
+            .edges
+            .iter()
+            .map(|e| (e.to, e.dir, e.label.as_str()))
+            .collect();
+        assert_eq!(
+            e7,
+            vec![
+                (2, EdgeDir::Out, "about"),
+                (1, EdgeDir::Out, "about"),
+                (10, EdgeDir::In, "cites")
+            ]
+        );
+        let via: Vec<(u64, u64, EdgeDir)> = v
+            .related
+            .iter()
+            .map(|r| r.via.as_ref().map(|x| (r.id, x.id, x.dir)).unwrap())
+            .collect();
+        assert_eq!(
+            via,
+            vec![
+                (2, 7, EdgeDir::In),
+                (1, 7, EdgeDir::In),
+                (10, 7, EdgeDir::Out),
+                (8, 4, EdgeDir::Out)
+            ]
+        );
         let text = v.text();
         assert!(text.starts_with("7 nodes in pocket memory: 3 direct, 4 related.\n\nDIRECT\n#7 fact · Task logon failed · both 1.00\n"), "{text}");
         assert!(text.contains("   → about #2 Daemon task  → about #1 Windows paths  ← cites #10 Moving the exe fixed it\n"), "{text}");
-        assert!(text.contains("\nRELATED\n#2 topic · Daemon task · ← about #7\n"), "{text}");
-        assert!(text.ends_with("#8 claim · Redirection explains the split · → cites #4"), "{text}");
+        assert!(
+            text.contains("\nRELATED\n#2 topic · Daemon task · ← about #7\n"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("#8 claim · Redirection explains the split · → cites #4"),
+            "{text}"
+        );
         assert!(!text.contains("PARTIAL"));
     }
 
@@ -433,10 +614,28 @@ mod tests {
     fn json_keys_come_in_the_fixed_order_and_agree_with_the_text() {
         let all = graph();
         let listed: Vec<Node> = [7, 2].iter().map(|id| all[id].clone()).collect();
-        let v = View::build(&listed, Signals { embed_offline: true, edges_capped: true, ..Default::default() }, &trace(&[(7, true, false, 0.9)]), &all);
+        let v = View::build(
+            &listed,
+            Signals {
+                embed_offline: true,
+                edges_capped: true,
+                ..Default::default()
+            },
+            &trace(&[(7, true, false, 0.9)]),
+            &all,
+        );
         let s = v.json();
         let parsed: Value = serde_json::from_str(&s).unwrap();
-        let keys: Vec<&str> = ["\"summary\"", "\"pocket\"", "\"partial\"", "\"degraded\"", "\"notices\"", "\"hits\"", "\"related\""].to_vec();
+        let keys: Vec<&str> = [
+            "\"summary\"",
+            "\"pocket\"",
+            "\"partial\"",
+            "\"degraded\"",
+            "\"notices\"",
+            "\"hits\"",
+            "\"related\"",
+        ]
+        .to_vec();
         let pos: Vec<usize> = keys.iter().map(|k| s.find(k).unwrap()).collect();
         assert!(pos.windows(2).all(|w| w[0] < w[1]), "{s}");
         assert_eq!(parsed["summary"], "partial · 2 nodes: 1 direct, 1 related.");
@@ -445,42 +644,98 @@ mod tests {
         assert_eq!(parsed["notices"][0], notice("embed_offline"));
         assert_eq!(parsed["hits"][0]["match"], "keyword");
         assert_eq!(parsed["hits"][0]["score"], 1.0);
-        assert_eq!(parsed["hits"][0]["edges"][2], json!({"label":"cites","dir":"in","to":10,"title":"Moving the exe fixed it"}));
-        assert_eq!(parsed["related"][0]["via"], json!({"id":7,"label":"about","dir":"in"}));
+        assert_eq!(
+            parsed["hits"][0]["edges"][2],
+            json!({"label":"cites","dir":"in","to":10,"title":"Moving the exe fixed it"})
+        );
+        assert_eq!(
+            parsed["related"][0]["via"],
+            json!({"id":7,"label":"about","dir":"in"})
+        );
         let hit = &s[s.find("\"hits\"").unwrap()..];
-        let order: Vec<usize> = ["\"id\"", "\"form\"", "\"title\"", "\"desc\"", "\"match\"", "\"score\"", "\"edges\""].iter().map(|k| hit.find(k).unwrap()).collect();
+        let order: Vec<usize> = [
+            "\"id\"",
+            "\"form\"",
+            "\"title\"",
+            "\"desc\"",
+            "\"match\"",
+            "\"score\"",
+            "\"edges\"",
+        ]
+        .iter()
+        .map(|k| hit.find(k).unwrap())
+        .collect();
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{hit}");
-        for key in ["created_at_ms", "updated_at_ms", "form_version", "status", "properties", "supersedes", "\"nodes\"", "\"notice\""] {
+        for key in [
+            "created_at_ms",
+            "updated_at_ms",
+            "form_version",
+            "status",
+            "properties",
+            "supersedes",
+            "\"nodes\"",
+            "\"notice\"",
+        ] {
             assert!(!s.contains(key), "{key} must not be in a search reply: {s}");
         }
         let text = v.text();
-        assert!(text.starts_with(&format!("PARTIAL · {}\nPARTIAL · {}\n2 nodes in pocket memory", notice("embed_offline"), notice("edges_capped"))), "{text}");
+        assert!(
+            text.starts_with(&format!(
+                "PARTIAL · {}\nPARTIAL · {}\n2 nodes in pocket memory",
+                notice("embed_offline"),
+                notice("edges_capped")
+            )),
+            "{text}"
+        );
     }
 
     #[test]
     fn an_empty_result_says_how_many_nodes_the_pocket_holds() {
         let all = graph();
         let v = View::build(&[], Signals::default(), &Trace::new(), &all);
-        assert_eq!(v.text(), "0 nodes match in pocket memory. The pocket holds 7 active nodes.");
-        assert_eq!(serde_json::from_str::<Value>(&v.json()).unwrap()["summary"], "0 nodes match. The pocket holds 7 active nodes.");
+        assert_eq!(
+            v.text(),
+            "0 nodes match in pocket memory. The pocket holds 7 active nodes."
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&v.json()).unwrap()["summary"],
+            "0 nodes match. The pocket holds 7 active nodes."
+        );
         let none = View::build(&[], Signals::default(), &Trace::new(), &BTreeMap::new());
-        assert_eq!(none.text(), "0 nodes match in pocket memory. The pocket holds 0 nodes. remember writes the first.");
+        assert_eq!(
+            none.text(),
+            "0 nodes match in pocket memory. The pocket holds 0 nodes. remember writes the first."
+        );
     }
 
     #[test]
     fn edges_are_capped_at_four_with_a_count_and_text_stays_on_one_line() {
         let mut all = graph();
         for id in 20..26 {
-            all.insert(id, node(id, &format!("Fact {id}"), Form::Fact, vec![e(2, "about")]));
+            all.insert(
+                id,
+                node(id, &format!("Fact {id}"), Form::Fact, vec![e(2, "about")]),
+            );
         }
         all.get_mut(&2).unwrap().title = "Daemon\n task".into();
         let listed = vec![all[&2].clone()];
-        let v = View::build(&listed, Signals::default(), &trace(&[(2, true, false, 1.0)]), &all);
+        let v = View::build(
+            &listed,
+            Signals::default(),
+            &trace(&[(2, true, false, 1.0)]),
+            &all,
+        );
         assert_eq!(v.hits[0].edges.len(), MAX_EDGES);
-        assert_eq!(v.hits[0].edges_more, 4, "6 new facts plus facts 6 and 7 point at the topic");
+        assert_eq!(
+            v.hits[0].edges_more, 4,
+            "6 new facts plus facts 6 and 7 point at the topic"
+        );
         assert_eq!(v.hits[0].edges[0].to, 25, "incoming edges newest first");
         let text = v.text();
-        assert!(text.contains("#2 topic · Daemon task · keyword 1.00\n"), "{text}");
+        assert!(
+            text.contains("#2 topic · Daemon task · keyword 1.00\n"),
+            "{text}"
+        );
         assert!(text.contains("(+4 more)"), "{text}");
         assert!(serde_json::from_str::<Value>(&v.json()).unwrap()["hits"][0]["edges_more"] == 4);
     }
@@ -490,7 +745,13 @@ mod tests {
         assert_eq!(excerpt("short  text\n here", 140), "short text here");
         let long = "word ".repeat(40);
         let cut = excerpt(&long, 140);
-        assert!(cut.ends_with("word…") && cut.chars().count() <= 141, "{cut}");
-        assert_eq!(excerpt(&"x".repeat(200), 10), format!("{}…", "x".repeat(10)));
+        assert!(
+            cut.ends_with("word…") && cut.chars().count() <= 141,
+            "{cut}"
+        );
+        assert_eq!(
+            excerpt(&"x".repeat(200), 10),
+            format!("{}…", "x".repeat(10))
+        );
     }
 }

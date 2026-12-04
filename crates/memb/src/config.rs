@@ -153,7 +153,14 @@ pub struct Pockets {
 
 impl Default for Pockets {
     fn default() -> Self {
-        Self { enabled: true, allow_agent_create: true, allow_agent_delete: true, off: Vec::new(), read_only: Vec::new(), trash_days: 30 }
+        Self {
+            enabled: true,
+            allow_agent_create: true,
+            allow_agent_delete: true,
+            off: Vec::new(),
+            read_only: Vec::new(),
+            trash_days: 30,
+        }
     }
 }
 
@@ -294,7 +301,9 @@ pub fn expand_path(raw: &str, key: &str) -> Result<PathBuf, String> {
     while let Some(start) = rest.find('%') {
         out.push_str(&rest[..start]);
         let tail = &rest[start + 1..];
-        let end = tail.find('%').ok_or_else(|| format!("{key}: unmatched '%'"))?;
+        let end = tail
+            .find('%')
+            .ok_or_else(|| format!("{key}: unmatched '%'"))?;
         let name = &tail[..end];
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return Err(format!("{key}: invalid variable name between '%' signs"));
@@ -327,7 +336,10 @@ impl Config {
                 .span()
                 .map(|s| format!(" at line {}", line_of(text, s.start)))
                 .unwrap_or_default();
-            format!("config.toml is not valid{at}: {}", safe_message(e.message()))
+            format!(
+                "config.toml is not valid{at}: {}",
+                safe_message(e.message())
+            )
         })?;
         config.validate()?;
         Ok(config)
@@ -356,11 +368,20 @@ impl Config {
         within("scroll.max_messages", s.max_messages, 10, 1000)?;
         within("scroll.retain_tail", s.retain_tail, 1, s.max_messages / 2)?;
         within("scroll.min_prompt_chars", s.min_prompt_chars, 1, 10_000)?;
-        within("scroll.dedup_reset_every_n_chunks", s.dedup_reset_every_n_chunks, 1, 1000)?;
+        within(
+            "scroll.dedup_reset_every_n_chunks",
+            s.dedup_reset_every_n_chunks,
+            1,
+            1000,
+        )?;
         if s.ignore_dirs.len() > 64
-            || s.ignore_dirs.iter().any(|d| d.trim().is_empty() || d.len() > 512)
+            || s.ignore_dirs
+                .iter()
+                .any(|d| d.trim().is_empty() || d.len() > 512)
         {
-            return Err("scroll.ignore_dirs: at most 64 non-empty patterns of at most 512 bytes".into());
+            return Err(
+                "scroll.ignore_dirs: at most 64 non-empty patterns of at most 512 bytes".into(),
+            );
         }
         let e = &self.embeddings;
         if e.binary.is_some() || e.model_path.is_some() {
@@ -372,9 +393,14 @@ impl Config {
         if let Some(id) = &e.model_id {
             if id.is_empty()
                 || id.len() > 128
-                || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:-@".contains(&b))
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._:-@".contains(&b))
             {
-                return Err("embeddings.model_id: 1 to 128 characters of letters, digits and . _ : - @".into());
+                return Err(
+                    "embeddings.model_id: 1 to 128 characters of letters, digits and . _ : - @"
+                        .into(),
+                );
             }
         }
         if let Some(dir) = &e.gemma_model_dir {
@@ -387,7 +413,10 @@ impl Config {
                 user: sf.user.clone(),
                 role: sf.role.clone(),
                 warehouse: sf.warehouse.clone(),
-                model: sf.model.clone().unwrap_or_else(|| memb_embed::snowflake::DEFAULT_MODEL.to_string()),
+                model: sf
+                    .model
+                    .clone()
+                    .unwrap_or_else(|| memb_embed::snowflake::DEFAULT_MODEL.to_string()),
                 key_path: key,
                 base_url: None,
             }
@@ -418,7 +447,9 @@ impl Config {
         if c.chunk_to_chunk_threshold != fixed.chunk_to_chunk_threshold
             || c.chunk_to_node_threshold != fixed.chunk_to_node_threshold
         {
-            return Err("curator thresholds are fixed at 0.72 and 0.70; remove those settings".into());
+            return Err(
+                "curator thresholds are fixed at 0.72 and 0.70; remove those settings".into(),
+            );
         }
         within("curator.staging_ttl_days", c.staging_ttl_days, 1, 365)?;
         within("curator.max_auto_edits", c.max_auto_edits, 1, 50)?;
@@ -433,8 +464,15 @@ impl Config {
         let p = &self.pockets;
         within("pockets.trash_days", p.trash_days, 1, 3650)?;
         for (key, ids) in [("pockets.off", &p.off), ("pockets.read_only", &p.read_only)] {
-            if ids.len() > memb_store::MAX_POCKETS || ids.iter().any(|id| memb_store::check_pocket_id(id).is_err()) {
-                return Err(format!("{key}: at most {} pocket ids (a to z, 0 to 9 and -, starting with a letter)", memb_store::MAX_POCKETS));
+            if ids.len() > memb_store::MAX_POCKETS
+                || ids
+                    .iter()
+                    .any(|id| memb_store::check_pocket_id(id).is_err())
+            {
+                return Err(format!(
+                    "{key}: at most {} pocket ids (a to z, 0 to 9 and -, starting with a letter)",
+                    memb_store::MAX_POCKETS
+                ));
             }
         }
         let d = &self.scheduler;
@@ -442,7 +480,12 @@ impl Config {
         within("scheduler.routine_wib_minute", d.routine_wib_minute, 0, 59)?;
         within("scheduler.cooldown_hours", d.cooldown_hours, 1, 168)?;
         within("scheduler.idle_sweep_hours", d.idle_sweep_hours, 1, 720)?;
-        within("scheduler.idle_sweep_min_messages", d.idle_sweep_min_messages, 1, 10_000)?;
+        within(
+            "scheduler.idle_sweep_min_messages",
+            d.idle_sweep_min_messages,
+            1,
+            10_000,
+        )?;
         if d.idle_sweep_min_messages <= self.scroll.retain_tail {
             return Err("scheduler.idle_sweep_min_messages must exceed scroll.retain_tail".into());
         }
@@ -471,7 +514,10 @@ impl Config {
         set("MEMB_EMBED_THREADS", e.threads.map(|t| t.to_string()));
         if let Some(dir) = &e.gemma_model_dir {
             let dir = expand_path(dir, "embeddings.gemma_model_dir")?;
-            set("MEMB_GEMMA_MODEL_DIR", Some(dir.to_string_lossy().into_owned()));
+            set(
+                "MEMB_GEMMA_MODEL_DIR",
+                Some(dir.to_string_lossy().into_owned()),
+            );
         }
         if let Some(sf) = &e.snowflake {
             let key = expand_path(&sf.key_file, "embeddings.snowflake.key_file")?;
@@ -480,7 +526,10 @@ impl Config {
             set("MEMB_SNOWFLAKE_ROLE", sf.role.clone());
             set("MEMB_SNOWFLAKE_WAREHOUSE", Some(sf.warehouse.clone()));
             set("MEMB_SNOWFLAKE_MODEL", sf.model.clone());
-            set("MEMB_SNOWFLAKE_KEY", Some(key.to_string_lossy().into_owned()));
+            set(
+                "MEMB_SNOWFLAKE_KEY",
+                Some(key.to_string_lossy().into_owned()),
+            );
         }
         Ok(())
     }
@@ -555,7 +604,10 @@ mod tests {
     /// Tests that touch the process environment run one at a time and restore it.
     fn with_clean_env<T>(f: impl FnOnce() -> T) -> T {
         let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let saved: Vec<_> = EMBED_VARS.iter().map(|k| (*k, std::env::var_os(k))).collect();
+        let saved: Vec<_> = EMBED_VARS
+            .iter()
+            .map(|k| (*k, std::env::var_os(k)))
+            .collect();
         for k in EMBED_VARS {
             std::env::remove_var(k);
         }
@@ -584,17 +636,33 @@ user = \"SOMEONE\"
 warehouse = \"WH\"
 key_file = \"%MEMB_CFG_TEST_ROOT%/secrets/key.p8\"
 ";
-            std::env::set_var("MEMB_CFG_TEST_ROOT", if cfg!(windows) { r"C:\data" } else { "/data" });
+            std::env::set_var(
+                "MEMB_CFG_TEST_ROOT",
+                if cfg!(windows) { r"C:\data" } else { "/data" },
+            );
             let cfg = Config::parse(toml).unwrap();
             let sf = cfg.embeddings.snowflake.clone().unwrap();
-            assert_eq!((sf.role.as_deref(), sf.model.as_deref()), (None, None), "role and model are optional");
+            assert_eq!(
+                (sf.role.as_deref(), sf.model.as_deref()),
+                (None, None),
+                "role and model are optional"
+            );
             cfg.apply_embedding_env().unwrap();
-            assert_eq!(std::env::var("MEMB_SNOWFLAKE_ACCOUNT").unwrap(), "ab14212.ap-southeast-1");
+            assert_eq!(
+                std::env::var("MEMB_SNOWFLAKE_ACCOUNT").unwrap(),
+                "ab14212.ap-southeast-1"
+            );
             assert_eq!(std::env::var("MEMB_SNOWFLAKE_USER").unwrap(), "SOMEONE");
             assert_eq!(std::env::var("MEMB_SNOWFLAKE_WAREHOUSE").unwrap(), "WH");
             let key = std::env::var("MEMB_SNOWFLAKE_KEY").unwrap();
-            assert!(key.ends_with("key.p8") && key.contains("secrets") && !key.contains('%'), "{key}");
-            assert!(std::env::var_os("MEMB_SNOWFLAKE_ROLE").is_none() && std::env::var_os("MEMB_SNOWFLAKE_MODEL").is_none());
+            assert!(
+                key.ends_with("key.p8") && key.contains("secrets") && !key.contains('%'),
+                "{key}"
+            );
+            assert!(
+                std::env::var_os("MEMB_SNOWFLAKE_ROLE").is_none()
+                    && std::env::var_os("MEMB_SNOWFLAKE_MODEL").is_none()
+            );
             // The environment wins over the file.
             clear_embedding_vars();
             std::env::set_var("MEMB_SNOWFLAKE_USER", "OTHER");
@@ -602,9 +670,14 @@ key_file = \"%MEMB_CFG_TEST_ROOT%/secrets/key.p8\"
             assert_eq!(std::env::var("MEMB_SNOWFLAKE_USER").unwrap(), "OTHER");
             // Disabled embeddings export nothing about Snowflake.
             clear_embedding_vars();
-            Config::parse(&format!("[embeddings]
+            Config::parse(&format!(
+                "[embeddings]
 enabled = false
-{toml}")).unwrap().apply_embedding_env().unwrap();
+{toml}"
+            ))
+            .unwrap()
+            .apply_embedding_env()
+            .unwrap();
             assert!(std::env::var_os("MEMB_SNOWFLAKE_ACCOUNT").is_none());
             // Bad values and missing required keys are refused, and the key text is not a config value at all.
             for bad in [
@@ -657,7 +730,10 @@ model = \"m;DROP\"
         .unwrap();
         assert_eq!(kit.scroll.ignore_dirs.len(), 2);
         let without_patterns = Config {
-            scroll: Scroll { ignore_dirs: vec![], ..kit.scroll.clone() },
+            scroll: Scroll {
+                ignore_dirs: vec![],
+                ..kit.scroll.clone()
+            },
             ..kit
         };
         assert_eq!(without_patterns, Config::default());
@@ -668,8 +744,14 @@ model = \"m;DROP\"
         let example = include_str!("../../../config.example.toml");
         assert_eq!(Config::parse(example).unwrap(), Config::default());
         // Every commented-out optional line must also be valid once uncommented.
-        const OPTIONAL: [&str; 6] =
-            ["port =", "model_id =", "gemma_model_dir =", "mrl_dim =", "threads =", "obsidian_mirror_dir ="];
+        const OPTIONAL: [&str; 6] = [
+            "port =",
+            "model_id =",
+            "gemma_model_dir =",
+            "mrl_dim =",
+            "threads =",
+            "obsidian_mirror_dir =",
+        ];
         let uncommented: String = example
             .lines()
             .map(|l| match l.strip_prefix("# ") {
@@ -680,7 +762,11 @@ model = \"m;DROP\"
         with_clean_env(|| {
             std::env::set_var(
                 "LOCALAPPDATA",
-                if cfg!(windows) { r"C:\Users\x\AppData\Local" } else { "/x" },
+                if cfg!(windows) {
+                    r"C:\Users\x\AppData\Local"
+                } else {
+                    "/x"
+                },
             );
             let all = Config::parse(&uncommented).unwrap();
             assert_eq!(all.embeddings.port, Some(18432));
@@ -729,20 +815,51 @@ model = \"m;DROP\"
             assert!(Config::parse(bad).is_err(), "{bad}");
         }
         assert!(Config::parse("[scroll]\nmax_messages = 20\nretain_tail = 10\n[scheduler]\nidle_sweep_min_messages = 11\n").is_ok());
-        assert!(Config::parse("[scheduler]\nroutine_wib_hour = 0\nroutine_wib_minute = 0\n").is_ok());
+        assert!(
+            Config::parse("[scheduler]\nroutine_wib_hour = 0\nroutine_wib_minute = 0\n").is_ok()
+        );
     }
 
     #[test]
     fn the_edge_search_settings_default_validate_export_and_never_override_the_environment() {
         let d = Config::default();
-        assert_eq!((d.retrieval.edge_boost, d.retrieval.edge_fill, d.retrieval.edge_text), (0.3, 0.5, true), "the defaults the T066 spike recommended");
-        let c = Config::parse("[retrieval]\nedge_boost = 0\nedge_fill = 0.8\nedge_text = false\n").unwrap();
-        assert_eq!((c.retrieval.edge_boost, c.retrieval.edge_fill, c.retrieval.edge_text), (0.0, 0.8, false), "a whole 0 is a valid weight and turns the layer off");
-        for bad in ["edge_boost = 1.5", "edge_boost = -0.1", "edge_fill = 2", "edge_text = 3"] {
-            assert!(Config::parse(&format!("[retrieval]\n{bad}\n")).is_err(), "{bad}");
+        assert_eq!(
+            (
+                d.retrieval.edge_boost,
+                d.retrieval.edge_fill,
+                d.retrieval.edge_text
+            ),
+            (0.3, 0.5, true),
+            "the defaults the T066 spike recommended"
+        );
+        let c = Config::parse("[retrieval]\nedge_boost = 0\nedge_fill = 0.8\nedge_text = false\n")
+            .unwrap();
+        assert_eq!(
+            (
+                c.retrieval.edge_boost,
+                c.retrieval.edge_fill,
+                c.retrieval.edge_text
+            ),
+            (0.0, 0.8, false),
+            "a whole 0 is a valid weight and turns the layer off"
+        );
+        for bad in [
+            "edge_boost = 1.5",
+            "edge_boost = -0.1",
+            "edge_fill = 2",
+            "edge_text = 3",
+        ] {
+            assert!(
+                Config::parse(&format!("[retrieval]\n{bad}\n")).is_err(),
+                "{bad}"
+            );
         }
         with_clean_env(|| {
-            let names = ["MEMB_RETRIEVAL_EDGE_BOOST", "MEMB_RETRIEVAL_EDGE_FILL", "MEMB_RETRIEVAL_EDGE_TEXT"];
+            let names = [
+                "MEMB_RETRIEVAL_EDGE_BOOST",
+                "MEMB_RETRIEVAL_EDGE_FILL",
+                "MEMB_RETRIEVAL_EDGE_TEXT",
+            ];
             let saved: Vec<_> = names.iter().map(std::env::var_os).collect();
             for n in names {
                 std::env::remove_var(n);
@@ -752,10 +869,18 @@ model = \"m;DROP\"
             assert_eq!(std::env::var("MEMB_RETRIEVAL_EDGE_FILL").unwrap(), "0.8");
             assert_eq!(std::env::var("MEMB_RETRIEVAL_EDGE_TEXT").unwrap(), "false");
             let search = memb_rag::EdgeSearch::from_env();
-            assert_eq!((search.boost, search.fill, search.text), (0.0, 0.8, false), "the search reads what the config exported");
+            assert_eq!(
+                (search.boost, search.fill, search.text),
+                (0.0, 0.8, false),
+                "the search reads what the config exported"
+            );
             std::env::set_var("MEMB_RETRIEVAL_EDGE_FILL", "0.1");
             Config::default().apply_retrieval_env();
-            assert_eq!(std::env::var("MEMB_RETRIEVAL_EDGE_FILL").unwrap(), "0.1", "the environment wins");
+            assert_eq!(
+                std::env::var("MEMB_RETRIEVAL_EDGE_FILL").unwrap(),
+                "0.1",
+                "the environment wins"
+            );
             for (n, v) in names.iter().zip(saved) {
                 match v {
                     Some(v) => std::env::set_var(n, v),
@@ -768,15 +893,39 @@ model = \"m;DROP\"
     #[test]
     fn the_pockets_switches_default_to_everything_on_and_are_checked() {
         let d = Config::default();
-        assert_eq!((d.pockets.enabled, d.pockets.allow_agent_create, d.pockets.allow_agent_delete, d.pockets.trash_days), (true, true, true, 30));
+        assert_eq!(
+            (
+                d.pockets.enabled,
+                d.pockets.allow_agent_create,
+                d.pockets.allow_agent_delete,
+                d.pockets.trash_days
+            ),
+            (true, true, true, 30)
+        );
         assert!(d.pockets.off.is_empty() && d.pockets.read_only.is_empty());
-        let c = Config::parse("[pockets]
+        let c = Config::parse(
+            "[pockets]
 enabled = false
 off = [\"lab\", \"kit\"]
 read_only = [\"notes\"]
 trash_days = 7
-").unwrap();
-        assert_eq!((c.pockets.enabled, c.pockets.off.clone(), c.pockets.read_only.clone(), c.pockets.trash_days), (false, vec!["lab".to_string(), "kit".to_string()], vec!["notes".to_string()], 7));
+",
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                c.pockets.enabled,
+                c.pockets.off.clone(),
+                c.pockets.read_only.clone(),
+                c.pockets.trash_days
+            ),
+            (
+                false,
+                vec!["lab".to_string(), "kit".to_string()],
+                vec!["notes".to_string()],
+                7
+            )
+        );
         // the Memory Pocket is not a custom pocket and cannot be listed; neither can anything that is not an id
         for bad in [
             "off = [\"memory\"]",
@@ -789,19 +938,40 @@ trash_days = 7
             "trash_days = 4000",
             "enabled = 3",
         ] {
-            assert!(Config::parse(&format!("[pockets]
+            assert!(
+                Config::parse(&format!(
+                    "[pockets]
 {bad}
-")).is_err(), "{bad}");
+"
+                ))
+                .is_err(),
+                "{bad}"
+            );
         }
-        let too_many = (0..17).map(|i| format!("\"p{i}\"")).collect::<Vec<_>>().join(", ");
-        assert!(Config::parse(&format!("[pockets]
+        let too_many = (0..17)
+            .map(|i| format!("\"p{i}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert!(
+            Config::parse(&format!(
+                "[pockets]
 off = [{too_many}]
-")).is_err(), "more than 16 ids");
+"
+            ))
+            .is_err(),
+            "more than 16 ids"
+        );
         // a refusal names the key and never repeats what was written
-        let e = Config::parse("[pockets]
+        let e = Config::parse(
+            "[pockets]
 off = [\"SECRET-ID-123\"]
-").unwrap_err();
-        assert!(e.contains("pockets.off") && !e.contains("SECRET-ID-123"), "{e}");
+",
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("pockets.off") && !e.contains("SECRET-ID-123"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -809,15 +979,31 @@ off = [\"SECRET-ID-123\"]
         let d = Config::default();
         assert_eq!((d.retrieval.max_inject_tokens, d.retrieval.top_k), (750, 5));
         assert_eq!(d.inject_budget_bytes(), 3000);
-        assert_eq!(d.retrieval.score_floor, None, "no floor in the config: the search uses the default of its backend");
-        let c = Config::parse("[retrieval]
+        assert_eq!(
+            d.retrieval.score_floor, None,
+            "no floor in the config: the search uses the default of its backend"
+        );
+        let c = Config::parse(
+            "[retrieval]
 max_inject_tokens = 100
 top_k = 3
 score_floor = 0.5
-").unwrap();
-        assert_eq!((c.inject_budget_bytes(), c.retrieval.top_k, c.retrieval.score_floor), (400, 3, Some(0.5)));
+",
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                c.inject_budget_bytes(),
+                c.retrieval.top_k,
+                c.retrieval.score_floor
+            ),
+            (400, 3, Some(0.5))
+        );
         with_clean_env(|| {
-            let saved = (std::env::var_os("MEMB_RETRIEVAL_TOP_K"), std::env::var_os("MEMB_RETRIEVAL_SCORE_FLOOR"));
+            let saved = (
+                std::env::var_os("MEMB_RETRIEVAL_TOP_K"),
+                std::env::var_os("MEMB_RETRIEVAL_SCORE_FLOOR"),
+            );
             std::env::remove_var("MEMB_RETRIEVAL_TOP_K");
             std::env::remove_var("MEMB_RETRIEVAL_SCORE_FLOOR");
             c.apply_retrieval_env();
@@ -825,13 +1011,26 @@ score_floor = 0.5
             assert_eq!(std::env::var("MEMB_RETRIEVAL_SCORE_FLOOR").unwrap(), "0.5");
             std::env::set_var("MEMB_RETRIEVAL_TOP_K", "9");
             Config::default().apply_retrieval_env();
-            assert_eq!(std::env::var("MEMB_RETRIEVAL_TOP_K").unwrap(), "9", "the environment wins");
+            assert_eq!(
+                std::env::var("MEMB_RETRIEVAL_TOP_K").unwrap(),
+                "9",
+                "the environment wins"
+            );
             // An unset floor exports nothing, so every backend keeps its own default.
             std::env::remove_var("MEMB_RETRIEVAL_SCORE_FLOOR");
             Config::default().apply_retrieval_env();
-            assert!(std::env::var_os("MEMB_RETRIEVAL_SCORE_FLOOR").is_none(), "no floor configured, none exported");
-            assert!(Config::parse("[retrieval]\nscore_floor = 0.99\n").is_err(), "a floor above 0.95 is refused");
-            for (name, v) in [("MEMB_RETRIEVAL_TOP_K", saved.0), ("MEMB_RETRIEVAL_SCORE_FLOOR", saved.1)] {
+            assert!(
+                std::env::var_os("MEMB_RETRIEVAL_SCORE_FLOOR").is_none(),
+                "no floor configured, none exported"
+            );
+            assert!(
+                Config::parse("[retrieval]\nscore_floor = 0.99\n").is_err(),
+                "a floor above 0.95 is refused"
+            );
+            for (name, v) in [
+                ("MEMB_RETRIEVAL_TOP_K", saved.0),
+                ("MEMB_RETRIEVAL_SCORE_FLOOR", saved.1),
+            ] {
                 match v {
                     Some(v) => std::env::set_var(name, v),
                     None => std::env::remove_var(name),
@@ -854,28 +1053,50 @@ score_floor = 0.5
 
     #[test]
     fn curator_command_and_staging_limit_are_configurable_and_checked() {
-        let c = Config::parse("[curator]\ncli_command = \"codex exec\"\nstaging_ttl_days = 7\n").unwrap();
-        assert_eq!((c.curator.cli_command.as_str(), c.curator.staging_ttl_days), ("codex exec", 7));
+        let c = Config::parse("[curator]\ncli_command = \"codex exec\"\nstaging_ttl_days = 7\n")
+            .unwrap();
+        assert_eq!(
+            (c.curator.cli_command.as_str(), c.curator.staging_ttl_days),
+            ("codex exec", 7)
+        );
         assert!(Config::parse("[curator]\nstaging_ttl_days = 365\n").is_ok());
         let auto = Config::parse("[curator]\nauto_apply = true\nmax_auto_edits = 50\n").unwrap();
         assert!(auto.curator.auto_apply && auto.curator.max_auto_edits == 50);
-        assert!(!Config::default().curator.auto_apply, "auto-apply is off by default");
+        assert!(
+            !Config::default().curator.auto_apply,
+            "auto-apply is off by default"
+        );
         let default = Config::default().curator.cli_command;
-        assert!(default.starts_with("agy --model gemini-4-hydrogen-medium "), "{default}");
+        assert!(
+            default.starts_with("agy --model gemini-4-hydrogen-medium "),
+            "{default}"
+        );
         let c = Config::default().curator;
         assert_eq!(c.fallback(), Some(CODEX_COMMAND));
         assert!(CODEX_COMMAND.starts_with("codex exec -m gpt-6-luna "));
         // A command of your own gets no surprise fallback; an empty setting turns it off.
-        let own = Config::parse("[curator]\ncli_command = \"mymodel -p\"\n").unwrap().curator;
+        let own = Config::parse("[curator]\ncli_command = \"mymodel -p\"\n")
+            .unwrap()
+            .curator;
         assert_eq!(own.fallback(), None);
-        let off = Config::parse("[curator]\nfallback_command = \"\"\n").unwrap().curator;
+        let off = Config::parse("[curator]\nfallback_command = \"\"\n")
+            .unwrap()
+            .curator;
         assert_eq!(off.fallback(), None);
-        let set = Config::parse("[curator]\nfallback_command = \"mymodel -p\"\n").unwrap().curator;
+        let set = Config::parse("[curator]\nfallback_command = \"mymodel -p\"\n")
+            .unwrap()
+            .curator;
         assert_eq!(set.fallback(), Some("mymodel -p"));
         assert!(Config::parse("[curator]\nfallback_command = \"x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x\"\n").is_err());
-        assert!(Config::parse(&format!("[curator]
+        assert!(
+            Config::parse(&format!(
+                "[curator]
 cli_command = \"{default}\"
-")).is_ok(), "the default command must itself be valid");
+"
+            ))
+            .is_ok(),
+            "the default command must itself be valid"
+        );
         for bad in [0, 51] {
             let e = Config::parse(&format!("[curator]\nmax_auto_edits = {bad}\n")).unwrap_err();
             assert!(e.contains("curator.max_auto_edits"), "{e}");
@@ -908,7 +1129,10 @@ cli_command = \"{default}\"
             ("[scroll]\nmax_messages = 5555\n", "5555"),
             ("[scheduler]\ncooldown_hours = 31337\n", "31337"),
             ("[embeddings]\nmrl_dim = 31415\n", "31415"),
-            ("[storage]\nmax_nodes = 99999999999999999999999999\n", "99999999999999999999999999"),
+            (
+                "[storage]\nmax_nodes = 99999999999999999999999999\n",
+                "99999999999999999999999999",
+            ),
             ("[scroll]\nignore_dirs = [-4242]\n", "4242"),
             ("[storage]\nmax_nodes = 12.75\n", "12.75"),
             ("[storage]\nmax_nodes = \"sekrit\"\n", "sekrit"),
@@ -922,7 +1146,10 @@ cli_command = \"{default}\"
     #[test]
     fn path_expansion_requires_set_variables_and_absolute_results() {
         with_clean_env(|| {
-            std::env::set_var("MEMB_CFG_TEST_ROOT", if cfg!(windows) { r"C:\data" } else { "/data" });
+            std::env::set_var(
+                "MEMB_CFG_TEST_ROOT",
+                if cfg!(windows) { r"C:\data" } else { "/data" },
+            );
             let p = expand_path("%MEMB_CFG_TEST_ROOT%/vault", "k").unwrap();
             assert!(p.to_string_lossy().contains("vault") && p.is_absolute());
             assert!(expand_path("%MEMB_CFG_TEST_UNSET_XYZ%/v", "k").is_err());
@@ -935,7 +1162,14 @@ cli_command = \"{default}\"
     #[test]
     fn embedding_settings_reach_the_environment_and_the_environment_wins() {
         with_clean_env(|| {
-            std::env::set_var("MEMB_CFG_TEST_ROOT", if cfg!(windows) { r"C:\models" } else { "/models" });
+            std::env::set_var(
+                "MEMB_CFG_TEST_ROOT",
+                if cfg!(windows) {
+                    r"C:\models"
+                } else {
+                    "/models"
+                },
+            );
             let cfg = Config::parse(
                 "[embeddings]\nport = 18432\nmodel_id = \"m-1\"\nmrl_dim = 256\nthreads = 3\ngemma_model_dir = \"%MEMB_CFG_TEST_ROOT%/gemma\"\n",
             )
@@ -946,7 +1180,10 @@ cli_command = \"{default}\"
             assert_eq!(std::env::var("MEMB_EMBED_MRL_DIM").unwrap(), "256");
             assert_eq!(std::env::var("MEMB_EMBED_THREADS").unwrap(), "3");
             let dir = std::env::var("MEMB_GEMMA_MODEL_DIR").unwrap();
-            assert!(dir.contains("models") && dir.ends_with("gemma") && !dir.contains('%'), "{dir}");
+            assert!(
+                dir.contains("models") && dir.ends_with("gemma") && !dir.contains('%'),
+                "{dir}"
+            );
             assert!(std::env::var_os("MEMB_EMBED_DISABLE").is_none());
 
             // A variable that is already set is never overwritten by the file.
@@ -966,18 +1203,34 @@ cli_command = \"{default}\"
             assert!(std::env::var_os("MEMB_EMBED_PORT").is_none());
 
             // An unset variable inside a path is an error, not a silent skip.
-            assert!(Config::parse("[embeddings]\ngemma_model_dir = \"%MEMB_CFG_NOT_SET_ANYWHERE%/x\"\n").is_err());
+            assert!(Config::parse(
+                "[embeddings]\ngemma_model_dir = \"%MEMB_CFG_NOT_SET_ANYWHERE%/x\"\n"
+            )
+            .is_err());
         });
     }
 
     #[test]
     fn mirror_directory_comes_from_config_unless_the_command_line_gives_one() {
         with_clean_env(|| {
-            std::env::set_var("MEMB_CFG_TEST_ROOT", if cfg!(windows) { r"C:\vault" } else { "/vault" });
-            let cfg = Config::parse("[scheduler]\nobsidian_mirror_dir = \"%MEMB_CFG_TEST_ROOT%/out\"\n").unwrap();
+            std::env::set_var(
+                "MEMB_CFG_TEST_ROOT",
+                if cfg!(windows) { r"C:\vault" } else { "/vault" },
+            );
+            let cfg =
+                Config::parse("[scheduler]\nobsidian_mirror_dir = \"%MEMB_CFG_TEST_ROOT%/out\"\n")
+                    .unwrap();
             let configured = cfg.mirror_root(None).unwrap().unwrap();
-            assert!(configured.is_absolute() && configured.ends_with("out") && configured.to_string_lossy().contains("vault"));
-            let cli = if cfg!(windows) { PathBuf::from(r"D:\cli") } else { PathBuf::from("/cli") };
+            assert!(
+                configured.is_absolute()
+                    && configured.ends_with("out")
+                    && configured.to_string_lossy().contains("vault")
+            );
+            let cli = if cfg!(windows) {
+                PathBuf::from(r"D:\cli")
+            } else {
+                PathBuf::from("/cli")
+            };
             assert_eq!(cfg.mirror_root(Some(&cli)).unwrap().unwrap(), cli);
             assert_eq!(Config::default().mirror_root(None).unwrap(), None);
         });
@@ -987,7 +1240,11 @@ cli_command = \"{default}\"
     fn oversized_or_non_regular_config_is_refused() {
         let dir = std::env::temp_dir().join(format!("memb-cfg-big-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("config.toml"), "#".repeat(MAX_CONFIG_BYTES as usize + 1)).unwrap();
+        std::fs::write(
+            dir.join("config.toml"),
+            "#".repeat(MAX_CONFIG_BYTES as usize + 1),
+        )
+        .unwrap();
         assert!(Config::load(&dir).is_err());
         std::fs::remove_file(dir.join("config.toml")).unwrap();
         std::fs::create_dir(dir.join("config.toml")).unwrap();

@@ -33,7 +33,14 @@ pub fn is_quota_error(text: &str) -> bool {
 /// offset from UTC is `utc_offset_min`). `now_ms` is the current UNIX time in milliseconds.
 pub fn parse_reset(text: &str, now_ms: u64, utc_offset_min: i32) -> Option<Duration> {
     let t = text.to_lowercase();
-    for marker in ["resets in ", "reset in ", "try again in ", "retry in ", "retry after ", "retry-after: "] {
+    for marker in [
+        "resets in ",
+        "reset in ",
+        "try again in ",
+        "retry in ",
+        "retry after ",
+        "retry-after: ",
+    ] {
         if let Some(i) = t.find(marker) {
             if let Some(d) = parse_duration(&t[i + marker.len()..]) {
                 return Some(d);
@@ -41,8 +48,11 @@ pub fn parse_reset(text: &str, now_ms: u64, utc_offset_min: i32) -> Option<Durat
         }
     }
     let i = t.find("try again at ")?;
-    let target_ms = parse_local_time(&t[i + "try again at ".len()..])? - i64::from(utc_offset_min) * 60_000;
-    Some(Duration::from_millis(u64::try_from(target_ms - now_ms as i64).unwrap_or(0)))
+    let target_ms =
+        parse_local_time(&t[i + "try again at ".len()..])? - i64::from(utc_offset_min) * 60_000;
+    Some(Duration::from_millis(
+        u64::try_from(target_ms - now_ms as i64).unwrap_or(0),
+    ))
 }
 
 /// `3h28m26s`, `5 minutes`, `1 hour 5 min`, `30` (seconds): digits followed by a unit.
@@ -57,7 +67,10 @@ fn parse_duration(s: &str) -> Option<Duration> {
         }
         let n: u64 = digits.parse().ok()?;
         let after = rest[digits.len()..].trim_start();
-        let unit: String = after.chars().take_while(char::is_ascii_alphabetic).collect();
+        let unit: String = after
+            .chars()
+            .take_while(char::is_ascii_alphabetic)
+            .collect();
         let secs = match unit.as_str() {
             u if u.starts_with("ms") => 0,
             u if u.starts_with('h') => 3600,
@@ -75,18 +88,31 @@ fn parse_duration(s: &str) -> Option<Duration> {
 
 /// `nov 28th, 2026 9:23 pm` as milliseconds since the UNIX epoch, reading the fields as UTC.
 fn parse_local_time(s: &str) -> Option<i64> {
-    let mut words = s.split(|c: char| c == ' ' || c == ',').filter(|w| !w.is_empty());
+    let mut words = s.split([' ', ',']).filter(|w| !w.is_empty());
     let month_word = words.next()?;
-    let month = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
-        .iter()
-        .position(|m| month_word.starts_with(m))? as i64
+    let month = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ]
+    .iter()
+    .position(|m| month_word.starts_with(m))? as i64
         + 1;
-    let day: i64 = words.next()?.trim_end_matches(|c: char| c.is_ascii_alphabetic()).parse().ok()?;
+    let day: i64 = words
+        .next()?
+        .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+        .parse()
+        .ok()?;
     let year: i64 = words.next()?.parse().ok()?;
     let clock = words.next()?;
     let (h, m) = clock.split_once(':')?;
-    let (mut hour, minute): (i64, i64) = (h.parse().ok()?, m.trim_end_matches(|c: char| c.is_ascii_alphabetic()).parse().ok()?);
-    let meridiem = words.next().unwrap_or(m.trim_start_matches(|c: char| c.is_ascii_digit()));
+    let (mut hour, minute): (i64, i64) = (
+        h.parse().ok()?,
+        m.trim_end_matches(|c: char| c.is_ascii_alphabetic())
+            .parse()
+            .ok()?,
+    );
+    let meridiem = words
+        .next()
+        .unwrap_or(m.trim_start_matches(|c: char| c.is_ascii_digit()));
     if meridiem.starts_with("pm") && hour < 12 {
         hour += 12;
     } else if meridiem.starts_with("am") && hour == 12 {
@@ -117,8 +143,12 @@ mod tests {
 
     #[test]
     fn real_messages_are_recognised() {
-        assert!(is_quota_error("ERROR: You’ve hit your usage limit. Upgrade to Pro"));
-        assert!(is_quota_error("RESOURCE_EXHAUSTED (code 429): Individual quota reached."));
+        assert!(is_quota_error(
+            "ERROR: You’ve hit your usage limit. Upgrade to Pro"
+        ));
+        assert!(is_quota_error(
+            "RESOURCE_EXHAUSTED (code 429): Individual quota reached."
+        ));
         assert!(!is_quota_error("error: could not resolve host"));
         assert!(!is_quota_error("model not found"));
     }
@@ -143,7 +173,10 @@ mod tests {
         let now = (1_795_875_780 - 3600) * 1000;
         assert_eq!(parse_reset(msg, now, 7 * 60).unwrap().as_secs(), 3600);
         // A time already past is a zero wait, not an error.
-        assert_eq!(parse_reset(msg, 1_800_000_000_000, 7 * 60), Some(Duration::ZERO));
+        assert_eq!(
+            parse_reset(msg, 1_800_000_000_000, 7 * 60),
+            Some(Duration::ZERO)
+        );
     }
 
     #[test]

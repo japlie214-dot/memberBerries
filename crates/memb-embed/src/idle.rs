@@ -15,7 +15,9 @@ impl<T> Default for IdleSlot<T> {
 
 impl<T> IdleSlot<T> {
     pub fn new() -> Self {
-        Self { inner: Mutex::new((None, Instant::now())) }
+        Self {
+            inner: Mutex::new((None, Instant::now())),
+        }
     }
 
     /// Runs `f` on the value, loading it first if it is not loaded (again, after an
@@ -36,7 +38,9 @@ impl<T> IdleSlot<T> {
 
     /// Drops the value if it was last used at least `idle` before `now`. True if it did.
     pub fn unload_if_idle(&self, idle: Duration, now: Instant) -> bool {
-        let Ok(mut guard) = self.inner.lock() else { return false };
+        let Ok(mut guard) = self.inner.lock() else {
+            return false;
+        };
         if guard.0.is_some() && now.saturating_duration_since(guard.1) >= idle {
             guard.0 = None;
             return true;
@@ -46,7 +50,10 @@ impl<T> IdleSlot<T> {
 
     /// Drops the value now (memory pressure). True if there was one.
     pub fn unload(&self) -> bool {
-        self.inner.lock().map(|mut g| g.0.take().is_some()).unwrap_or(false)
+        self.inner
+            .lock()
+            .map(|mut g| g.0.take().is_some())
+            .unwrap_or(false)
     }
 
     pub fn is_loaded(&self) -> bool {
@@ -72,12 +79,21 @@ mod tests {
         assert_eq!(slot.with(load, |v| Ok(*v + 1)).unwrap(), 8);
         assert_eq!(loads.get(), 1, "loaded once while in use");
         let now = Instant::now();
-        assert!(!slot.unload_if_idle(Duration::from_secs(300), now), "just used: kept");
+        assert!(
+            !slot.unload_if_idle(Duration::from_secs(300), now),
+            "just used: kept"
+        );
         assert!(slot.is_loaded());
         assert!(!slot.unload_if_idle(Duration::from_secs(300), now + Duration::from_secs(299)));
-        assert!(slot.unload_if_idle(Duration::from_secs(300), now + Duration::from_secs(300)), "idle: dropped");
+        assert!(
+            slot.unload_if_idle(Duration::from_secs(300), now + Duration::from_secs(300)),
+            "idle: dropped"
+        );
         assert!(!slot.is_loaded());
-        assert!(!slot.unload_if_idle(Duration::from_secs(300), now + Duration::from_secs(900)), "nothing to drop");
+        assert!(
+            !slot.unload_if_idle(Duration::from_secs(300), now + Duration::from_secs(900)),
+            "nothing to drop"
+        );
         assert_eq!(slot.with(load, |v| Ok(*v)).unwrap(), 7);
         assert_eq!(loads.get(), 2, "reloaded after the unload");
         assert!(slot.unload());
@@ -89,7 +105,12 @@ mod tests {
         let slot: IdleSlot<u32> = IdleSlot::new();
         assert!(slot.with(|| Err("no model".into()), |v| Ok(*v)).is_err());
         assert!(!slot.is_loaded());
-        assert!(slot.with(|| Ok(1u32), |_| Err::<(), _>("bad input".into())).is_err());
-        assert!(slot.is_loaded(), "the loaded model is kept after one bad request");
+        assert!(slot
+            .with(|| Ok(1u32), |_| Err::<(), _>("bad input".into()))
+            .is_err());
+        assert!(
+            slot.is_loaded(),
+            "the loaded model is kept after one bad request"
+        );
     }
 }

@@ -220,7 +220,13 @@ fn unified_graph_requires_consent_for_mutations() {
         .1["node"]["title"],
         "Changed"
     );
-    assert!(b.tool("search", json!({"query":"Changed"})).1.as_str().unwrap().lines().any(|l| l.starts_with('#')));
+    assert!(b
+        .tool("search", json!({"query":"Changed"}))
+        .1
+        .as_str()
+        .unwrap()
+        .lines()
+        .any(|l| l.starts_with('#')));
     let knowledge = a.tool("remember", json!({"title":"Care","desc":"Synthetic","form":"knowledge","parents":[id],"confirmed":true})).1["node"]["id"].as_u64().unwrap();
     let denied = a.tool("retract", json!({"id":id,"confirmed":true}));
     assert!(denied.0);
@@ -379,7 +385,13 @@ fn curator_proposals_require_preview_and_single_use_consent() {
     let id = preview.1["proposal_id"].as_u64().unwrap();
     assert!(c.tool("curator_apply", json!({"proposal_id":id})).0);
     assert_eq!(
-        c.tool("search", json!({"query":"Proposed"})).1.as_str().unwrap().lines().filter(|l| l.starts_with('#')).count(),
+        c.tool("search", json!({"query":"Proposed"}))
+            .1
+            .as_str()
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with('#'))
+            .count(),
         0
     );
     let applied = c.tool("curator_apply", json!({"proposal_id":id,"confirmed":true}));
@@ -440,10 +452,17 @@ fn mirror_is_create_only() {
     let mirrored = std::fs::read_to_string(&file).unwrap();
     assert!(mirrored.contains("Synthetic"));
     // The front matter names the node's type `form`, not the old `kind`.
-    assert!(mirrored.contains("
+    assert!(
+        mirrored.contains(
+            "
 form: topic
-") && !mirrored.contains("
-kind:"), "{mirrored}");
+"
+        ) && !mirrored.contains(
+            "
+kind:"
+        ),
+        "{mirrored}"
+    );
     std::fs::write(&file, "User-owned content").unwrap();
     assert!(!run().status.success());
     assert_eq!(
@@ -568,7 +587,10 @@ fn hygiene_warnings_never_block_or_change_what_is_stored() {
         json!({"title":"Worker log","desc":dump.clone(),"form":"topic","confirmed":true}),
     );
     assert!(!error, "a dump must still be saved");
-    assert!(saved["warnings"][0].as_str().unwrap().starts_with("looks like a raw dump"));
+    assert!(saved["warnings"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("looks like a raw dump"));
     assert_eq!(saved["node"]["desc"].as_str().unwrap(), dump);
     let id = saved["node"]["id"].as_u64().unwrap();
     let (_, read_back) = client.tool("inspect", json!({"id":id}));
@@ -581,14 +603,23 @@ fn hygiene_warnings_never_block_or_change_what_is_stored() {
         json!({"title":"Long node","desc":long.clone(),"form":"topic","confirmed":true}),
     );
     assert!(!error);
-    assert!(big["warnings"][0].as_str().unwrap().starts_with("large node"));
+    assert!(big["warnings"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("large node"));
     assert_eq!(big["node"]["desc"].as_str().unwrap(), long.trim());
 
     // Update with a dump body warns too; a normal update does not.
-    let (error, updated) = client.tool("update", json!({"id":1,"desc":dump.clone(),"confirmed":true}));
+    let (error, updated) = client.tool(
+        "update",
+        json!({"id":1,"desc":dump.clone(),"confirmed":true}),
+    );
     assert!(!error);
     assert!(updated["warnings"].is_array());
-    let (error, plain) = client.tool("update", json!({"id":1,"title":"Pump change v2","confirmed":true}));
+    let (error, plain) = client.tool(
+        "update",
+        json!({"id":1,"title":"Pump change v2","confirmed":true}),
+    );
     assert!(!error);
     assert!(plain.get("warnings").is_none());
 
@@ -613,7 +644,10 @@ fn json_words(v: &Value, out: &mut Vec<String>) {
             }
         }
         Value::Array(a) => a.iter().for_each(|x| json_words(x, out)),
-        Value::String(t) => out.extend(t.split(|c: char| !c.is_alphanumeric() && c != '_').map(str::to_owned)),
+        Value::String(t) => out.extend(
+            t.split(|c: char| !c.is_alphanumeric() && c != '_')
+                .map(str::to_owned),
+        ),
         _ => {}
     }
 }
@@ -623,7 +657,10 @@ fn form_is_the_only_name_advertised_and_written_and_the_old_kind_name_is_still_a
     let root = std::env::temp_dir().join(format!(
         "memb-form-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     let mut client = Client::start(&root);
 
@@ -631,11 +668,17 @@ fn form_is_the_only_name_advertised_and_written_and_the_old_kind_name_is_still_a
     let tools = client.rpc("tools/list", json!({}));
     let mut words = vec![];
     json_words(&tools["result"], &mut words);
-    assert!(!words.iter().any(|w| w == "kind"), "tools/list still advertises `kind`");
+    assert!(
+        !words.iter().any(|w| w == "kind"),
+        "tools/list still advertises `kind`"
+    );
     assert!(words.iter().any(|w| w == "form"));
 
     // The new name works everywhere a draft is taken, and replies say `form`.
-    let (error, topic) = client.tool("remember", json!({"title":"Orchard","desc":"Synthetic","form":"topic","confirmed":true}));
+    let (error, topic) = client.tool(
+        "remember",
+        json!({"title":"Orchard","desc":"Synthetic","form":"topic","confirmed":true}),
+    );
     assert!(!error);
     assert_eq!(topic["node"]["form"], "topic");
     assert!(topic["node"].get("kind").is_none(), "{topic}");
@@ -644,7 +687,10 @@ fn form_is_the_only_name_advertised_and_written_and_the_old_kind_name_is_still_a
     let topic = topic["node"]["id"].as_u64().unwrap();
 
     // The old name is accepted as input by remember and by supersede, and nothing echoes it back.
-    let (error, fact) = client.tool("remember", json!({"title":"Care","desc":"Synthetic","kind":"fact","parents":[topic],"confirmed":true}));
+    let (error, fact) = client.tool(
+        "remember",
+        json!({"title":"Care","desc":"Synthetic","kind":"fact","parents":[topic],"confirmed":true}),
+    );
     assert!(!error, "{fact}");
     assert_eq!(fact["node"]["form"], "fact");
     assert!(fact["node"].get("kind").is_none(), "{fact}");
@@ -657,7 +703,10 @@ fn form_is_the_only_name_advertised_and_written_and_the_old_kind_name_is_still_a
     assert!(!replaced.to_string().contains("\"kind\""), "{replaced}");
 
     // Both names together is a clear mistake, refused with the rule, not a crash or a guess.
-    let (error, both) = client.tool("remember", json!({"title":"Both","desc":"Synthetic","form":"topic","kind":"topic","confirmed":true}));
+    let (error, both) = client.tool(
+        "remember",
+        json!({"title":"Both","desc":"Synthetic","form":"topic","kind":"topic","confirmed":true}),
+    );
     assert!(error, "{both}");
     assert!(both.as_str().unwrap().contains("\"form\""), "{both}");
 
@@ -671,13 +720,19 @@ fn form_is_the_only_name_advertised_and_written_and_the_old_kind_name_is_still_a
     // the search outline names each node's form after its id (T071)
     let found = found.as_str().unwrap();
     assert!(!found.contains("kind"), "{found}");
-    assert!(found.lines().any(|l| l.starts_with(&format!("#{fact} fact · "))), "{found}");
+    assert!(
+        found
+            .lines()
+            .any(|l| l.starts_with(&format!("#{fact} fact · "))),
+        "{found}"
+    );
     std::fs::remove_dir_all(&root).ok();
 }
 
 /// True when `text` uses the old word as a word (so `note`, `notes` and `note_id`, not `notice`).
 fn says_note(text: &str) -> bool {
-    text.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.eq_ignore_ascii_case("note") || w.eq_ignore_ascii_case("notes"))
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| w.eq_ignore_ascii_case("note") || w.eq_ignore_ascii_case("notes"))
 }
 
 #[test]
@@ -685,23 +740,43 @@ fn node_is_the_only_word_advertised_replied_and_used_in_errors_and_the_old_cli_f
     let root = std::env::temp_dir().join(format!(
         "memb-node-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     let mut client = Client::start(&root);
 
     // Every schema key, enum value and description the server advertises says node, never note.
     let tools = client.rpc("tools/list", json!({}));
-    assert!(!says_note(&tools["result"].to_string()), "tools/list still says note: {}", tools["result"]);
+    assert!(
+        !says_note(&tools["result"].to_string()),
+        "tools/list still says note: {}",
+        tools["result"]
+    );
     let mut words = vec![];
     json_words(&tools["result"], &mut words);
-    assert!(words.iter().any(|w| w == "node" || w == "nodes"), "tools/list never says node");
-    assert!(!says_note(&client.init["result"].to_string()), "the server instructions still say note: {}", client.init["result"]);
+    assert!(
+        words.iter().any(|w| w == "node" || w == "nodes"),
+        "tools/list never says node"
+    );
+    assert!(
+        !says_note(&client.init["result"].to_string()),
+        "the server instructions still say note: {}",
+        client.init["result"]
+    );
 
     // Every tool's successful reply says node/nodes.
     let mut replies = vec![];
-    let (error, topic) = client.tool("remember", json!({"title":"Orchard","desc":"Synthetic","form":"topic","confirmed":true}));
+    let (error, topic) = client.tool(
+        "remember",
+        json!({"title":"Orchard","desc":"Synthetic","form":"topic","confirmed":true}),
+    );
     assert!(!error, "{topic}");
-    assert!(topic["node"]["id"].is_u64() && topic.get("note").is_none(), "{topic}");
+    assert!(
+        topic["node"]["id"].is_u64() && topic.get("note").is_none(),
+        "{topic}"
+    );
     let topic_id = topic["node"]["id"].as_u64().unwrap();
     replies.push(topic);
     let (error, fact) = client.tool("remember", json!({"title":"Care","desc":"Synthetic","form":"fact","parents":[topic_id],"confirmed":true}));
@@ -712,7 +787,10 @@ fn node_is_the_only_word_advertised_replied_and_used_in_errors_and_the_old_cli_f
     assert!(!error, "{claim}");
     let claim_id = claim["node"]["id"].as_u64().unwrap();
     replies.push(claim);
-    let (error, updated) = client.tool("update", json!({"id":fact_id,"desc":"Synthetic again","confirmed":true}));
+    let (error, updated) = client.tool(
+        "update",
+        json!({"id":fact_id,"desc":"Synthetic again","confirmed":true}),
+    );
     assert!(!error, "{updated}");
     assert!(updated["node"]["id"].is_u64(), "{updated}");
     replies.push(updated);
@@ -725,7 +803,13 @@ fn node_is_the_only_word_advertised_replied_and_used_in_errors_and_the_old_cli_f
     assert!(!error && inspected["node"]["id"].is_u64(), "{inspected}");
     replies.push(inspected);
     let (error, found) = client.tool("search", json!({"query":"Synthetic"}));
-    assert!(!error && found.as_str().is_some_and(|t| t.lines().any(|l| l.starts_with('#'))), "{found}");
+    assert!(
+        !error
+            && found
+                .as_str()
+                .is_some_and(|t| t.lines().any(|l| l.starts_with('#'))),
+        "{found}"
+    );
     replies.push(found);
     // A topic with dependents is refused (and the refusal says node); a leaf claim is retracted.
     let (error, refused) = client.tool("retract", json!({"id":topic_id,"confirmed":true}));
@@ -736,16 +820,31 @@ fn node_is_the_only_word_advertised_replied_and_used_in_errors_and_the_old_cli_f
     assert!(retracted.get("affected_nodes").is_some(), "{retracted}");
     replies.push(retracted);
     for reply in &replies {
-        assert!(!says_note(&reply.to_string()), "a reply still says note: {reply}");
+        assert!(
+            !says_note(&reply.to_string()),
+            "a reply still says note: {reply}"
+        );
     }
 
     // Every error sentence says node too: not found, a limit, a missing parent, and a bad argument.
     let (error, missing) = client.tool("update", json!({"id":9999,"desc":"x","confirmed":true}));
     assert!(error && !says_note(&missing.to_string()), "{missing}");
-    let (error, missing_parent) = client.tool("remember", json!({"title":"Orphan","desc":"x","form":"fact","parents":[],"confirmed":true}));
-    assert!(error && !says_note(&missing_parent.to_string()), "{missing_parent}");
-    let (error, absent_parent) = client.tool("remember", json!({"title":"Orphan","desc":"x","form":"fact","parents":[9999],"confirmed":true}));
-    assert!(error && !says_note(&absent_parent.to_string()), "{absent_parent}");
+    let (error, missing_parent) = client.tool(
+        "remember",
+        json!({"title":"Orphan","desc":"x","form":"fact","parents":[],"confirmed":true}),
+    );
+    assert!(
+        error && !says_note(&missing_parent.to_string()),
+        "{missing_parent}"
+    );
+    let (error, absent_parent) = client.tool(
+        "remember",
+        json!({"title":"Orphan","desc":"x","form":"fact","parents":[9999],"confirmed":true}),
+    );
+    assert!(
+        error && !says_note(&absent_parent.to_string()),
+        "{absent_parent}"
+    );
     let (error, bad) = client.tool("inspect", json!({}));
     assert!(error && !says_note(&bad.to_string()), "{bad}");
     drop(client);
@@ -758,7 +857,11 @@ fn node_is_the_only_word_advertised_replied_and_used_in_errors_and_the_old_cli_f
             .env("MEMB_NO_FIRST_RUN", "1")
             .output()
             .unwrap();
-        assert!(run.status.success(), "{flag}: {}", String::from_utf8_lossy(&run.stderr));
+        assert!(
+            run.status.success(),
+            "{flag}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
         let text = String::from_utf8_lossy(&run.stdout).to_string();
         assert!(text.contains("\"node\""), "{flag}: {text}");
         assert!(!says_note(&text), "{flag}: {text}");
@@ -780,20 +883,34 @@ fn fact_is_a_node_form_the_old_name_still_works_and_validation_errors_say_what_i
 
     // The schema offers fact and still lists the old name; the description states the parent rules.
     let tools = client.rpc("tools/list", json!({}));
-    let remember = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "remember").unwrap();
+    let remember = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "remember")
+        .unwrap();
     let form_schema = &remember["inputSchema"]["properties"]["form"];
-    assert_eq!(form_schema["type"], "string", "the form is any form attached to the pocket");
+    assert_eq!(
+        form_schema["type"], "string",
+        "the form is any form attached to the pocket"
+    );
     let form_text = form_schema["description"].as_str().unwrap();
     assert!(form_text.contains("fact") && form_text.contains("knowledge"));
     let description = remember["description"].as_str().unwrap();
     assert!(description.contains("`fact`") && description.contains("edges to topic nodes"));
 
-    let (error, topic) = client.tool("remember", json!({"title":"Orchard","desc":"Synthetic","form":"topic","confirmed":true}));
+    let (error, topic) = client.tool(
+        "remember",
+        json!({"title":"Orchard","desc":"Synthetic","form":"topic","confirmed":true}),
+    );
     assert!(!error);
     let topic = topic["node"]["id"].as_u64().unwrap();
 
     // A fact is stored and read back as `fact`.
-    let (error, fact) = client.tool("remember", json!({"title":"Care","desc":"Synthetic","form":"fact","parents":[topic],"confirmed":true}));
+    let (error, fact) = client.tool(
+        "remember",
+        json!({"title":"Care","desc":"Synthetic","form":"fact","parents":[topic],"confirmed":true}),
+    );
     assert!(!error);
     assert_eq!(fact["node"]["form"], "fact");
     let fact = fact["node"]["id"].as_u64().unwrap();
@@ -809,45 +926,99 @@ fn fact_is_a_node_form_the_old_name_still_works_and_validation_errors_say_what_i
     let (error, _) = client.tool("remember", json!({"title":"Water","desc":"Synthetic","form":"claim","parents":[fact],"confirmed":true}));
     assert!(!error);
     let cases = [
-        (json!({"title":"No edge","desc":"Synthetic","form":"fact","confirmed":true}), "a fact node needs 1 to 8 edges"),
-        (json!({"title":"No edge","desc":"Synthetic","form":"claim","confirmed":true}), "a claim node needs 1 to 8 edges"),
-        (json!({"title":"Wrong target","desc":"Synthetic","form":"fact","parents":[fact],"confirmed":true}), "a fact's edges must point at active topic nodes"),
-        (json!({"title":"Wrong target","desc":"Synthetic","form":"claim","parents":[topic],"confirmed":true}), "a claim's edges must point at active fact nodes"),
-        (json!({"title":"Wrong target","desc":"Synthetic","form":"fact","edges":[{"to":fact}],"confirmed":true}), "a fact's edges must point at active topic nodes"),
-        (json!({"title":"Missing target","desc":"Synthetic","form":"fact","parents":[9999],"confirmed":true}), "an edge target does not refer to an existing node"),
-        (json!({"title":"Topic with edge","desc":"Synthetic","form":"topic","parents":[topic],"confirmed":true}), "a topic node must not have edges"),
-        (json!({"title":"Long label","desc":"Synthetic","form":"fact","edges":[{"to":topic,"label":"far too long a label"}],"confirmed":true}), "an edge label must be 1 to 10 characters"),
-        (json!({"title":"Empty label","desc":"Synthetic","form":"fact","edges":[{"to":topic,"label":""}],"confirmed":true}), "an edge label must be 1 to 10 characters"),
-        (json!({"title":"Line break","desc":"Synthetic","form":"fact","edges":[{"to":topic,"label":"a
-b"}],"confirmed":true}), "an edge label must not contain control characters"),
-        (json!({"title":"Twice","desc":"Synthetic","form":"fact","edges":[{"to":topic},{"to":topic,"label":"again"}],"confirmed":true}), "an edge target is listed twice"),
-        (json!({"title":"Inward","desc":"Synthetic","form":"fact","edges":[{"to":topic,"dir":"in"}],"confirmed":true}), "the edges of a fact or claim must point out of it"),
+        (
+            json!({"title":"No edge","desc":"Synthetic","form":"fact","confirmed":true}),
+            "a fact node needs 1 to 8 edges",
+        ),
+        (
+            json!({"title":"No edge","desc":"Synthetic","form":"claim","confirmed":true}),
+            "a claim node needs 1 to 8 edges",
+        ),
+        (
+            json!({"title":"Wrong target","desc":"Synthetic","form":"fact","parents":[fact],"confirmed":true}),
+            "a fact's edges must point at active topic nodes",
+        ),
+        (
+            json!({"title":"Wrong target","desc":"Synthetic","form":"claim","parents":[topic],"confirmed":true}),
+            "a claim's edges must point at active fact nodes",
+        ),
+        (
+            json!({"title":"Wrong target","desc":"Synthetic","form":"fact","edges":[{"to":fact}],"confirmed":true}),
+            "a fact's edges must point at active topic nodes",
+        ),
+        (
+            json!({"title":"Missing target","desc":"Synthetic","form":"fact","parents":[9999],"confirmed":true}),
+            "an edge target does not refer to an existing node",
+        ),
+        (
+            json!({"title":"Topic with edge","desc":"Synthetic","form":"topic","parents":[topic],"confirmed":true}),
+            "a topic node must not have edges",
+        ),
+        (
+            json!({"title":"Long label","desc":"Synthetic","form":"fact","edges":[{"to":topic,"label":"far too long a label"}],"confirmed":true}),
+            "an edge label must be 1 to 10 characters",
+        ),
+        (
+            json!({"title":"Empty label","desc":"Synthetic","form":"fact","edges":[{"to":topic,"label":""}],"confirmed":true}),
+            "an edge label must be 1 to 10 characters",
+        ),
+        (
+            json!({"title":"Line break","desc":"Synthetic","form":"fact","edges":[{"to":topic,"label":"a
+b"}],"confirmed":true}),
+            "an edge label must not contain control characters",
+        ),
+        (
+            json!({"title":"Twice","desc":"Synthetic","form":"fact","edges":[{"to":topic},{"to":topic,"label":"again"}],"confirmed":true}),
+            "an edge target is listed twice",
+        ),
+        (
+            json!({"title":"Inward","desc":"Synthetic","form":"fact","edges":[{"to":topic,"dir":"in"}],"confirmed":true}),
+            "the edges of a fact or claim must point out of it",
+        ),
     ];
     for (args, expected) in cases {
         let (error, message) = client.tool("remember", args);
         assert!(error, "{expected}");
         let message = message.as_str().unwrap();
         assert!(message.contains(expected), "{message}");
-        assert!(!message.contains("local memory operation failed"), "{message}");
+        assert!(
+            !message.contains("local memory operation failed"),
+            "{message}"
+        );
     }
 
     // A message never echoes what the caller sent: an oversized title is reported without the text.
     let long_title = "X".repeat(400);
-    let (error, message) = client.tool("remember", json!({"title":long_title,"desc":"Synthetic","form":"topic","confirmed":true}));
+    let (error, message) = client.tool(
+        "remember",
+        json!({"title":long_title,"desc":"Synthetic","form":"topic","confirmed":true}),
+    );
     assert!(error);
     let message = message.as_str().unwrap();
-    assert!(message.contains("title is too long") && !message.contains("XXXX"), "{message}");
+    assert!(
+        message.contains("title is too long") && !message.contains("XXXX"),
+        "{message}"
+    );
 
     let long_desc = "Y".repeat(5000);
-    let (error, message) = client.tool("remember", json!({"title":"Long","desc":long_desc,"form":"topic","confirmed":true}));
+    let (error, message) = client.tool(
+        "remember",
+        json!({"title":"Long","desc":long_desc,"form":"topic","confirmed":true}),
+    );
     assert!(error);
     let message = message.as_str().unwrap();
-    assert!(message.contains("desc is too long") && !message.contains("YYYY"), "{message}");
+    assert!(
+        message.contains("desc is too long") && !message.contains("YYYY"),
+        "{message}"
+    );
 
     // Oversized properties get their own message; the properties parser's errors can quote input, so they keep the catch-all.
     let (error, message) = client.tool("remember", json!({"title":"Props","desc":"Synthetic","form":"topic","properties":{"k":"v".repeat(5000)},"confirmed":true}));
     assert!(error);
-    assert!(message.as_str().unwrap().contains("properties are too large"));
+    assert!(message
+        .as_str()
+        .unwrap()
+        .contains("properties are too large"));
 
     drop(client);
     std::fs::remove_dir_all(root).unwrap();
@@ -872,24 +1043,46 @@ fn edges_carry_a_label_replies_show_edges_never_parents_and_parents_is_only_a_sh
     let root = std::env::temp_dir().join(format!(
         "memb-edges-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     let mut client = Client::start(&root);
 
     // The schemas of the tools that write edges advertise `edges` and not `parents`.
     let tools = client.rpc("tools/list", json!({}));
     for name in ["remember", "supersede", "update"] {
-        let tool = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == name).unwrap();
+        let tool = tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap();
         let mut keys = Vec::new();
         all_keys(&tool["inputSchema"], &mut keys);
         assert!(keys.iter().any(|k| k == "edges"), "{name} offers edges");
-        assert!(!keys.iter().any(|k| k == "parents"), "{name} does not advertise the old name");
+        assert!(
+            !keys.iter().any(|k| k == "parents"),
+            "{name} does not advertise the old name"
+        );
     }
-    let remember = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "remember").unwrap();
+    let remember = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "remember")
+        .unwrap();
     let label = &remember["inputSchema"]["properties"]["edges"]["items"]["properties"]["label"];
-    assert_eq!((label["minLength"].as_u64(), label["maxLength"].as_u64()), (Some(1), Some(10)));
+    assert_eq!(
+        (label["minLength"].as_u64(), label["maxLength"].as_u64()),
+        (Some(1), Some(10))
+    );
 
-    let (error, topic) = client.tool("remember", json!({"title":"Orchard","desc":"Synthetic","form":"topic","confirmed":true}));
+    let (error, topic) = client.tool(
+        "remember",
+        json!({"title":"Orchard","desc":"Synthetic","form":"topic","confirmed":true}),
+    );
     assert!(!error);
     assert_eq!(topic["node"]["edges"], json!([]));
     let topic = topic["node"]["id"].as_u64().unwrap();
@@ -904,7 +1097,10 @@ fn edges_carry_a_label_replies_show_edges_never_parents_and_parents_is_only_a_sh
     // The label is optional: the form's default fills in (`about` for a fact, `cites` for a claim).
     let (error, plain) = client.tool("remember", json!({"title":"Plain","desc":"Synthetic","form":"fact","edges":[{"to":topic}],"confirmed":true}));
     assert!(!error);
-    assert_eq!(plain["node"]["edges"], json!([{"to":topic,"label":"about"}]));
+    assert_eq!(
+        plain["node"]["edges"],
+        json!([{"to":topic,"label":"about"}])
+    );
     let (error, claim) = client.tool("remember", json!({"title":"Water","desc":"Synthetic","form":"claim","edges":[{"to":fact}],"confirmed":true}));
     assert!(!error);
     assert_eq!(claim["node"]["edges"], json!([{"to":fact,"label":"cites"}]));
@@ -913,7 +1109,10 @@ fn edges_carry_a_label_replies_show_edges_never_parents_and_parents_is_only_a_sh
     // `parents` is still accepted as the short form: out-edges with the default label.
     let (error, short) = client.tool("remember", json!({"title":"Short form","desc":"Synthetic","form":"fact","parents":[topic],"confirmed":true}));
     assert!(!error);
-    assert_eq!(short["node"]["edges"], json!([{"to":topic,"label":"about"}]));
+    assert_eq!(
+        short["node"]["edges"],
+        json!([{"to":topic,"label":"about"}])
+    );
     assert!(short["node"].get("parents").is_none());
     // Both at once is refused with the tool's rule.
     let (error, both) = client.tool("remember", json!({"title":"Both","desc":"Synthetic","form":"fact","parents":[topic],"edges":[{"to":topic}],"confirmed":true}));
@@ -922,30 +1121,62 @@ fn edges_carry_a_label_replies_show_edges_never_parents_and_parents_is_only_a_sh
 
     // inspect and search show edges, never parents.
     let (_, inspected) = client.tool("inspect", json!({"id":fact}));
-    assert_eq!(inspected["node"]["edges"], json!([{"to":topic,"label":"in"}]));
+    assert_eq!(
+        inspected["node"]["edges"],
+        json!([{"to":topic,"label":"in"}])
+    );
     let mut keys = Vec::new();
     all_keys(&inspected, &mut keys);
-    assert!(!keys.iter().any(|k| k == "parents"), "inspect shows no parents");
+    assert!(
+        !keys.iter().any(|k| k == "parents"),
+        "inspect shows no parents"
+    );
     // the search outline shows labelled arrows (T071), never parents
     let (_, found) = client.tool("search", json!({"query":"Synthetic"}));
     let found = found.as_str().unwrap();
-    assert!(found.contains(&format!("→ in #{topic} ")) && !found.contains("parents"), "{found}");
+    assert!(
+        found.contains(&format!("→ in #{topic} ")) && !found.contains("parents"),
+        "{found}"
+    );
 
     // update replaces the edges (labels kept as given); a rename alone leaves them.
-    let (error, updated) = client.tool("update", json!({"id":claim,"edges":[{"to":fact,"label":"refutes"}],"confirmed":true}));
+    let (error, updated) = client.tool(
+        "update",
+        json!({"id":claim,"edges":[{"to":fact,"label":"refutes"}],"confirmed":true}),
+    );
     assert!(!error);
-    assert_eq!(updated["node"]["edges"], json!([{"to":fact,"label":"refutes"}]));
-    let (error, renamed) = client.tool("update", json!({"id":claim,"title":"Water v2","confirmed":true}));
+    assert_eq!(
+        updated["node"]["edges"],
+        json!([{"to":fact,"label":"refutes"}])
+    );
+    let (error, renamed) = client.tool(
+        "update",
+        json!({"id":claim,"title":"Water v2","confirmed":true}),
+    );
     assert!(!error);
-    assert_eq!(renamed["node"]["edges"], json!([{"to":fact,"label":"refutes"}]));
-    let (error, bad) = client.tool("update", json!({"id":claim,"edges":[{"to":topic}],"confirmed":true}));
+    assert_eq!(
+        renamed["node"]["edges"],
+        json!([{"to":fact,"label":"refutes"}])
+    );
+    let (error, bad) = client.tool(
+        "update",
+        json!({"id":claim,"edges":[{"to":topic}],"confirmed":true}),
+    );
     assert!(error);
-    assert!(bad.as_str().unwrap().contains("a claim's edges must point at active fact nodes"), "{bad}");
+    assert!(
+        bad.as_str()
+            .unwrap()
+            .contains("a claim's edges must point at active fact nodes"),
+        "{bad}"
+    );
 
     // supersede takes edges too and the old name.
     let (error, replaced) = client.tool("supersede", json!({"id":claim,"title":"Water v3","desc":"Synthetic","form":"claim","edges":[{"to":fact,"label":"rests on"}],"confirmed":true}));
     assert!(!error);
-    assert_eq!(replaced["node"]["edges"], json!([{"to":fact,"label":"rests on"}]));
+    assert_eq!(
+        replaced["node"]["edges"],
+        json!([{"to":fact,"label":"rests on"}])
+    );
 
     // Retracting the fact removes the edge from the claim that pointed at it.
     let (error, _) = client.tool("retract", json!({"id":fact,"confirmed":true}));

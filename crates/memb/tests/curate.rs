@@ -52,7 +52,9 @@ impl Dir {
     /// it at all proves the sandbox working directory is used.
     fn reply(&self, value: &Value) {
         let body = match value {
-            Value::Array(_) => json!({"summary": ["A synthetic summary bullet"], "explicit_signal": false, "proposals": value}),
+            Value::Array(_) => {
+                json!({"summary": ["A synthetic summary bullet"], "explicit_signal": false, "proposals": value})
+            }
             other => other.clone(),
         };
         let sandbox = self.0.join("curator-sandbox");
@@ -74,12 +76,34 @@ impl Dir {
                 properties: Default::default(),
             })
             .unwrap();
-        let limits = ScrollLimits { max_messages: 10, retain_tail: 2, ..ScrollLimits::default() };
+        let limits = ScrollLimits {
+            max_messages: 10,
+            retain_tail: 2,
+            ..ScrollLimits::default()
+        };
         let mut chunks = 0;
         for i in 0..10 {
-            let role = if i % 2 == 0 { Role::User } else { Role::Assistant };
+            let role = if i % 2 == 0 {
+                Role::User
+            } else {
+                Role::Assistant
+            };
             let made = store
-                .with_db(|db| memb_scroll::append_message_with(db, "sess1", "cc", role, if i == 0 { "From now on, always run the gate before tagging".to_string() } else { format!("synthetic message {i} about releases") }, true, &limits))
+                .with_db(|db| {
+                    memb_scroll::append_message_with(
+                        db,
+                        "sess1",
+                        "cc",
+                        role,
+                        if i == 0 {
+                            "From now on, always run the gate before tagging".to_string()
+                        } else {
+                            format!("synthetic message {i} about releases")
+                        },
+                        true,
+                        &limits,
+                    )
+                })
                 .unwrap();
             chunks += usize::from(made.is_some());
         }
@@ -118,13 +142,34 @@ fn curation_end_to_end_makes_pending_proposals_and_applies_only_on_confirmation(
     let out = dir.run(&["curate", "--dry-run"], "");
     assert!(out.status.success(), "{}", text(&out.stderr));
     let summary = json_line(&out.stdout);
-    assert_eq!((summary["dry_run"].clone(), summary["chunks_sent"].clone(), summary["proposals"].clone()), (json!(true), json!(1), json!([])));
-    assert_eq!(summary["packets"], 1, "the chunk holds a standing directive, so it forms a packet on its own");
+    assert_eq!(
+        (
+            summary["dry_run"].clone(),
+            summary["chunks_sent"].clone(),
+            summary["proposals"].clone()
+        ),
+        (json!(true), json!(1), json!([]))
+    );
+    assert_eq!(
+        summary["packets"], 1,
+        "the chunk holds a standing directive, so it forms a packet on its own"
+    );
     assert!(summary["prompt_bytes"].as_u64().unwrap() > 100);
-    assert!(!text(&out.stderr).contains("sending"), "a dry run must not send anything");
-    assert_eq!(summary["summarized"], 1, "a dry run reports how many summaries it would ask for");
+    assert!(
+        !text(&out.stderr).contains("sending"),
+        "a dry run must not send anything"
+    );
+    assert_eq!(
+        summary["summarized"], 1,
+        "a dry run reports how many summaries it would ask for"
+    );
     assert!(dir.run(&["proposals"], "").stdout.is_empty());
-    let unsummarized = || dir.store().with_db(|db| memb_scroll::list_unsummarized_chunks(db, 10)).unwrap().len();
+    let unsummarized = || {
+        dir.store()
+            .with_db(|db| memb_scroll::list_unsummarized_chunks(db, 10))
+            .unwrap()
+            .len()
+    };
     assert_eq!(unsummarized(), 1, "a dry run summarizes nothing");
 
     // The real run sends the chunk to the configured command and records proposals only.
@@ -132,16 +177,36 @@ fn curation_end_to_end_makes_pending_proposals_and_applies_only_on_confirmation(
     assert!(out.status.success(), "{}", text(&out.stderr));
     let summary = json_line(&out.stdout);
     assert_eq!(summary["proposals"], json!([1, 2, 3]));
-    assert_eq!(summary["skipped"], 1, "the invented source is dropped, DEFER is ignored");
+    assert_eq!(
+        summary["skipped"], 1,
+        "the invented source is dropped, DEFER is ignored"
+    );
     assert_eq!(summary["summarized"], 1);
     // Layer 1: the chunk now carries the model's summary and directive flag.
-    let chunk = dir.store().with_db(|db| memb_scroll::list_unembedded_chunks(db, 10)).unwrap();
-    assert_eq!(chunk.len(), 1, "summarized, and with no embedding backend configured it has no vector");
-    assert_eq!(chunk[0].summary.as_deref(), Some("- A synthetic summary bullet"));
+    let chunk = dir
+        .store()
+        .with_db(|db| memb_scroll::list_unembedded_chunks(db, 10))
+        .unwrap();
+    assert_eq!(
+        chunk.len(),
+        1,
+        "summarized, and with no embedding backend configured it has no vector"
+    );
+    assert_eq!(
+        chunk[0].summary.as_deref(),
+        Some("- A synthetic summary bullet")
+    );
     assert_eq!(chunk[0].explicit_signal, Some(false));
     let stderr = text(&out.stderr);
-    assert!(stderr.contains("sending 1 chunk(s)") && stderr.contains("`cmd`"), "{stderr}");
-    assert_eq!(dir.store().load_all_nodes().unwrap().len(), 1, "nothing was written to the nodes");
+    assert!(
+        stderr.contains("sending 1 chunk(s)") && stderr.contains("`cmd`"),
+        "{stderr}"
+    );
+    assert_eq!(
+        dir.store().load_all_nodes().unwrap().len(),
+        1,
+        "nothing was written to the nodes"
+    );
 
     // The chunk was handled: another run has nothing to send.
     let again = json_line(&dir.run(&["curate"], "").stdout);
@@ -158,34 +223,67 @@ fn curation_end_to_end_makes_pending_proposals_and_applies_only_on_confirmation(
     let out = dir.run(&["proposals", "apply", "1"], "yes\n");
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(dir.store().load_all_nodes().unwrap().len(), 1);
-    assert_eq!(text(&dir.run(&["proposals", "--status", "pending"], "").stdout).lines().count(), 3);
+    assert_eq!(
+        text(&dir.run(&["proposals", "--status", "pending"], "").stdout)
+            .lines()
+            .count(),
+        3
+    );
 
     // The typed confirmation creates the node with its sources, once.
     let out = dir.run(&["proposals", "apply", "1"], "APPLY 1\n");
     assert!(out.status.success(), "{}", text(&out.stderr));
     let nodes = dir.store().load_all_nodes().unwrap();
     assert_eq!(nodes.len(), 2);
-    let created = nodes.values().find(|n| n.title == "Release checklist").unwrap();
+    let created = nodes
+        .values()
+        .find(|n| n.title == "Release checklist")
+        .unwrap();
     assert_eq!(created.properties["source_chunks"][0]["chunk_id"], CHUNK);
-    assert_eq!(created.properties["source_chunks"][0]["session_id"], "sess1");
+    assert_eq!(
+        created.properties["source_chunks"][0]["session_id"],
+        "sess1"
+    );
     let again = dir.run(&["proposals", "apply", "1"], "APPLY 1\n");
     assert_eq!(again.status.code(), Some(1));
-    assert!(text(&again.stderr).contains("not pending"), "{}", text(&again.stderr));
+    assert!(
+        text(&again.stderr).contains("not pending"),
+        "{}",
+        text(&again.stderr)
+    );
     assert_eq!(dir.store().load_all_nodes().unwrap().len(), 2);
 
     // An update is applied in place and stamped with the same provenance.
-    assert!(dir.run(&["proposals", "apply", "2"], "APPLY 2\n").status.success());
+    assert!(dir
+        .run(&["proposals", "apply", "2"], "APPLY 2\n")
+        .status
+        .success());
     let topic_node = dir.store().inspect(topic).unwrap().unwrap();
     assert_eq!(topic_node.desc, "How releases are cut and verified");
     assert_eq!(topic_node.properties["source_chunks"][0]["chunk_id"], CHUNK);
 
     // A rejected proposal can no longer be applied.
     assert!(dir.run(&["proposals", "reject", "3"], "").status.success());
-    assert_eq!(dir.run(&["proposals", "apply", "3"], "APPLY 3\n").status.code(), Some(1));
-    assert!(dir.store().load_all_nodes().unwrap().values().all(|n| n.title != "Unwanted"));
+    assert_eq!(
+        dir.run(&["proposals", "apply", "3"], "APPLY 3\n")
+            .status
+            .code(),
+        Some(1)
+    );
+    assert!(dir
+        .store()
+        .load_all_nodes()
+        .unwrap()
+        .values()
+        .all(|n| n.title != "Unwanted"));
     let statuses: Vec<String> = text(&dir.run(&["proposals"], "").stdout)
         .lines()
-        .map(|l| serde_json::from_str::<Value>(l).unwrap()["status"].as_str().unwrap().to_string())
+        .map(|l| {
+            serde_json::from_str::<Value>(l).unwrap()["status"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
         .collect();
     assert_eq!(statuses, ["rejected", "applied", "applied"]);
 }
@@ -198,15 +296,28 @@ fn a_failing_or_unusable_command_changes_nothing_and_keeps_the_evidence() {
     dir.reply(&json!("plain text, not an action list"));
     let out = dir.run(&["curate"], "");
     assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("curate failed"), "{}", text(&out.stderr));
-    assert!(!text(&out.stderr).contains("plain text"), "model output is never echoed");
+    assert!(
+        text(&out.stderr).contains("curate failed"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(
+        !text(&out.stderr).contains("plain text"),
+        "model output is never echoed"
+    );
     // Still staged: a later run with a good answer sees the same chunk.
     dir.reply(&json!([]));
     let second = dir.run(&["curate"], "");
     assert!(second.status.success(), "{}", text(&second.stderr));
     let summary = json_line(&second.stdout);
-    assert_eq!((summary["chunks_sent"].clone(), summary["proposals"].clone()), (json!(1), json!([])));
-    assert_eq!(json_line(&dir.run(&["curate"], "").stdout)["chunks_sent"], 0);
+    assert_eq!(
+        (summary["chunks_sent"].clone(), summary["proposals"].clone()),
+        (json!(1), json!([]))
+    );
+    assert_eq!(
+        json_line(&dir.run(&["curate"], "").stdout)["chunks_sent"],
+        0
+    );
 
     // A command that fails, and a program that does not exist.
     let dir = Dir::new("exit", "");
@@ -214,15 +325,26 @@ fn a_failing_or_unusable_command_changes_nothing_and_keeps_the_evidence() {
     std::fs::write(dir.0.join("config.toml"), "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"cmd /C exit 3\"\n").unwrap();
     let out = dir.run(&["curate"], "");
     assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("exit 3"), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("exit 3"),
+        "{}",
+        text(&out.stderr)
+    );
     std::fs::write(dir.0.join("config.toml"), "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"memb-no-such-program-xyz -p\"\n").unwrap();
     let out = dir.run(&["curate"], "");
     assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("could not start"), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("could not start"),
+        "{}",
+        text(&out.stderr)
+    );
     // The evidence is still there for the next attempt.
     std::fs::write(dir.0.join("config.toml"), "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"cmd /C type reply.json\"\n").unwrap();
     dir.reply(&json!([]));
-    assert_eq!(json_line(&dir.run(&["curate"], "").stdout)["chunks_sent"], 1);
+    assert_eq!(
+        json_line(&dir.run(&["curate"], "").stdout)["chunks_sent"],
+        1
+    );
 }
 
 #[test]
@@ -230,49 +352,153 @@ fn curation_refuses_to_run_inside_a_curation_session_and_rejects_bad_arguments()
     let dir = Dir::new("guard", "");
     dir.seed();
     dir.reply(&json!([]));
-    let mut child = dir.command(&["curate"]).env("MEMB_INTERNAL", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = dir
+        .command(&["curate"])
+        .env("MEMB_INTERNAL", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     let out = {
         let _ = child.stdin.take();
         child.wait_with_output().unwrap()
     };
     assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("inside a curation session"), "{}", text(&out.stderr));
-    assert_eq!(json_line(&dir.run(&["curate", "--dry-run"], "").stdout)["chunks_sent"], 1, "the guarded run staged nothing away");
-    for args in [&["curate", "--now"][..], &["proposals", "apply"], &["proposals", "apply", "0"], &["proposals", "--limit", "500"], &["proposals", "--status", "open"]] {
+    assert!(
+        text(&out.stderr).contains("inside a curation session"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(
+        json_line(&dir.run(&["curate", "--dry-run"], "").stdout)["chunks_sent"],
+        1,
+        "the guarded run staged nothing away"
+    );
+    for args in [
+        &["curate", "--now"][..],
+        &["proposals", "apply"],
+        &["proposals", "apply", "0"],
+        &["proposals", "--limit", "500"],
+        &["proposals", "--status", "open"],
+    ] {
         assert_eq!(dir.run(args, "").status.code(), Some(2), "{args:?}");
     }
-    assert_eq!(dir.run(&["proposals", "show", "9"], "").status.code(), Some(1));
+    assert_eq!(
+        dir.run(&["proposals", "show", "9"], "").status.code(),
+        Some(1)
+    );
 
     // The model command (MEMB_INTERNAL=1) cannot approve or reject proposals.
-    let topic = dir.store().remember(Draft { title: "T".into(), desc: "d".into(), form: Form::Topic, edges: vec![], properties: Default::default() }).unwrap().id;
+    let topic = dir
+        .store()
+        .remember(Draft {
+            title: "T".into(),
+            desc: "d".into(),
+            form: Form::Topic,
+            edges: vec![],
+            properties: Default::default(),
+        })
+        .unwrap()
+        .id;
     dir.reply(&json!([{"action":"KNOWLEDGE_UPSERT","title":"Guarded","desc":"Needs a human","parents":[topic],"source_chunks":[CHUNK]}]));
-    assert_eq!(json_line(&dir.run(&["curate"], "").stdout)["proposals"], json!([1]));
+    assert_eq!(
+        json_line(&dir.run(&["curate"], "").stdout)["proposals"],
+        json!([1])
+    );
     for verb in ["apply", "reject"] {
-        let mut child = dir.command(&["proposals", verb, "1"]).env("MEMB_INTERNAL", "1").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut child = dir
+            .command(&["proposals", verb, "1"])
+            .env("MEMB_INTERNAL", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
         let _ = child.stdin.take().unwrap().write_all(b"APPLY 1\n");
         let out = child.wait_with_output().unwrap();
         assert_eq!(out.status.code(), Some(1), "{verb}");
-        assert!(text(&out.stderr).contains("inside a curation session"), "{}", text(&out.stderr));
+        assert!(
+            text(&out.stderr).contains("inside a curation session"),
+            "{}",
+            text(&out.stderr)
+        );
     }
-    assert_eq!(json_line(text(&dir.run(&["proposals"], "").stdout).lines().next().unwrap().as_bytes())["status"], "pending");
-    assert!(dir.store().load_all_nodes().unwrap().values().all(|n| n.title != "Guarded"));
+    assert_eq!(
+        json_line(
+            text(&dir.run(&["proposals"], "").stdout)
+                .lines()
+                .next()
+                .unwrap()
+                .as_bytes()
+        )["status"],
+        "pending"
+    );
+    assert!(dir
+        .store()
+        .load_all_nodes()
+        .unwrap()
+        .values()
+        .all(|n| n.title != "Guarded"));
 
     // A full pending list stops a run before anything is sent, and the chunk stays staged.
     let store = dir.store();
-    let limits = ScrollLimits { max_messages: 10, retain_tail: 2, ..ScrollLimits::default() };
+    let limits = ScrollLimits {
+        max_messages: 10,
+        retain_tail: 2,
+        ..ScrollLimits::default()
+    };
     for i in 0..10 {
-        store.with_db(|db| memb_scroll::append_message_with(db, "sess2", "cc", Role::User, if i == 0 { "Remember that the gate must pass".to_string() } else { format!("another synthetic message {i}") }, true, &limits)).unwrap();
+        store
+            .with_db(|db| {
+                memb_scroll::append_message_with(
+                    db,
+                    "sess2",
+                    "cc",
+                    Role::User,
+                    if i == 0 {
+                        "Remember that the gate must pass".to_string()
+                    } else {
+                        format!("another synthetic message {i}")
+                    },
+                    true,
+                    &limits,
+                )
+            })
+            .unwrap();
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
     for _ in 0..memb_curator::ledger::MAX_PENDING - 1 {
-        store.with_db(|db| memb_curator::ledger::add(db, now, json!({"action":"DEFER"}), vec![])).unwrap();
+        store
+            .with_db(|db| memb_curator::ledger::add(db, now, json!({"action":"DEFER"}), vec![]))
+            .unwrap();
     }
     drop(store);
     let out = dir.run(&["curate"], "");
-    assert_eq!(out.status.code(), Some(1), "{} / {}", text(&out.stdout), text(&out.stderr));
-    assert!(text(&out.stderr).contains("too many pending proposals"), "{}", text(&out.stderr));
-    assert!(!text(&out.stderr).contains("sending"), "nothing may be sent");
-    assert_eq!(json_line(&dir.run(&["curate", "--dry-run"], "").stdout)["chunks_sent"], 1, "a dry run still reports, it sends nothing");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{} / {}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    assert!(
+        text(&out.stderr).contains("too many pending proposals"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(
+        !text(&out.stderr).contains("sending"),
+        "nothing may be sent"
+    );
+    assert_eq!(
+        json_line(&dir.run(&["curate", "--dry-run"], "").stdout)["chunks_sent"],
+        1,
+        "a dry run still reports, it sends nothing"
+    );
 }
 
 /// With an embedding backend configured, each summary also gets a vector tagged with the
@@ -312,41 +538,69 @@ fn summaries_get_an_embedding_tagged_with_the_model_identity() {
                     }
                 }
             }
-            seen.lock().unwrap().push(String::from_utf8_lossy(&request).into_owned());
+            seen.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&request).into_owned());
             let body = r#"{"embedding":[0.5,-0.25,0.125,1.0]}"#;
             let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         }
     });
-    let dir = Dir::new("embed", &format!("\n[embeddings]\nport = {port}\nmodel_id = \"synthetic-v1\"\n"));
+    let dir = Dir::new(
+        "embed",
+        &format!("\n[embeddings]\nport = {port}\nmodel_id = \"synthetic-v1\"\n"),
+    );
     dir.seed();
     dir.reply(&json!([]));
     let out = dir.run(&["curate"], "");
     assert!(out.status.success(), "{}", text(&out.stderr));
     let summary = json_line(&out.stdout);
-    assert_eq!((summary["summarized"].clone(), summary["embedded"].clone()), (json!(1), json!(1)));
-    let chunk = dir.store().with_db(|db| memb_scroll::read_chunk(db, CHUNK, 0, 1)).unwrap().unwrap();
+    assert_eq!(
+        (summary["summarized"].clone(), summary["embedded"].clone()),
+        (json!(1), json!(1))
+    );
+    let chunk = dir
+        .store()
+        .with_db(|db| memb_scroll::read_chunk(db, CHUNK, 0, 1))
+        .unwrap()
+        .unwrap();
     assert_eq!(chunk["session_id"], "sess1");
     let stored = dir
         .store()
         .with_db(|db| {
             let r = db.begin_read().map_err(|e| e.to_string())?;
-            let t = r.open_table(memb_scroll::CHUNKS_TABLE).map_err(|e| e.to_string())?;
-            let raw = t.get(CHUNK).map_err(|e| e.to_string())?.ok_or("missing")?.value().to_vec();
+            let t = r
+                .open_table(memb_scroll::CHUNKS_TABLE)
+                .map_err(|e| e.to_string())?;
+            let raw = t
+                .get(CHUNK)
+                .map_err(|e| e.to_string())?
+                .ok_or("missing")?
+                .value()
+                .to_vec();
             serde_json::from_slice::<memb_scroll::ScrollChunk>(&raw).map_err(|e| e.to_string())
         })
         .unwrap();
     let vector = stored.summary_vec.expect("the summary has a vector");
-    assert_eq!((vector.model.as_str(), vector.data.len()), ("synthetic-v1|prompt:gemma-v1", 4));
+    assert_eq!(
+        (vector.model.as_str(), vector.data.len()),
+        ("synthetic-v1|prompt:gemma-v1", 4)
+    );
     // Only the summary was sent for embedding, not the conversation text.
     let sent = bodies.lock().unwrap().join("\n");
     assert!(sent.contains("A synthetic summary bullet"), "{sent}");
-    assert!(!sent.contains("synthetic message"), "chunk text must not reach the embedding service: {sent}");
+    assert!(
+        !sent.contains("synthetic message"),
+        "chunk text must not reach the embedding service: {sent}"
+    );
     // Nothing is left to embed: a second run asks the service only for the tiny probe that
     // names the model identity, never for the summary or the conversation again.
     let before = bodies.lock().unwrap().len();
     dir.run(&["curate"], "");
     let later = bodies.lock().unwrap()[before..].join("\n");
-    assert!(!later.contains("A synthetic summary bullet") && !later.contains("synthetic message"), "{later}");
+    assert!(
+        !later.contains("A synthetic summary bullet") && !later.contains("synthetic message"),
+        "{later}"
+    );
 }
 
 /// Layer 2 end to end with no model for the linking: two sessions' chunks get the same
@@ -387,16 +641,41 @@ fn linked_chunks_form_one_packet_that_is_judged_only_once() {
             let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         }
     });
-    let dir = Dir::new("link", &format!("\n[embeddings]\nport = {port}\nmodel_id = \"synthetic-v1\"\n"));
+    let dir = Dir::new(
+        "link",
+        &format!("\n[embeddings]\nport = {port}\nmodel_id = \"synthetic-v1\"\n"),
+    );
     let topic = dir.seed();
     // An existing knowledge node, and a second session's chunk (no directive in it).
     let store = dir.store();
     store
-        .remember(Draft { title: "Release gate".into(), desc: "The gate runs before tagging".into(), form: Form::Fact, edges: memb_core::edges_to(&[topic]), properties: Default::default() })
+        .remember(Draft {
+            title: "Release gate".into(),
+            desc: "The gate runs before tagging".into(),
+            form: Form::Fact,
+            edges: memb_core::edges_to(&[topic]),
+            properties: Default::default(),
+        })
         .unwrap();
-    let limits = ScrollLimits { max_messages: 10, retain_tail: 2, ..ScrollLimits::default() };
+    let limits = ScrollLimits {
+        max_messages: 10,
+        retain_tail: 2,
+        ..ScrollLimits::default()
+    };
     for i in 0..10 {
-        store.with_db(|db| memb_scroll::append_message_with(db, "sess2", "cc", Role::User, format!("plain chatter {i}"), true, &limits)).unwrap();
+        store
+            .with_db(|db| {
+                memb_scroll::append_message_with(
+                    db,
+                    "sess2",
+                    "cc",
+                    Role::User,
+                    format!("plain chatter {i}"),
+                    true,
+                    &limits,
+                )
+            })
+            .unwrap();
     }
     drop(store);
     // The model defers: no proposals (the reply also answers the summary requests).
@@ -405,21 +684,55 @@ fn linked_chunks_form_one_packet_that_is_judged_only_once() {
     let first = dir.run(&["curate"], "");
     assert!(first.status.success(), "{}", text(&first.stderr));
     let summary = json_line(&first.stdout);
-    assert_eq!((summary["summarized"].clone(), summary["embedded"].clone()), (json!(2), json!(2)));
-    assert_eq!((summary["chunk_links"].clone(), summary["node_links"].clone()), (json!(1), json!(2)), "one chunk-chunk link, each chunk linked to the knowledge node");
-    assert_eq!((summary["packets"].clone(), summary["chunks_sent"].clone()), (json!(1), json!(2)), "both sessions in one packet");
-    assert!(text(&first.stderr).contains("sending 1 evidence packet(s) with 2 chunk(s)"), "{}", text(&first.stderr));
+    assert_eq!(
+        (summary["summarized"].clone(), summary["embedded"].clone()),
+        (json!(2), json!(2))
+    );
+    assert_eq!(
+        (
+            summary["chunk_links"].clone(),
+            summary["node_links"].clone()
+        ),
+        (json!(1), json!(2)),
+        "one chunk-chunk link, each chunk linked to the knowledge node"
+    );
+    assert_eq!(
+        (summary["packets"].clone(), summary["chunks_sent"].clone()),
+        (json!(1), json!(2)),
+        "both sessions in one packet"
+    );
+    assert!(
+        text(&first.stderr).contains("sending 1 evidence packet(s) with 2 chunk(s)"),
+        "{}",
+        text(&first.stderr)
+    );
     assert_eq!(summary["proposals"], json!([]));
     // Deferred, not curated: both chunks stay staged until the staging limit.
-    let staged = || dir.store().with_db(|db| memb_scroll::list_staged_chunks(db, 10)).unwrap().len();
+    let staged = || {
+        dir.store()
+            .with_db(|db| memb_scroll::list_staged_chunks(db, 10))
+            .unwrap()
+            .len()
+    };
     assert_eq!(staged(), 2);
 
     // The same packet is not sent again: no model call, nothing new.
     let second = dir.run(&["curate"], "");
     assert!(second.status.success(), "{}", text(&second.stderr));
     let again = json_line(&second.stdout);
-    assert_eq!((again["packets"].clone(), again["packets_already_judged"].clone(), again["chunks_sent"].clone()), (json!(0), json!(1), json!(0)));
-    assert!(!text(&second.stderr).contains("sending"), "{}", text(&second.stderr));
+    assert_eq!(
+        (
+            again["packets"].clone(),
+            again["packets_already_judged"].clone(),
+            again["chunks_sent"].clone()
+        ),
+        (json!(0), json!(1), json!(0))
+    );
+    assert!(
+        !text(&second.stderr).contains("sending"),
+        "{}",
+        text(&second.stderr)
+    );
     assert_eq!(staged(), 2, "deferred chunks stay staged");
 }
 
@@ -437,23 +750,52 @@ fn auto_apply_applies_within_limits_and_every_edit_can_be_rolled_back_by_proposa
     let summary = json_line(&out.stdout);
     assert_eq!(summary["proposals"], json!([1, 2, 3]));
     assert_eq!(summary["auto_applied"], json!([1, 2]));
-    assert_eq!(summary["held_for_review"], 1, "the third edit is over curator.max_auto_edits");
-    assert!(text(&out.stderr).contains("auto-applied 2"), "{}", text(&out.stderr));
+    assert_eq!(
+        summary["held_for_review"], 1,
+        "the third edit is over curator.max_auto_edits"
+    );
+    assert!(
+        text(&out.stderr).contains("auto-applied 2"),
+        "{}",
+        text(&out.stderr)
+    );
     let nodes = dir.store().load_all_nodes().unwrap();
     assert_eq!(nodes.len(), 2);
-    let created = nodes.values().find(|n| n.title == "Release checklist").unwrap();
-    assert_eq!(created.properties["source_chunks"][0]["chunk_id"], CHUNK, "provenance is stamped on automatic edits too");
+    let created = nodes
+        .values()
+        .find(|n| n.title == "Release checklist")
+        .unwrap();
+    assert_eq!(
+        created.properties["source_chunks"][0]["chunk_id"], CHUNK,
+        "provenance is stamped on automatic edits too"
+    );
     assert_eq!(nodes[&topic].desc, "How releases are cut and verified");
     let statuses: Vec<String> = text(&dir.run(&["proposals"], "").stdout)
         .lines()
-        .map(|l| serde_json::from_str::<Value>(l).unwrap()["status"].as_str().unwrap().to_string())
+        .map(|l| {
+            serde_json::from_str::<Value>(l).unwrap()["status"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
         .collect();
     assert_eq!(statuses, ["pending", "applied", "applied"]);
 
     // The audit list shows what memb did by itself, with the revisions written.
-    let audit: Vec<Value> = text(&dir.run(&["proposals", "audit"], "").stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    assert_eq!(audit.iter().map(|r| r["id"].as_u64().unwrap()).collect::<Vec<_>>(), [2, 1]);
-    assert!(audit.iter().all(|r| !r["revisions"].as_array().unwrap().is_empty()));
+    let audit: Vec<Value> = text(&dir.run(&["proposals", "audit"], "").stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        audit
+            .iter()
+            .map(|r| r["id"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [2, 1]
+    );
+    assert!(audit
+        .iter()
+        .all(|r| !r["revisions"].as_array().unwrap().is_empty()));
 
     // Rollback needs the typed confirmation, then reverses the edit.
     let out = dir.run(&["proposals", "rollback", "1"], "yes\n");
@@ -462,18 +804,40 @@ fn auto_apply_applies_within_limits_and_every_edit_can_be_rolled_back_by_proposa
     let out = dir.run(&["proposals", "rollback", "1"], "ROLLBACK 1\n");
     assert!(out.status.success(), "{}", text(&out.stderr));
     let after = dir.store().load_all_nodes().unwrap();
-    assert_eq!(after.values().find(|n| n.title == "Release checklist").unwrap().status, memb_core::NodeStatus::Retracted);
-    assert!(dir.run(&["proposals", "rollback", "1"], "ROLLBACK 1\n").status.code() == Some(1), "only once");
+    assert_eq!(
+        after
+            .values()
+            .find(|n| n.title == "Release checklist")
+            .unwrap()
+            .status,
+        memb_core::NodeStatus::Retracted
+    );
+    assert!(
+        dir.run(&["proposals", "rollback", "1"], "ROLLBACK 1\n")
+            .status
+            .code()
+            == Some(1),
+        "only once"
+    );
     // Undoing the update restores the earlier text.
-    assert!(dir.run(&["proposals", "rollback", "2"], "ROLLBACK 2\n").status.success());
-    assert_eq!(dir.store().inspect(topic).unwrap().unwrap().desc, "How releases are cut");
+    assert!(dir
+        .run(&["proposals", "rollback", "2"], "ROLLBACK 2\n")
+        .status
+        .success());
+    assert_eq!(
+        dir.store().inspect(topic).unwrap().unwrap().desc,
+        "How releases are cut"
+    );
     let statuses: Vec<String> = text(&dir.run(&["proposals", "--status", "rolledback"], "").stdout)
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).unwrap()["id"].to_string())
         .collect();
     assert_eq!(statuses, ["2", "1"]);
     // The held proposal still follows the manual path.
-    assert!(dir.run(&["proposals", "apply", "3"], "APPLY 3\n").status.success());
+    assert!(dir
+        .run(&["proposals", "apply", "3"], "APPLY 3\n")
+        .status
+        .success());
 }
 
 #[test]
@@ -481,8 +845,24 @@ fn the_kill_switch_and_cascade_rule_hold_back_automatic_edits() {
     let dir = Dir::new("rails", "auto_apply = true\n");
     let topic = dir.seed();
     let store = dir.store();
-    let know = store.remember(Draft { title: "Gate".into(), desc: "The gate".into(), form: Form::Fact, edges: memb_core::edges_to(&[topic]), properties: Default::default() }).unwrap();
-    let claim = store.remember(Draft { title: "Gate is strict".into(), desc: "It fails on warnings".into(), form: Form::Claim, edges: memb_core::edges_to(&[know.id]), properties: Default::default() }).unwrap();
+    let know = store
+        .remember(Draft {
+            title: "Gate".into(),
+            desc: "The gate".into(),
+            form: Form::Fact,
+            edges: memb_core::edges_to(&[topic]),
+            properties: Default::default(),
+        })
+        .unwrap();
+    let claim = store
+        .remember(Draft {
+            title: "Gate is strict".into(),
+            desc: "It fails on warnings".into(),
+            form: Form::Claim,
+            edges: memb_core::edges_to(&[know.id]),
+            properties: Default::default(),
+        })
+        .unwrap();
     drop(store);
     dir.reply(&json!([
         {"action":"RETRACT","id":know.id,"source_chunks":[CHUNK]},
@@ -491,18 +871,57 @@ fn the_kill_switch_and_cascade_rule_hold_back_automatic_edits() {
     // Paused: nothing is applied, both stay pending.
     assert!(dir.run(&["proposals", "pause"], "").status.success());
     let summary = json_line(&dir.run(&["curate"], "").stdout);
-    assert_eq!((summary["auto_applied"].clone(), summary["held_for_review"].clone()), (json!([]), json!(2)));
-    assert_eq!(dir.store().load_all_nodes().unwrap().values().filter(|n| n.status == memb_core::NodeStatus::Active).count(), 3);
+    assert_eq!(
+        (
+            summary["auto_applied"].clone(),
+            summary["held_for_review"].clone()
+        ),
+        (json!([]), json!(2))
+    );
+    assert_eq!(
+        dir.store()
+            .load_all_nodes()
+            .unwrap()
+            .values()
+            .filter(|n| n.status == memb_core::NodeStatus::Active)
+            .count(),
+        3
+    );
     assert!(dir.run(&["proposals", "resume"], "").status.success());
     // The model cannot flip the switch from inside a curation session.
-    let inside = dir.command(&["proposals", "pause"]).env("MEMB_INTERNAL", "1").stdin(Stdio::null()).output().unwrap();
+    let inside = dir
+        .command(&["proposals", "pause"])
+        .env("MEMB_INTERNAL", "1")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
     assert_eq!(inside.status.code(), Some(1));
     // Resumed, a second run (new evidence) applies the claim retraction but holds the cascade.
     let store = dir.store();
-    let limits = ScrollLimits { max_messages: 10, retain_tail: 2, ..ScrollLimits::default() };
+    let limits = ScrollLimits {
+        max_messages: 10,
+        retain_tail: 2,
+        ..ScrollLimits::default()
+    };
     for i in 0..10 {
-        let first = if i == 0 { "Remember that the gate must stay strict".to_string() } else { format!("another message {i}") };
-        store.with_db(|db| memb_scroll::append_message_with(db, "sess2", "cc", Role::User, first, true, &limits)).unwrap();
+        let first = if i == 0 {
+            "Remember that the gate must stay strict".to_string()
+        } else {
+            format!("another message {i}")
+        };
+        store
+            .with_db(|db| {
+                memb_scroll::append_message_with(
+                    db,
+                    "sess2",
+                    "cc",
+                    Role::User,
+                    first,
+                    true,
+                    &limits,
+                )
+            })
+            .unwrap();
     }
     drop(store);
     dir.reply(&json!([
@@ -510,7 +929,10 @@ fn the_kill_switch_and_cascade_rule_hold_back_automatic_edits() {
         {"action":"RETRACT","id":claim.id,"source_chunks":["chk_sess2_0000"]}
     ]));
     let summary = json_line(&dir.run(&["curate"], "").stdout);
-    assert_eq!(summary["held_for_review"], 1, "retracting a node that has active claims is a cascade: {summary}");
+    assert_eq!(
+        summary["held_for_review"], 1,
+        "retracting a node that has active claims is a cascade: {summary}"
+    );
     assert_eq!(summary["auto_applied"].as_array().unwrap().len(), 1);
     let nodes = dir.store().load_all_nodes().unwrap();
     assert_eq!(nodes[&claim.id].status, memb_core::NodeStatus::Retracted);
@@ -533,18 +955,40 @@ fn real_codex_summarizes_and_proposes_through_memb_curate() {
     .unwrap();
     let started = std::time::Instant::now();
     let out = dir.run(&["curate"], "");
-    println!("elapsed: {:?}\nstderr: {}\nstdout: {}", started.elapsed(), text(&out.stderr), text(&out.stdout));
+    println!(
+        "elapsed: {:?}\nstderr: {}\nstdout: {}",
+        started.elapsed(),
+        text(&out.stderr),
+        text(&out.stdout)
+    );
     assert!(out.status.success(), "{}", text(&out.stderr));
     let summary = json_line(&out.stdout);
-    assert_eq!(summary["summarized"], 1, "the summary reply parsed: {summary}");
+    assert_eq!(
+        summary["summarized"], 1,
+        "the summary reply parsed: {summary}"
+    );
     assert_eq!(summary["packets"], 1);
-    let chunk = dir.store().with_db(|db| memb_scroll::list_unembedded_chunks(db, 10)).unwrap();
-    println!("summary: {:?} explicit_signal: {:?}", chunk[0].summary, chunk[0].explicit_signal);
-    assert_eq!(chunk[0].explicit_signal, Some(true), "the chunk starts with 'From now on, always ...'");
+    let chunk = dir
+        .store()
+        .with_db(|db| memb_scroll::list_unembedded_chunks(db, 10))
+        .unwrap();
+    println!(
+        "summary: {:?} explicit_signal: {:?}",
+        chunk[0].summary, chunk[0].explicit_signal
+    );
+    assert_eq!(
+        chunk[0].explicit_signal,
+        Some(true),
+        "the chunk starts with 'From now on, always ...'"
+    );
     for row in text(&dir.run(&["proposals"], "").stdout).lines() {
         println!("proposal: {row}");
     }
-    assert_eq!(dir.store().load_all_nodes().unwrap().len(), 1, "curation changed no node");
+    assert_eq!(
+        dir.store().load_all_nodes().unwrap().len(),
+        1,
+        "curation changed no node"
+    );
     let _ = topic;
 }
 
@@ -566,14 +1010,34 @@ fn real_agy_defers_a_throwaway_fact_and_proposes_a_durable_one() {
             properties: Default::default(),
         })
         .unwrap();
-    std::fs::write(dir.0.join("config.toml"), "[scroll]\nmax_messages = 10\nretain_tail = 2\n").unwrap();
-    let limits = ScrollLimits { max_messages: 10, retain_tail: 2, ..ScrollLimits::default() };
+    std::fs::write(
+        dir.0.join("config.toml"),
+        "[scroll]\nmax_messages = 10\nretain_tail = 2\n",
+    )
+    .unwrap();
+    let limits = ScrollLimits {
+        max_messages: 10,
+        retain_tail: 2,
+        ..ScrollLimits::default()
+    };
     let fill = |session: &str, first: &str, rest: &[&str]| {
         for i in 0..10 {
-            let role = if i % 2 == 0 { Role::User } else { Role::Assistant };
-            let content = if i == 0 { first.to_string() } else { rest[(i - 1) % rest.len()].to_string() };
+            let role = if i % 2 == 0 {
+                Role::User
+            } else {
+                Role::Assistant
+            };
+            let content = if i == 0 {
+                first.to_string()
+            } else {
+                rest[(i - 1) % rest.len()].to_string()
+            };
             store
-                .with_db(|db| memb_scroll::append_message_with(db, session, "cc", role, content, true, &limits))
+                .with_db(|db| {
+                    memb_scroll::append_message_with(
+                        db, session, "cc", role, content, true, &limits,
+                    )
+                })
                 .unwrap();
         }
     };
@@ -597,20 +1061,46 @@ fn real_agy_defers_a_throwaway_fact_and_proposes_a_durable_one() {
     );
     let started = std::time::Instant::now();
     let out = dir.run(&["curate"], "");
-    println!("elapsed: {:?}\nstderr: {}\nstdout: {}", started.elapsed(), text(&out.stderr), text(&out.stdout));
+    println!(
+        "elapsed: {:?}\nstderr: {}\nstdout: {}",
+        started.elapsed(),
+        text(&out.stderr),
+        text(&out.stdout)
+    );
     assert!(out.status.success(), "{}", text(&out.stderr));
     let summary = json_line(&out.stdout);
-    assert_eq!(summary["packets"], 2, "both chunks must reach the model, or the gate is not exercised: {summary}");
+    assert_eq!(
+        summary["packets"], 2,
+        "both chunks must reach the model, or the gate is not exercised: {summary}"
+    );
     // A scratch proposal dropped as invalid would also count as "none": nothing may be skipped.
     assert_eq!(summary["skipped"], 0, "{summary}");
     let pending = dir
         .store()
-        .with_db(|db| memb_curator::ledger::list(db, Some(&memb_curator::ledger::Status::Pending), 50))
+        .with_db(|db| {
+            memb_curator::ledger::list(db, Some(&memb_curator::ledger::Status::Pending), 50)
+        })
         .unwrap();
-    let cites = |session: &str| pending.iter().filter(|p| p.sources.iter().any(|(s, _)| s == session)).count();
-    println!("proposals citing the durable chunk: {}, the scratch chunk: {}", cites("durable"), cites("scratch"));
-    assert!(cites("durable") >= 1, "a durable release policy should be proposed: {pending:?}");
-    assert_eq!(cites("scratch"), 0, "a throwaway test value must be deferred: {pending:?}");
+    let cites = |session: &str| {
+        pending
+            .iter()
+            .filter(|p| p.sources.iter().any(|(s, _)| s == session))
+            .count()
+    };
+    println!(
+        "proposals citing the durable chunk: {}, the scratch chunk: {}",
+        cites("durable"),
+        cites("scratch")
+    );
+    assert!(
+        cites("durable") >= 1,
+        "a durable release policy should be proposed: {pending:?}"
+    );
+    assert_eq!(
+        cites("scratch"),
+        0,
+        "a throwaway test value must be deferred: {pending:?}"
+    );
 }
 
 /// The real run with the shipped defaults: agy (gemini-4-hydrogen-medium) first, Codex as
@@ -620,17 +1110,39 @@ fn real_agy_defers_a_throwaway_fact_and_proposes_a_durable_one() {
 fn real_agy_summarizes_and_proposes_through_memb_curate() {
     let dir = Dir::new("realagy", "");
     let topic = dir.seed();
-    std::fs::write(dir.0.join("config.toml"), "[scroll]\nmax_messages = 10\nretain_tail = 2\n").unwrap();
+    std::fs::write(
+        dir.0.join("config.toml"),
+        "[scroll]\nmax_messages = 10\nretain_tail = 2\n",
+    )
+    .unwrap();
     let started = std::time::Instant::now();
     let out = dir.run(&["curate"], "");
-    println!("elapsed: {:?}\nstderr: {}\nstdout: {}", started.elapsed(), text(&out.stderr), text(&out.stdout));
+    println!(
+        "elapsed: {:?}\nstderr: {}\nstdout: {}",
+        started.elapsed(),
+        text(&out.stderr),
+        text(&out.stdout)
+    );
     assert!(out.status.success(), "{}", text(&out.stderr));
     let summary = json_line(&out.stdout);
-    assert_eq!(summary["summarized"], 1, "the summary reply parsed: {summary}");
+    assert_eq!(
+        summary["summarized"], 1,
+        "the summary reply parsed: {summary}"
+    );
     assert_eq!(summary["packets"], 1);
-    let chunk = dir.store().with_db(|db| memb_scroll::list_unembedded_chunks(db, 10)).unwrap();
-    println!("summary: {:?} explicit_signal: {:?}", chunk[0].summary, chunk[0].explicit_signal);
+    let chunk = dir
+        .store()
+        .with_db(|db| memb_scroll::list_unembedded_chunks(db, 10))
+        .unwrap();
+    println!(
+        "summary: {:?} explicit_signal: {:?}",
+        chunk[0].summary, chunk[0].explicit_signal
+    );
     assert_eq!(chunk[0].explicit_signal, Some(true));
-    assert_eq!(dir.store().load_all_nodes().unwrap().len(), 1, "curation changed no node");
+    assert_eq!(
+        dir.store().load_all_nodes().unwrap().len(),
+        1,
+        "curation changed no node"
+    );
     let _ = topic;
 }

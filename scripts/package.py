@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -26,8 +27,16 @@ def check_versions():
     return version
 
 
+def check_binary(version, path=None):
+    """The release program must report the workspace version, or a stale build gets packed."""
+    path = path or ROOT / "target/release/memb.exe"
+    reported = subprocess.run([str(path), "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
+    if reported != f"memb {version}":
+        raise ValueError(f"{path} reports '{reported}', expected 'memb {version}': rebuild with cargo build --release --locked")
+
+
 def main():
-    check_versions()
+    check_binary(check_versions())
     exe = (ROOT / "target/release/memb.exe").read_bytes()
     if not exe.startswith(b"MZ"):
         raise ValueError("expected a Windows executable")

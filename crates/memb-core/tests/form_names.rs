@@ -22,12 +22,28 @@ fn a_custom_name_follows_the_form_name_rule_and_never_shadows_a_built_in() {
         assert!(!f.is_builtin());
         assert_eq!(f.name(), good);
     }
-    for bad in ["", "Decision", "2d", "-d", "_d", "a b", "a/b", "a.b", "d\u{e9}", &"a".repeat(33)] {
+    for bad in [
+        "",
+        "Decision",
+        "2d",
+        "-d",
+        "_d",
+        "a b",
+        "a/b",
+        "a.b",
+        "d\u{e9}",
+        &"a".repeat(33),
+    ] {
         assert!(!is_form_name(bad), "{bad:?}");
         assert!(Form::from_name(bad).is_err(), "{bad:?}");
     }
     // The reserved names are the built-ins, never a custom form.
-    assert!(CustomForm::new("topic").is_err() && CustomForm::new("fact").is_err() && CustomForm::new("claim").is_err() && CustomForm::new("knowledge").is_err());
+    assert!(
+        CustomForm::new("topic").is_err()
+            && CustomForm::new("fact").is_err()
+            && CustomForm::new("claim").is_err()
+            && CustomForm::new("knowledge").is_err()
+    );
 }
 
 #[test]
@@ -42,9 +58,17 @@ fn custom_forms_are_copy_equal_by_name_and_serialize_as_their_name() {
     assert_eq!(copy, a);
     assert_eq!(serde_json::to_string(&a).unwrap(), "\"decision\"");
     assert_eq!(serde_json::from_str::<Form>("\"decision\"").unwrap(), a);
-    assert_eq!(serde_json::from_str::<Form>("\"knowledge\"").unwrap(), Form::Fact);
+    assert_eq!(
+        serde_json::from_str::<Form>("\"knowledge\"").unwrap(),
+        Form::Fact
+    );
     assert_eq!(serde_json::to_string(&Form::Fact).unwrap(), "\"fact\"");
-    let err = serde_json::from_str::<Form>("\"Not A Name\"").unwrap_err().to_string();
-    assert!(err.contains("unknown form") && !err.contains("Not A Name"), "{err}");
+    let err = serde_json::from_str::<Form>("\"Not A Name\"")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("unknown form") && !err.contains("Not A Name"),
+        "{err}"
+    );
     assert!(serde_json::from_str::<Form>("7").is_err());
 }

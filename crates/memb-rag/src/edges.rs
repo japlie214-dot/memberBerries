@@ -42,12 +42,20 @@ pub struct EdgeSearch {
 impl EdgeSearch {
     /// Everything off: the search as it was before T067.
     pub const fn off() -> Self {
-        EdgeSearch { boost: 0.0, fill: 0.0, text: false }
+        EdgeSearch {
+            boost: 0.0,
+            fill: 0.0,
+            text: false,
+        }
     }
 
     /// The defaults the spike recommended.
     pub const fn recommended() -> Self {
-        EdgeSearch { boost: DEFAULT_EDGE_BOOST, fill: DEFAULT_EDGE_FILL, text: true }
+        EdgeSearch {
+            boost: DEFAULT_EDGE_BOOST,
+            fill: DEFAULT_EDGE_FILL,
+            text: true,
+        }
     }
 
     /// From `MEMB_RETRIEVAL_EDGE_BOOST`, `MEMB_RETRIEVAL_EDGE_FILL` and `MEMB_RETRIEVAL_EDGE_TEXT`
@@ -61,11 +69,18 @@ impl EdgeSearch {
                 .filter(|w| w.is_finite() && (0.0..=1.0).contains(w))
                 .unwrap_or(default)
         };
-        let text = match std::env::var("MEMB_RETRIEVAL_EDGE_TEXT").ok().as_deref().map(str::trim) {
-            Some("0") | Some("false") => false,
-            _ => true,
-        };
-        EdgeSearch { boost: weight("MEMB_RETRIEVAL_EDGE_BOOST", DEFAULT_EDGE_BOOST), fill: weight("MEMB_RETRIEVAL_EDGE_FILL", DEFAULT_EDGE_FILL), text }
+        let text = !matches!(
+            std::env::var("MEMB_RETRIEVAL_EDGE_TEXT")
+                .ok()
+                .as_deref()
+                .map(str::trim),
+            Some("0") | Some("false")
+        );
+        EdgeSearch {
+            boost: weight("MEMB_RETRIEVAL_EDGE_BOOST", DEFAULT_EDGE_BOOST),
+            fill: weight("MEMB_RETRIEVAL_EDGE_FILL", DEFAULT_EDGE_FILL),
+            text,
+        }
     }
 
     /// Whether any ranking layer is on.
@@ -181,7 +196,9 @@ pub fn edge_mentions(all: &BTreeMap<u64, Node>, node: &Node) -> Vec<String> {
         if !matches!(edge.dir, EdgeDir::Out | EdgeDir::Both) {
             continue;
         }
-        let Some(peer) = all.get(&edge.to).filter(|p| p.status == NodeStatus::Active) else { continue };
+        let Some(peer) = all.get(&edge.to).filter(|p| p.status == NodeStatus::Active) else {
+            continue;
+        };
         parts.push(format!("{} {}", edge.label, peer.title));
         if parts.len() >= MAX_MENTIONS {
             break;
@@ -284,7 +301,12 @@ pub fn compose(max_total: usize, parts: &[&[u64]]) -> Vec<u64> {
 pub fn claim_parents(all: &BTreeMap<u64, Node>, seeds: &[u64]) -> Vec<u64> {
     let mut out = Vec::new();
     for id in seeds {
-        let Some(n) = all.get(id).filter(|n| n.status == NodeStatus::Active && n.form == Form::Claim) else { continue };
+        let Some(n) = all
+            .get(id)
+            .filter(|n| n.status == NodeStatus::Active && n.form == Form::Claim)
+        else {
+            continue;
+        };
         for p in n.parent_ids() {
             if all.get(&p).is_some_and(|x| x.status == NodeStatus::Active) && !out.contains(&p) {
                 out.push(p);
@@ -321,9 +343,17 @@ pub struct Caps {
 pub fn claims_left_out(all: &BTreeMap<u64, Node>, seeds: &[u64], listed: &[u64]) -> bool {
     seeds
         .iter()
-        .filter(|id| all.get(*id).is_some_and(|n| n.status == NodeStatus::Active && n.form == Form::Fact))
+        .filter(|id| {
+            all.get(*id)
+                .is_some_and(|n| n.status == NodeStatus::Active && n.form == Form::Fact)
+        })
         .any(|fact| {
-            all.values().any(|c| c.status == NodeStatus::Active && c.form == Form::Claim && c.has_edge_to(*fact) && !listed.contains(&c.id))
+            all.values().any(|c| {
+                c.status == NodeStatus::Active
+                    && c.form == Form::Claim
+                    && c.has_edge_to(*fact)
+                    && !listed.contains(&c.id)
+            })
         })
 }
 
@@ -336,13 +366,19 @@ pub fn select_report(
     top_k: usize,
 ) -> (Vec<Node>, Caps) {
     let max_total = 8.max(top_k);
-    let order = if es.boost > 0.0 { boosted(base, adj, es.boost) } else { rank(base) };
+    let order = if es.boost > 0.0 {
+        boosted(base, adj, es.boost)
+    } else {
+        rank(base)
+    };
     let seeds: Vec<u64> = order.iter().take(top_k).map(|(id, _)| *id).collect();
     if es.fill <= 0.0 {
         let nodes = Store::expand_in(all, &seeds, max_total);
         let listed: Vec<u64> = nodes.iter().map(|n| n.id).collect();
         let caps = Caps {
-            edges: claim_parents(all, &seeds).iter().any(|p| !listed.contains(p)),
+            edges: claim_parents(all, &seeds)
+                .iter()
+                .any(|p| !listed.contains(p)),
             claims: claims_left_out(all, &seeds, &listed),
         };
         return (nodes, caps);
@@ -352,15 +388,26 @@ pub fn select_report(
     // Today's expansion of the seeds, without the seeds and the parents: the claims of fact seeds.
     let expansion = Store::expand_in(all, &seeds, usize::MAX);
     let seed_set: BTreeSet<u64> = seeds.iter().copied().collect();
-    let children: Vec<u64> = expansion.iter().map(|n| n.id).filter(|id| !seed_set.contains(id) && !parents.contains(id)).collect();
+    let children: Vec<u64> = expansion
+        .iter()
+        .map(|n| n.id)
+        .filter(|id| !seed_set.contains(id) && !parents.contains(id))
+        .collect();
     let ids = compose(max_total, &[&seeds, &parents, &extras, &children]);
     let nodes = Store::expand_in(all, &ids, ids.len());
     let listed: Vec<u64> = nodes.iter().map(|n| n.id).collect();
     // The nodes an edge reached from a candidate (not candidates themselves) and the parent facts
     // of the claim seeds: any that did not fit.
-    let reached: Vec<u64> = base.keys().flat_map(|id| adj.neighbours(*id)).filter(|p| !base.contains_key(p)).collect();
+    let reached: Vec<u64> = base
+        .keys()
+        .flat_map(|id| adj.neighbours(*id))
+        .filter(|p| !base.contains_key(p))
+        .collect();
     let caps = Caps {
-        edges: parents.iter().chain(reached.iter()).any(|id| !listed.contains(id)),
+        edges: parents
+            .iter()
+            .chain(reached.iter())
+            .any(|id| !listed.contains(id)),
         claims: claims_left_out(all, &seeds, &listed),
     };
     (nodes, caps)
@@ -388,7 +435,11 @@ mod tests {
         }
     }
     fn out(to: u64, label: &str) -> Edge {
-        Edge { to, label: label.into(), dir: EdgeDir::Out }
+        Edge {
+            to,
+            label: label.into(),
+            dir: EdgeDir::Out,
+        }
     }
 
     fn graph() -> BTreeMap<u64, Node> {
@@ -396,8 +447,18 @@ mod tests {
         [
             node(1, "Storage", Form::Topic, vec![]),
             node(2, "Redb is the store", Form::Fact, vec![out(1, "about")]),
-            node(3, "One writer at a time", Form::Fact, vec![out(1, "about"), out(6, "needs")]),
-            node(4, "Benchmarked in March", Form::Claim, vec![out(2, "cites")]),
+            node(
+                3,
+                "One writer at a time",
+                Form::Fact,
+                vec![out(1, "about"), out(6, "needs")],
+            ),
+            node(
+                4,
+                "Benchmarked in March",
+                Form::Claim,
+                vec![out(2, "cites")],
+            ),
             node(5, "Lock held by daemon", Form::Claim, vec![out(3, "cites")]),
             node(6, "Quorum rule", Form::Fact, vec![out(1, "about")]),
         ]
@@ -413,23 +474,46 @@ mod tests {
         let base: BTreeMap<u64, f64> = [(4, 1.0), (1, 0.5)].into_iter().collect();
         let ranked = boosted(&base, &adj, 0.3);
         let score = |id: u64| ranked.iter().find(|(i, _)| *i == id).map(|(_, s)| *s);
-        assert!((score(2).unwrap() - 0.3).abs() < 1e-9, "claim 4 points at fact 2 and passes 0.3 of 1.0: {ranked:?}");
-        assert!((score(1).unwrap() - 0.5).abs() < 1e-9, "the topic is pointed at, not pointing: it gets nothing from fact 2 or claim 4");
+        assert!(
+            (score(2).unwrap() - 0.3).abs() < 1e-9,
+            "claim 4 points at fact 2 and passes 0.3 of 1.0: {ranked:?}"
+        );
+        assert!(
+            (score(1).unwrap() - 0.5).abs() < 1e-9,
+            "the topic is pointed at, not pointing: it gets nothing from fact 2 or claim 4"
+        );
         assert_eq!(ranked[0].0, 4);
         // Against the arrow would have lifted the claim from the fact: the claim must not gain.
         let base: BTreeMap<u64, f64> = [(2, 1.0), (4, 0.4)].into_iter().collect();
         let ranked = boosted(&base, &adj, 0.3);
-        assert!((ranked.iter().find(|(i, _)| *i == 4).unwrap().1 - 0.4).abs() < 1e-9, "a fact does not pass score to the claims that cite it");
+        assert!(
+            (ranked.iter().find(|(i, _)| *i == 4).unwrap().1 - 0.4).abs() < 1e-9,
+            "a fact does not pass score to the claims that cite it"
+        );
     }
 
     #[test]
     fn two_way_edges_pass_score_both_ways_and_in_edges_are_the_target_pointing_at_the_node() {
         let mut all = graph();
-        all.get_mut(&1).unwrap().edges = vec![Edge { to: 6, label: "related".into(), dir: EdgeDir::Both }];
-        all.get_mut(&6).unwrap().edges.push(Edge { to: 3, label: "gates".into(), dir: EdgeDir::In });
+        all.get_mut(&1).unwrap().edges = vec![Edge {
+            to: 6,
+            label: "related".into(),
+            dir: EdgeDir::Both,
+        }];
+        all.get_mut(&6).unwrap().edges.push(Edge {
+            to: 3,
+            label: "gates".into(),
+            dir: EdgeDir::In,
+        });
         let adj = Adjacency::build(&all);
-        assert!(adj.along(1).contains(&6) && adj.along(6).contains(&1), "both: an arrow each way");
-        assert!(adj.along(3).contains(&6) && !adj.along(6).contains(&3), "in: the target points at the node");
+        assert!(
+            adj.along(1).contains(&6) && adj.along(6).contains(&1),
+            "both: an arrow each way"
+        );
+        assert!(
+            adj.along(3).contains(&6) && !adj.along(6).contains(&3),
+            "in: the target points at the node"
+        );
     }
 
     #[test]
@@ -437,7 +521,10 @@ mod tests {
         let mut all = graph();
         all.get_mut(&1).unwrap().status = NodeStatus::Retracted;
         let adj = Adjacency::build(&all);
-        assert!(adj.along(2).is_empty(), "the topic is gone: fact 2 points at nothing");
+        assert!(
+            adj.along(2).is_empty(),
+            "the topic is gone: fact 2 points at nothing"
+        );
         assert!(adj.neighbours(1).is_empty());
     }
 
@@ -448,11 +535,24 @@ mod tests {
         let base: BTreeMap<u64, f64> = [(3, 1.0), (2, 0.2)].into_iter().collect();
         let extras = fill_order(&base, &adj, 0.5, 1);
         // Seeds: top 1 (node 3). The rest: the candidate 2, and the nodes the candidates touch.
-        assert!(extras.contains(&2) && extras.contains(&1) && extras.contains(&6) && extras.contains(&5), "{extras:?}");
+        assert!(
+            extras.contains(&2)
+                && extras.contains(&1)
+                && extras.contains(&6)
+                && extras.contains(&5),
+            "{extras:?}"
+        );
         assert!(!extras.contains(&3), "a seed is not repeated");
         let weight = |id: u64| extras.iter().position(|i| *i == id).unwrap();
-        assert!(weight(1) < weight(5) || weight(1) < weight(2), "the topic joined to both candidates outranks single links");
-        assert_eq!(fill_order(&base, &adj, 0.0, 1), vec![2], "fill 0: only the remaining candidates, no edge nodes");
+        assert!(
+            weight(1) < weight(5) || weight(1) < weight(2),
+            "the topic joined to both candidates outranks single links"
+        );
+        assert_eq!(
+            fill_order(&base, &adj, 0.0, 1),
+            vec![2],
+            "fill 0: only the remaining candidates, no edge nodes"
+        );
     }
 
     #[test]
@@ -461,24 +561,61 @@ mod tests {
         let adj = Adjacency::build(&all);
         // A claim is the only seed; fill candidates would otherwise take the slots.
         let base: BTreeMap<u64, f64> = [(4, 1.0), (5, 0.9), (6, 0.8)].into_iter().collect();
-        let es = EdgeSearch { boost: 0.0, fill: 0.5, text: false };
-        let listed: Vec<u64> = select(&all, &adj, &base, &es, 1).iter().map(|n| n.id).collect();
+        let es = EdgeSearch {
+            boost: 0.0,
+            fill: 0.5,
+            text: false,
+        };
+        let listed: Vec<u64> = select(&all, &adj, &base, &es, 1)
+            .iter()
+            .map(|n| n.id)
+            .collect();
         assert_eq!(listed[0], 4);
-        assert_eq!(listed[1], 2, "the parent fact of claim 4 comes right after the seed: {listed:?}");
+        assert_eq!(
+            listed[1], 2,
+            "the parent fact of claim 4 comes right after the seed: {listed:?}"
+        );
         let off = EdgeSearch::off();
-        let today: Vec<u64> = select(&all, &adj, &base, &off, 1).iter().map(|n| n.id).collect();
-        assert_eq!(today, Store::expand_in(&all, &[4], 8).iter().map(|n| n.id).collect::<Vec<_>>(), "no layer: today's expansion");
+        let today: Vec<u64> = select(&all, &adj, &base, &off, 1)
+            .iter()
+            .map(|n| n.id)
+            .collect();
+        assert_eq!(
+            today,
+            Store::expand_in(&all, &[4], 8)
+                .iter()
+                .map(|n| n.id)
+                .collect::<Vec<_>>(),
+            "no layer: today's expansion"
+        );
     }
 
     #[test]
     fn mentions_are_label_then_peer_title_for_own_out_edges_only_and_capped() {
         let mut all = graph();
-        assert_eq!(edge_mentions(&all, &all[&3]), vec!["about Storage".to_string(), "needs Quorum rule".to_string()]);
-        assert_eq!(indexed_desc(&all, &all[&3]), format!("{} about Storage. needs Quorum rule", all[&3].desc));
-        assert!(edge_mentions(&all, &all[&1]).is_empty(), "a topic declares no edge");
-        assert_eq!(indexed_desc(&all, &all[&1]), all[&1].desc, "no mention: the stored description, so the old vector is reused");
+        assert_eq!(
+            edge_mentions(&all, &all[&3]),
+            vec!["about Storage".to_string(), "needs Quorum rule".to_string()]
+        );
+        assert_eq!(
+            indexed_desc(&all, &all[&3]),
+            format!("{} about Storage. needs Quorum rule", all[&3].desc)
+        );
+        assert!(
+            edge_mentions(&all, &all[&1]).is_empty(),
+            "a topic declares no edge"
+        );
+        assert_eq!(
+            indexed_desc(&all, &all[&1]),
+            all[&1].desc,
+            "no mention: the stored description, so the old vector is reused"
+        );
         // An in-edge declared on the node is not one of its own out-edges.
-        all.get_mut(&1).unwrap().edges = vec![Edge { to: 2, label: "backed".into(), dir: EdgeDir::In }];
+        all.get_mut(&1).unwrap().edges = vec![Edge {
+            to: 2,
+            label: "backed".into(),
+            dir: EdgeDir::In,
+        }];
         assert!(edge_mentions(&all, &all[&1]).is_empty());
         // More than eight: the first eight stay.
         let many: Vec<Edge> = (0..12).map(|i| out(1, &format!("l{i}"))).collect();
@@ -486,13 +623,19 @@ mod tests {
         assert_eq!(edge_mentions(&all, &all[&2]).len(), MAX_MENTIONS);
         // A retracted peer adds nothing.
         all.get_mut(&1).unwrap().status = NodeStatus::Retracted;
-        assert!(edge_mentions(&all, &all[&3]).iter().all(|m| !m.contains("Storage")));
+        assert!(edge_mentions(&all, &all[&3])
+            .iter()
+            .all(|m| !m.contains("Storage")));
     }
 
     #[test]
     fn the_settings_come_from_the_environment_with_the_recommended_defaults() {
         let _guard = crate::TEST_ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let names = ["MEMB_RETRIEVAL_EDGE_BOOST", "MEMB_RETRIEVAL_EDGE_FILL", "MEMB_RETRIEVAL_EDGE_TEXT"];
+        let names = [
+            "MEMB_RETRIEVAL_EDGE_BOOST",
+            "MEMB_RETRIEVAL_EDGE_FILL",
+            "MEMB_RETRIEVAL_EDGE_TEXT",
+        ];
         let saved: Vec<_> = names.iter().map(std::env::var_os).collect();
         for n in names {
             std::env::remove_var(n);
@@ -501,24 +644,52 @@ mod tests {
         std::env::set_var("MEMB_RETRIEVAL_EDGE_BOOST", "0");
         std::env::set_var("MEMB_RETRIEVAL_EDGE_FILL", "0.8");
         std::env::set_var("MEMB_RETRIEVAL_EDGE_TEXT", "false");
-        assert_eq!(EdgeSearch::from_env(), EdgeSearch { boost: 0.0, fill: 0.8, text: false });
+        assert_eq!(
+            EdgeSearch::from_env(),
+            EdgeSearch {
+                boost: 0.0,
+                fill: 0.8,
+                text: false
+            }
+        );
         std::env::set_var("MEMB_RETRIEVAL_EDGE_BOOST", "7");
         std::env::set_var("MEMB_RETRIEVAL_EDGE_FILL", "nope");
-        assert_eq!((EdgeSearch::from_env().boost, EdgeSearch::from_env().fill), (DEFAULT_EDGE_BOOST, DEFAULT_EDGE_FILL), "invalid values mean the default");
+        assert_eq!(
+            (EdgeSearch::from_env().boost, EdgeSearch::from_env().fill),
+            (DEFAULT_EDGE_BOOST, DEFAULT_EDGE_FILL),
+            "invalid values mean the default"
+        );
         for (n, v) in names.iter().zip(saved) {
             match v {
                 Some(v) => std::env::set_var(n, v),
                 None => std::env::remove_var(n),
             }
         }
-        assert!(EdgeSearch::off() != EdgeSearch::recommended() && !EdgeSearch::off().is_active() && EdgeSearch::recommended().ranks());
+        assert!(
+            EdgeSearch::off() != EdgeSearch::recommended()
+                && !EdgeSearch::off().is_active()
+                && EdgeSearch::recommended().ranks()
+        );
     }
 
     /// A topic (1), a fact about it (2) and `claims` claims that cite the fact (ids from 3).
     fn fact_with_claims(claims: u64) -> BTreeMap<u64, Node> {
-        let mut nodes = vec![node(1, "Marsupials", Form::Topic, vec![]), node(2, "Quokkas live on islands", Form::Fact, vec![out(1, "about")])];
+        let mut nodes = vec![
+            node(1, "Marsupials", Form::Topic, vec![]),
+            node(
+                2,
+                "Quokkas live on islands",
+                Form::Fact,
+                vec![out(1, "about")],
+            ),
+        ];
         for id in 3..3 + claims {
-            nodes.push(node(id, &format!("Sighting {id}"), Form::Claim, vec![out(2, "cites")]));
+            nodes.push(node(
+                id,
+                &format!("Sighting {id}"),
+                Form::Claim,
+                vec![out(2, "cites")],
+            ));
         }
         nodes.into_iter().map(|n| (n.id, n)).collect()
     }
@@ -536,7 +707,11 @@ mod tests {
         // a claim seed whose parent fact is listed
         let base: BTreeMap<u64, f64> = [(3, 1.0)].into_iter().collect();
         for es in [EdgeSearch::off(), EdgeSearch::recommended()] {
-            assert_eq!(select_report(&all, &adj, &base, &es, 5).1, Caps::default(), "{es:?}");
+            assert_eq!(
+                select_report(&all, &adj, &base, &es, 5).1,
+                Caps::default(),
+                "{es:?}"
+            );
         }
     }
 
@@ -561,8 +736,18 @@ mod tests {
         // five more slots and only three are left
         let mut nodes = vec![node(1, "Weather", Form::Topic, vec![])];
         for i in 0..6u64 {
-            nodes.push(node(10 + i, &format!("Front {i}"), Form::Fact, vec![out(1, "about")]));
-            nodes.push(node(20 + i, &format!("Gust {i}"), Form::Claim, vec![out(10 + i, "cites")]));
+            nodes.push(node(
+                10 + i,
+                &format!("Front {i}"),
+                Form::Fact,
+                vec![out(1, "about")],
+            ));
+            nodes.push(node(
+                20 + i,
+                &format!("Gust {i}"),
+                Form::Claim,
+                vec![out(10 + i, "cites")],
+            ));
         }
         let all: BTreeMap<u64, Node> = nodes.into_iter().map(|n| (n.id, n)).collect();
         let adj = Adjacency::build(&all);
@@ -580,7 +765,13 @@ mod tests {
         assert!(!claims_left_out(&all, &[2], &[2, 3, 4]));
         assert!(claims_left_out(&all, &[2], &[2, 3]));
         all.get_mut(&4).unwrap().status = NodeStatus::Retracted;
-        assert!(!claims_left_out(&all, &[2], &[2, 3]), "a retracted claim is not left out");
-        assert!(!claims_left_out(&all, &[1, 3], &[1]), "a topic or a claim seed has no claims to leave out");
+        assert!(
+            !claims_left_out(&all, &[2], &[2, 3]),
+            "a retracted claim is not left out"
+        );
+        assert!(
+            !claims_left_out(&all, &[1, 3], &[1]),
+            "a topic or a claim seed has no claims to leave out"
+        );
     }
 }

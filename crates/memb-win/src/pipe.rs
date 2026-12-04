@@ -9,16 +9,19 @@ use std::io;
 use std::os::windows::io::FromRawHandle;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, LocalFree, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
-use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+};
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
-    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -29,8 +32,16 @@ fn wide(text: &str) -> Vec<u16> {
 /// `\\.\pipe\<name>`. The name is limited to letters, digits, `-` and `_`, so it cannot
 /// point anywhere else in the pipe namespace.
 pub fn pipe_path(name: &str) -> io::Result<String> {
-    if name.is_empty() || name.len() > 100 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "pipe names hold only letters, digits, - and _"));
+    if name.is_empty()
+        || name.len() > 100
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "pipe names hold only letters, digits, - and _",
+        ));
     }
     Ok(format!(r"\\.\pipe\{name}"))
 }
@@ -49,7 +60,14 @@ fn current_user_sid() -> io::Result<String> {
                 return Err(io::Error::last_os_error());
             }
             let mut buffer = vec![0u8; needed as usize];
-            if GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), needed, &mut needed) == 0 {
+            if GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                needed,
+                &mut needed,
+            ) == 0
+            {
                 return Err(io::Error::last_os_error());
             }
             let user = &*(buffer.as_ptr().cast::<TOKEN_USER>());
@@ -82,7 +100,13 @@ unsafe impl Send for PipeListener {}
 fn create_instance(path: &[u16], sddl: &[u16], first: bool) -> io::Result<HANDLE> {
     unsafe {
         let mut descriptor = null_mut();
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut descriptor, null_mut()) == 0 {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            null_mut(),
+        ) == 0
+        {
             return Err(io::Error::last_os_error());
         }
         let attributes = SECURITY_ATTRIBUTES {
@@ -92,7 +116,12 @@ fn create_instance(path: &[u16], sddl: &[u16], first: bool) -> io::Result<HANDLE
         };
         let handle = CreateNamedPipeW(
             path.as_ptr(),
-            PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 },
+            PIPE_ACCESS_DUPLEX
+                | if first {
+                    FILE_FLAG_FIRST_PIPE_INSTANCE
+                } else {
+                    0
+                },
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_UNLIMITED_INSTANCES,
             64 * 1024,
@@ -117,7 +146,11 @@ impl PipeListener {
         // Owner access only: the current user's SID, nobody else, protected from inheritance.
         let sddl = wide(&format!("D:P(A;;GA;;;{})", current_user_sid()?));
         let pending = create_instance(&path, &sddl, true)?;
-        Ok(Self { path, sddl, pending })
+        Ok(Self {
+            path,
+            sddl,
+            pending,
+        })
     }
 
     /// Waits for the next client and returns its end of the connection. Each call hands out
@@ -158,7 +191,11 @@ pub fn connect(name: &str) -> io::Result<File> {
     let path = pipe_path(name)?;
     let mut last = None;
     for _ in 0..50 {
-        match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+        {
             Ok(file) => return Ok(file),
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
                 last = Some(e);
@@ -176,21 +213,36 @@ mod tests {
     use std::io::{Read, Write};
 
     fn unique(tag: &str) -> String {
-        format!("memb-test-{tag}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())
+        format!(
+            "memb-test-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )
     }
 
     #[test]
     fn a_client_and_a_server_talk_and_a_second_owner_of_the_name_is_refused() {
         let name = unique("echo");
-        assert!(connect(&name).unwrap_err().kind() == io::ErrorKind::NotFound, "nobody owns it yet");
+        assert!(
+            connect(&name).unwrap_err().kind() == io::ErrorKind::NotFound,
+            "nobody owns it yet"
+        );
         let mut listener = PipeListener::bind(&name).unwrap();
-        assert!(PipeListener::bind(&name).is_err(), "the first instance is exclusive to its creator");
+        assert!(
+            PipeListener::bind(&name).is_err(),
+            "the first instance is exclusive to its creator"
+        );
         let server = std::thread::spawn(move || {
             for _ in 0..2 {
                 let mut stream = listener.accept().unwrap();
                 let mut buf = [0u8; 5];
                 stream.read_exact(&mut buf).unwrap();
-                stream.write_all(&buf.map(|b| b.to_ascii_uppercase())).unwrap();
+                stream
+                    .write_all(&buf.map(|b| b.to_ascii_uppercase()))
+                    .unwrap();
             }
         });
         for word in [b"hello", b"world"] {

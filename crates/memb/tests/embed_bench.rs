@@ -26,10 +26,14 @@ fn mib() -> String {
 
 fn words(n: usize) -> String {
     let pool = [
-        "the", "release", "process", "stores", "nodes", "in", "a", "local", "database", "and", "checks", "every", "change", "before",
-        "writing", "it", "so", "that", "later", "searches", "find", "the", "right", "memory", "quickly", "without", "any", "network",
+        "the", "release", "process", "stores", "nodes", "in", "a", "local", "database", "and",
+        "checks", "every", "change", "before", "writing", "it", "so", "that", "later", "searches",
+        "find", "the", "right", "memory", "quickly", "without", "any", "network",
     ];
-    (0..n).map(|i| pool[(i * 7 + i / 5) % pool.len()]).collect::<Vec<_>>().join(" ")
+    (0..n)
+        .map(|i| pool[(i * 7 + i / 5) % pool.len()])
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn cosine_f32(a: &[f32], b: &[f32]) -> f32 {
@@ -59,7 +63,8 @@ fn score(ranked: &[Vec<usize>]) -> (f64, f64, f64, f64) {
 #[test]
 #[ignore = "needs MEMB_BENCH_GEMMA_DIR with an installed model"]
 fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
-    let dir = PathBuf::from(std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR"));
+    let dir =
+        PathBuf::from(std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR"));
     let mut report = String::new();
     macro_rules! line {
         ($($arg:tt)*) => {{ let l = format!($($arg)*); println!("{l}"); let _ = writeln!(report, "{l}"); }};
@@ -72,11 +77,17 @@ fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
     let before = mib();
     let model = GemmaEmbedder::new(dir.clone());
     let started = Instant::now();
-    let (tag, probe) = model.embed_tagged("warm up", false).expect("first embedding");
+    let (tag, probe) = model
+        .embed_tagged("warm up", false)
+        .expect("first embedding");
     let first = started.elapsed();
     let loaded = mib();
     line!("## Load and memory\n");
-    line!("- first embedding (loads the model, ONNX session, tokenizer): {:.0} ms; vector width {}", first.as_secs_f64() * 1000.0, probe.len());
+    line!(
+        "- first embedding (loads the model, ONNX session, tokenizer): {:.0} ms; vector width {}",
+        first.as_secs_f64() * 1000.0,
+        probe.len()
+    );
     line!("- process private memory: {before} MiB before, {loaded} MiB with the model loaded");
 
     // ---- latency by length
@@ -103,26 +114,51 @@ fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
             ms.push(t.elapsed().as_secs_f64() * 1000.0);
         }
         let max = ms.iter().cloned().fold(0.0, f64::max);
-        line!("| {label} | {} | {runs} | {:.0} | {:.0} | {max:.0} |", (n_words as f64 * 1.3) as usize, pct(&mut ms.clone(), 0.5), pct(&mut ms, 0.95));
+        line!(
+            "| {label} | {} | {runs} | {:.0} | {:.0} | {max:.0} |",
+            (n_words as f64 * 1.3) as usize,
+            pct(&mut ms.clone(), 0.5),
+            pct(&mut ms, 0.95)
+        );
     }
     line!("\n- memory after the latency runs: {} MiB", mib());
 
     // ---- retrieval quality on the labelled corpus
     let docs: Vec<Vec<f32>> = NODES
         .iter()
-        .map(|(t, d)| model.embed_tagged(&memb_embed::document_text(t, d), false).unwrap().1)
+        .map(|(t, d)| {
+            model
+                .embed_tagged(&memb_embed::document_text(t, d), false)
+                .unwrap()
+                .1
+        })
         .collect();
-    let queries: Vec<Vec<f32>> = QUERIES.iter().map(|q| model.embed_tagged(q, true).unwrap().1).collect();
+    let queries: Vec<Vec<f32>> = QUERIES
+        .iter()
+        .map(|q| model.embed_tagged(q, true).unwrap().1)
+        .collect();
     let rank_by = |width: usize, quantized: bool| -> Vec<Vec<usize>> {
         let cut = |v: &Vec<f32>| apply_mrl(v.clone(), Some(width)).unwrap();
-        let (d, q): (Vec<_>, Vec<_>) = (docs.iter().map(cut).collect(), queries.iter().map(cut).collect());
+        let (d, q): (Vec<_>, Vec<_>) = (
+            docs.iter().map(cut).collect(),
+            queries.iter().map(cut).collect(),
+        );
         q.iter()
             .map(|qv| {
                 let qq = QuantizedVec::from_f32(qv);
                 let mut s: Vec<(f32, usize)> = d
                     .iter()
                     .enumerate()
-                    .map(|(i, dv)| (if quantized { qq.cosine(&QuantizedVec::from_f32(dv)) } else { cosine_f32(qv, dv) }, i))
+                    .map(|(i, dv)| {
+                        (
+                            if quantized {
+                                qq.cosine(&QuantizedVec::from_f32(dv))
+                            } else {
+                                cosine_f32(qv, dv)
+                            },
+                            i,
+                        )
+                    })
                     .collect();
                 s.sort_by(|a, b| b.0.total_cmp(&a.0));
                 s.into_iter().map(|x| x.1).collect()
@@ -138,13 +174,29 @@ fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
         .iter()
         .map(|(t, d)| {
             store
-                .remember(Draft { title: (*t).into(), desc: (*d).into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() })
+                .remember(Draft {
+                    title: (*t).into(),
+                    desc: (*d).into(),
+                    form: Form::Topic,
+                    edges: vec![],
+                    properties: BTreeMap::new(),
+                })
                 .unwrap()
                 .id
         })
         .collect();
     let to_idx = |id: u64| ids.iter().position(|x| *x == id).unwrap();
-    let lexical: Vec<Vec<usize>> = QUERIES.iter().map(|q| store.search_lexical_ids(q, 10).unwrap_or_default().into_iter().map(to_idx).collect()).collect();
+    let lexical: Vec<Vec<usize>> = QUERIES
+        .iter()
+        .map(|q| {
+            store
+                .search_lexical_ids(q, 10)
+                .unwrap_or_default()
+                .into_iter()
+                .map(to_idx)
+                .collect()
+        })
+        .collect();
 
     std::env::set_var("MEMB_GEMMA_MODEL_DIR", &dir);
     std::env::set_var("MEMB_EMBED_MRL_DIM", "256");
@@ -154,10 +206,22 @@ fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
     // A search no longer waits for the vector index (T036): build it in the background and wait.
     memb_rag::set_background_build(true);
     let _ = memb_rag::search(&store, QUERIES[0]).unwrap();
-    assert!(memb_rag::wait_for_background_builds(std::time::Duration::from_secs(600)), "the index build did not finish");
+    assert!(
+        memb_rag::wait_for_background_builds(std::time::Duration::from_secs(600)),
+        "the index build did not finish"
+    );
     memb_rag::set_background_build(false);
     let build = t.elapsed();
-    let hybrid: Vec<Vec<usize>> = QUERIES.iter().map(|q| memb_rag::search(&store, q).unwrap().into_iter().map(|n| to_idx(n.id)).collect()).collect();
+    let hybrid: Vec<Vec<usize>> = QUERIES
+        .iter()
+        .map(|q| {
+            memb_rag::search(&store, q)
+                .unwrap()
+                .into_iter()
+                .map(|n| to_idx(n.id))
+                .collect()
+        })
+        .collect();
     let mut warm = Vec::new();
     for q in QUERIES.iter().cycle().take(60) {
         let t = Instant::now();
@@ -182,14 +246,30 @@ fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
     row("vectors, 768-wide, f32 (reference)", &rank_by(768, false));
     row("vectors, 512-wide, f32", &rank_by(512, false));
     row("vectors, 256-wide, f32", &rank_by(256, false));
-    row("vectors, 256-wide, i8 (what memb stores)", &rank_by(256, true));
+    row(
+        "vectors, 256-wide, i8 (what memb stores)",
+        &rank_by(256, true),
+    );
     row("vectors, 128-wide, i8", &rank_by(128, true));
-    row("hybrid search as shipped (256-wide i8 + lexical, RRF)", &hybrid);
+    row(
+        "hybrid search as shipped (256-wide i8 + lexical, RRF)",
+        &hybrid,
+    );
 
     line!("\n## End-to-end search through memb (30-node store)\n");
-    line!("- first search, building the hot set (30 documents embedded): {:.0} ms", build.as_secs_f64() * 1000.0);
-    line!("- warm search (query embedded, hot set in memory): p50 {:.0} ms, p95 {:.0} ms", pct(&mut warm.clone(), 0.5), pct(&mut warm, 0.95));
-    line!("- lexical search alone: p50 {:.1} ms", pct(&mut lex_ms, 0.5));
+    line!(
+        "- first search, building the hot set (30 documents embedded): {:.0} ms",
+        build.as_secs_f64() * 1000.0
+    );
+    line!(
+        "- warm search (query embedded, hot set in memory): p50 {:.0} ms, p95 {:.0} ms",
+        pct(&mut warm.clone(), 0.5),
+        pct(&mut warm, 0.95)
+    );
+    line!(
+        "- lexical search alone: p50 {:.1} ms",
+        pct(&mut lex_ms, 0.5)
+    );
 
     // ---- scale: a bigger store
     if std::env::var_os("MEMB_BENCH_QUICK").is_some() {
@@ -213,7 +293,10 @@ fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
     let t = Instant::now();
     memb_rag::set_background_build(true);
     let _ = memb_rag::search(&store, QUERIES[3]).unwrap();
-    assert!(memb_rag::wait_for_background_builds(std::time::Duration::from_secs(900)), "the index rebuild did not finish");
+    assert!(
+        memb_rag::wait_for_background_builds(std::time::Duration::from_secs(900)),
+        "the index rebuild did not finish"
+    );
     memb_rag::set_background_build(false);
     let rebuild = t.elapsed();
     let mut warm500 = Vec::new();
@@ -224,15 +307,26 @@ fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
     }
     line!("\n## Scale: 500 nodes\n");
     line!("- hot set rebuild after adding 470 nodes (all new, so 470 embeddings, about 30 words each): {:.1} s, {:.0} ms per document", rebuild.as_secs_f64(), rebuild.as_secs_f64() * 1000.0 / 470.0);
-    line!("- hot set size: {} KiB ({} bytes per node at 256 dims)", memb_embed::hot_set_bytes(500, 256) / 1024, memb_embed::hot_set_bytes(1, 256));
-    line!("- warm search at 500 nodes: p50 {:.0} ms, p95 {:.0} ms", pct(&mut warm500.clone(), 0.5), pct(&mut warm500, 0.95));
+    line!(
+        "- hot set size: {} KiB ({} bytes per node at 256 dims)",
+        memb_embed::hot_set_bytes(500, 256) / 1024,
+        memb_embed::hot_set_bytes(1, 256)
+    );
+    line!(
+        "- warm search at 500 nodes: p50 {:.0} ms, p95 {:.0} ms",
+        pct(&mut warm500.clone(), 0.5),
+        pct(&mut warm500, 0.95)
+    );
     line!("- process private memory now: {} MiB", mib());
     let t = Instant::now();
     let dropped = memb_rag::trim_caches();
     line!("- trim (memory governor / idle unload): dropped {dropped} model(s) in {:.0} ms; memory after: {} MiB", t.elapsed().as_secs_f64() * 1000.0, mib());
     // `trim_caches` drops the models of memb-rag; the benchmark's own model is a separate instance.
     model.unload();
-    line!("- after unloading the benchmark's own model as well: {} MiB", mib());
+    line!(
+        "- after unloading the benchmark's own model as well: {} MiB",
+        mib()
+    );
     let _ = tag;
     drop(store);
     let _ = std::fs::remove_dir_all(&root);
@@ -247,7 +341,8 @@ fn embeddinggemma_q4_speed_memory_and_retrieval_quality_on_this_machine() {
 #[test]
 #[ignore = "needs MEMB_BENCH_GEMMA_DIR with an installed model"]
 fn embedding_memory_cpu_arena_on_and_off() {
-    let dir = PathBuf::from(std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR"));
+    let dir =
+        PathBuf::from(std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR"));
     let model = GemmaEmbedder::new(dir);
     let mut report = String::from("# CPU arena on and off (T037), 3 interleaved rounds
 
@@ -295,7 +390,8 @@ fn embedding_memory_cpu_arena_on_and_off() {
 fn snowflake_ai_embed_live_speed_and_retrieval_quality() {
     use memb_embed::snowflake::{Client, SnowflakeConfig};
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let models = var("MEMB_SNOWFLAKE_MODELS").unwrap_or_else(|| "snowflake-arctic-embed-m-v1.5,snowflake-arctic-embed-l-v2.0".into());
+    let models = var("MEMB_SNOWFLAKE_MODELS")
+        .unwrap_or_else(|| "snowflake-arctic-embed-m-v1.5,snowflake-arctic-embed-l-v2.0".into());
     let mut report = String::new();
     macro_rules! line {
         ($($arg:tt)*) => {{ let l = format!($($arg)*); println!("{l}"); let _ = writeln!(report, "{l}"); }};
@@ -327,15 +423,40 @@ fn snowflake_ai_embed_live_speed_and_retrieval_quality() {
         let mut singles = Vec::new();
         for i in 0..5 {
             let t = Instant::now();
-            client.embed_batch(&[format!("latency probe number {i}")]).unwrap();
+            client
+                .embed_batch(&[format!("latency probe number {i}")])
+                .unwrap();
             singles.push(t.elapsed().as_secs_f64() * 1000.0);
         }
         let t = Instant::now();
-        client.embed_batch(&(0..16).map(|i| format!("batch probe {i}")).collect::<Vec<_>>()).unwrap();
+        client
+            .embed_batch(
+                &(0..16)
+                    .map(|i| format!("batch probe {i}"))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
         let batch_ms = t.elapsed().as_secs_f64() * 1000.0;
-        let docs: Vec<Vec<f32>> = client.embed_batch(&NODES.iter().map(|(t, d)| format!("{t}: {d}")).collect::<Vec<_>>()).unwrap();
-        for prefix in ["", "Represent this sentence for searching relevant passages: "] {
-            let queries: Vec<Vec<f32>> = client.embed_batch(&QUERIES.iter().map(|q| format!("{prefix}{q}")).collect::<Vec<_>>()).unwrap();
+        let docs: Vec<Vec<f32>> = client
+            .embed_batch(
+                &NODES
+                    .iter()
+                    .map(|(t, d)| format!("{t}: {d}"))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        for prefix in [
+            "",
+            "Represent this sentence for searching relevant passages: ",
+        ] {
+            let queries: Vec<Vec<f32>> = client
+                .embed_batch(
+                    &QUERIES
+                        .iter()
+                        .map(|q| format!("{prefix}{q}"))
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap();
             let rank = |cut: Option<usize>| -> Vec<Vec<usize>> {
                 let prep = |v: &Vec<f32>| match cut {
                     Some(w) => apply_mrl(v.clone(), Some(w)).unwrap(),
@@ -345,7 +466,11 @@ fn snowflake_ai_embed_live_speed_and_retrieval_quality() {
                     .iter()
                     .map(|q| {
                         let q = prep(q);
-                        let mut s: Vec<(f32, usize)> = docs.iter().enumerate().map(|(i, d)| (cosine_f32(&q, &prep(d)), i)).collect();
+                        let mut s: Vec<(f32, usize)> = docs
+                            .iter()
+                            .enumerate()
+                            .map(|(i, d)| (cosine_f32(&q, &prep(d)), i))
+                            .collect();
                         s.sort_by(|a, b| b.0.total_cmp(&a.0));
                         s.into_iter().map(|x| x.1).collect()
                     })
@@ -353,7 +478,11 @@ fn snowflake_ai_embed_live_speed_and_retrieval_quality() {
             };
             let (a, b, c, m) = score(&rank(None));
             let (a2, b2, _, _) = score(&rank(Some(256)));
-            let label = if prefix.is_empty() { "none" } else { "retrieval prefix" };
+            let label = if prefix.is_empty() {
+                "none"
+            } else {
+                "retrieval prefix"
+            };
             line!("| {model} | {label} | {width} | {first_ms:.0} | {:.0} | {batch_ms:.0} | {a:.2} | {b:.2} | {c:.2} | {m:.2} | {a2:.2} | {b2:.2} |", pct(&mut singles.clone(), 0.5));
         }
     }
@@ -373,7 +502,18 @@ fn snowflake_through_memb_search_live() {
     let store = Store::open(&root).unwrap();
     let ids: Vec<u64> = NODES
         .iter()
-        .map(|(t, d)| store.remember(Draft { title: (*t).into(), desc: (*d).into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() }).unwrap().id)
+        .map(|(t, d)| {
+            store
+                .remember(Draft {
+                    title: (*t).into(),
+                    desc: (*d).into(),
+                    form: Form::Topic,
+                    edges: vec![],
+                    properties: BTreeMap::new(),
+                })
+                .unwrap()
+                .id
+        })
         .collect();
     let to_idx = |id: u64| ids.iter().position(|x| *x == id).unwrap();
     std::env::remove_var("MEMB_GEMMA_MODEL_DIR");
@@ -384,10 +524,18 @@ fn snowflake_through_memb_search_live() {
     memb_rag::set_background_build(true);
     let t = Instant::now();
     memb_rag::search(&store, QUERIES[0]).unwrap();
-    println!("first search (index missing, answers at once): {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+    println!(
+        "first search (index missing, answers at once): {:.0} ms",
+        t.elapsed().as_secs_f64() * 1000.0
+    );
     let t = Instant::now();
-    assert!(memb_rag::wait_for_background_builds(std::time::Duration::from_secs(900)));
-    println!("background build (30 nodes in 2 statements): {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+    assert!(memb_rag::wait_for_background_builds(
+        std::time::Duration::from_secs(900)
+    ));
+    println!(
+        "background build (30 nodes in 2 statements): {:.0} ms",
+        t.elapsed().as_secs_f64() * 1000.0
+    );
     memb_rag::set_background_build(false);
     let mut warm = Vec::new();
     let mut ranked = Vec::new();
@@ -399,7 +547,11 @@ fn snowflake_through_memb_search_live() {
     }
     let (a, b, c, m) = score(&ranked);
     println!("hybrid through memb (default model, 768-wide i8 + lexical): recall@1 {a:.2} @3 {b:.2} @5 {c:.2} MRR {m:.2}");
-    println!("warm search (one query statement): p50 {:.0} ms, p95 {:.0} ms", pct(&mut warm.clone(), 0.5), pct(&mut warm, 0.95));
+    println!(
+        "warm search (one query statement): p50 {:.0} ms, p95 {:.0} ms",
+        pct(&mut warm.clone(), 0.5),
+        pct(&mut warm, 0.95)
+    );
     drop(store);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -426,7 +578,13 @@ const OFF_TOPIC: [&str; 12] = [
 /// the way config.toml sets it, and finally with no floor set so the backend default decides).
 /// `docs`, `on` and `off` are the stored-form vectors of the 30 nodes, the 30 on-topic questions
 /// and the 12 off-topic questions made by the backend under test.
-fn floor_sweep(title: &str, backend: memb_rag::Backend, docs: &[QuantizedVec], on: &[QuantizedVec], off: &[QuantizedVec]) -> String {
+fn floor_sweep(
+    title: &str,
+    backend: memb_rag::Backend,
+    docs: &[QuantizedVec],
+    on: &[QuantizedVec],
+    off: &[QuantizedVec],
+) -> String {
     let mut report = String::new();
     macro_rules! line {
         ($($arg:tt)*) => {{ let l = format!($($arg)*); println!("{l}"); let _ = writeln!(report, "{l}"); }};
@@ -436,13 +594,37 @@ fn floor_sweep(title: &str, backend: memb_rag::Backend, docs: &[QuantizedVec], o
     for (qi, q) in on.iter().enumerate() {
         for (di, d) in docs.iter().enumerate() {
             let s = f64::from(q.cosine(d));
-            if di == qi { gold.push(s) } else { wrong.push(s) }
+            if di == qi {
+                gold.push(s)
+            } else {
+                wrong.push(s)
+            }
         }
     }
-    let off_top: Vec<f64> = off.iter().map(|q| docs.iter().map(|d| f64::from(q.cosine(d))).fold(f64::MIN, f64::max)).collect();
-    let on_wrong_top: Vec<f64> = on.iter().enumerate().map(|(qi, q)| docs.iter().enumerate().filter(|(di, _)| *di != qi).map(|(_, d)| f64::from(q.cosine(d))).fold(f64::MIN, f64::max)).collect();
+    let off_top: Vec<f64> = off
+        .iter()
+        .map(|q| {
+            docs.iter()
+                .map(|d| f64::from(q.cosine(d)))
+                .fold(f64::MIN, f64::max)
+        })
+        .collect();
+    let on_wrong_top: Vec<f64> = on
+        .iter()
+        .enumerate()
+        .map(|(qi, q)| {
+            docs.iter()
+                .enumerate()
+                .filter(|(di, _)| *di != qi)
+                .map(|(_, d)| f64::from(q.cosine(d)))
+                .fold(f64::MIN, f64::max)
+        })
+        .collect();
     line!("# Vector score floor sweep: {title} ({} nodes, {} on-topic questions, {} off-topic questions, {}-wide i8 cosine as memb stores it)\n", NODES.len(), QUERIES.len(), OFF_TOPIC.len(), docs[0].data.len());
-    line!("Backend default floor in this build: {:.2}\n", memb_rag::default_score_floor(backend));
+    line!(
+        "Backend default floor in this build: {:.2}\n",
+        memb_rag::default_score_floor(backend)
+    );
     line!("| scores | n | min | p10 | p50 | p90 | max |");
     line!("|---|---|---|---|---|---|---|");
     for (label, mut v) in [
@@ -454,42 +636,79 @@ fn floor_sweep(title: &str, backend: memb_rag::Backend, docs: &[QuantizedVec], o
         let n = v.len();
         let min = v.iter().cloned().fold(f64::MAX, f64::min);
         let max = v.iter().cloned().fold(f64::MIN, f64::max);
-        line!("| {label} | {n} | {min:.3} | {:.3} | {:.3} | {:.3} | {max:.3} |", pct(&mut v.clone(), 0.1), pct(&mut v.clone(), 0.5), pct(&mut v, 0.9));
+        line!(
+            "| {label} | {n} | {min:.3} | {:.3} | {:.3} | {:.3} | {max:.3} |",
+            pct(&mut v.clone(), 0.1),
+            pct(&mut v.clone(), 0.5),
+            pct(&mut v, 0.9)
+        );
     }
 
     // Through the real store and hybrid search. The vector index is built in the background
     // since T036, so ask for it and wait: a search made before that is lexical only.
-    let root = std::env::temp_dir().join(format!("memb-floor-{}-{}", std::process::id(), title.replace(' ', "-")));
+    let root = std::env::temp_dir().join(format!(
+        "memb-floor-{}-{}",
+        std::process::id(),
+        title.replace(' ', "-")
+    ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let store = Store::open(&root).unwrap();
     let ids: Vec<u64> = NODES
         .iter()
-        .map(|(t, d)| store.remember(Draft { title: (*t).into(), desc: (*d).into(), form: Form::Topic, edges: vec![], properties: BTreeMap::new() }).unwrap().id)
+        .map(|(t, d)| {
+            store
+                .remember(Draft {
+                    title: (*t).into(),
+                    desc: (*d).into(),
+                    form: Form::Topic,
+                    edges: vec![],
+                    properties: BTreeMap::new(),
+                })
+                .unwrap()
+                .id
+        })
         .collect();
     std::env::remove_var("MEMB_RETRIEVAL_TOP_K");
     std::env::remove_var("MEMB_RETRIEVAL_SCORE_FLOOR");
     memb_rag::set_background_build(true);
     let _ = memb_rag::search(&store, QUERIES[0]).unwrap(); // starts the background build of the index
-    assert!(memb_rag::wait_for_background_builds(std::time::Duration::from_secs(900)), "the index build did not finish");
+    assert!(
+        memb_rag::wait_for_background_builds(std::time::Duration::from_secs(900)),
+        "the index build did not finish"
+    );
     memb_rag::set_background_build(false);
 
     // The vector side alone: what the floor does to the vector candidates (at most 5 are used).
     let vector_list = |q: &QuantizedVec, floor: f64| -> Vec<usize> {
-        let mut s: Vec<(f32, usize)> = docs.iter().enumerate().map(|(i, d)| (q.cosine(d), i)).filter(|(c, _)| f64::from(*c) > floor).collect();
+        let mut s: Vec<(f32, usize)> = docs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (q.cosine(d), i))
+            .filter(|(c, _)| f64::from(*c) > floor)
+            .collect();
         s.sort_by(|a, b| b.0.total_cmp(&a.0));
         s.into_iter().take(5).map(|x| x.1).collect()
     };
-    let lexical_off: f64 = OFF_TOPIC.iter().map(|q| store.search_lexical_ids(q, 10).unwrap_or_default().len() as f64).sum::<f64>() / OFF_TOPIC.len() as f64;
+    let lexical_off: f64 = OFF_TOPIC
+        .iter()
+        .map(|q| store.search_lexical_ids(q, 10).unwrap_or_default().len() as f64)
+        .sum::<f64>()
+        / OFF_TOPIC.len() as f64;
     line!("\nLexical search alone returns {lexical_off:.1} of at most 10 nodes for an off-topic question on average (it has no score floor).\n");
     line!("| floor | right node clears it | vector only: right node in top 5 | vector only: nodes per on-topic question | vector only: off-topic questions with any node | vector only: nodes per off-topic question | hybrid: nodes per on-topic question | hybrid: recall@5 | hybrid: nodes per off-topic question | hybrid: JSON bytes per on-topic hook |");
     line!("|---|---|---|---|---|---|---|---|---|---|");
     let default_floor = f64::from(memb_rag::default_score_floor(backend));
-    let candidates: Vec<(String, Option<f64>)> = [0.0, 0.25, 0.42, 0.50, 0.55, 0.60, 0.625, 0.65, 0.675, 0.70, 0.75]
-        .iter()
-        .map(|f| (format!("{f:.3}"), Some(*f)))
-        .chain(std::iter::once((format!("default ({default_floor:.2})"), None)))
-        .collect();
+    let candidates: Vec<(String, Option<f64>)> = [
+        0.0, 0.25, 0.42, 0.50, 0.55, 0.60, 0.625, 0.65, 0.675, 0.70, 0.75,
+    ]
+    .iter()
+    .map(|f| (format!("{f:.3}"), Some(*f)))
+    .chain(std::iter::once((
+        format!("default ({default_floor:.2})"),
+        None,
+    )))
+    .collect();
     for (label, setting) in candidates {
         match setting {
             Some(f) => std::env::set_var("MEMB_RETRIEVAL_SCORE_FLOOR", f.to_string()),
@@ -511,7 +730,12 @@ fn floor_sweep(title: &str, backend: memb_rag::Backend, docs: &[QuantizedVec], o
                 let found = memb_rag::search(&store, q).unwrap();
                 counts += found.len() as f64;
                 bytes += serde_json::to_string(&found).unwrap().len() as f64;
-                lists.push(found.iter().map(|n| ids.iter().position(|x| *x == n.id).unwrap()).collect());
+                lists.push(
+                    found
+                        .iter()
+                        .map(|n| ids.iter().position(|x| *x == n.id).unwrap())
+                        .collect(),
+                );
             }
             (counts / qs.len() as f64, lists, bytes / qs.len() as f64)
         };
@@ -539,18 +763,32 @@ fn write_report(report: &str) {
 #[test]
 #[ignore = "needs MEMB_BENCH_GEMMA_DIR with an installed model"]
 fn injection_floor_sweep() {
-    let dir = PathBuf::from(std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR"));
+    let dir =
+        PathBuf::from(std::env::var_os("MEMB_BENCH_GEMMA_DIR").expect("MEMB_BENCH_GEMMA_DIR"));
     let model = GemmaEmbedder::new(dir.clone());
     let width = 256;
-    let embed = |text: &str, query: bool| QuantizedVec::from_f32(&apply_mrl(model.embed_tagged(text, query).unwrap().1, Some(width)).unwrap());
-    let docs: Vec<QuantizedVec> = NODES.iter().map(|(t, d)| embed(&memb_embed::document_text(t, d), false)).collect();
+    let embed = |text: &str, query: bool| {
+        QuantizedVec::from_f32(
+            &apply_mrl(model.embed_tagged(text, query).unwrap().1, Some(width)).unwrap(),
+        )
+    };
+    let docs: Vec<QuantizedVec> = NODES
+        .iter()
+        .map(|(t, d)| embed(&memb_embed::document_text(t, d), false))
+        .collect();
     let on: Vec<QuantizedVec> = QUERIES.iter().map(|q| embed(q, true)).collect();
     let off: Vec<QuantizedVec> = OFF_TOPIC.iter().map(|q| embed(q, true)).collect();
     std::env::set_var("MEMB_GEMMA_MODEL_DIR", &dir);
     std::env::set_var("MEMB_EMBED_MRL_DIM", "256");
     std::env::remove_var("MEMB_EMBED_DISABLE");
     std::env::remove_var("MEMB_EMBED_PORT");
-    write_report(&floor_sweep("local EmbeddingGemma 2 q4", memb_rag::Backend::Gemma, &docs, &on, &off));
+    write_report(&floor_sweep(
+        "local EmbeddingGemma 2 q4",
+        memb_rag::Backend::Gemma,
+        &docs,
+        &on,
+        &off,
+    ));
 }
 
 /// The same sweep for whatever backend the environment configures, with the vectors made the
@@ -565,7 +803,10 @@ fn injection_floor_sweep() {
 #[test]
 #[ignore = "needs a configured backend and MEMB_BENCH_BACKEND=snowflake|loopback"]
 fn injection_floor_sweep_backend() {
-    let (backend, title) = match std::env::var("MEMB_BENCH_BACKEND").expect("MEMB_BENCH_BACKEND").as_str() {
+    let (backend, title) = match std::env::var("MEMB_BENCH_BACKEND")
+        .expect("MEMB_BENCH_BACKEND")
+        .as_str()
+    {
         "snowflake" => (memb_rag::Backend::Snowflake, "Snowflake AI_EMBED"),
         "loopback" => (memb_rag::Backend::Loopback, "loopback llama-server"),
         other => panic!("MEMB_BENCH_BACKEND must be snowflake or loopback, not {other}"),
@@ -576,8 +817,18 @@ fn injection_floor_sweep_backend() {
     if backend == memb_rag::Backend::Snowflake {
         std::env::remove_var("MEMB_EMBED_PORT");
     }
-    let doc = |t: &str, d: &str| memb_rag::embed_node(t, d).expect("embedding the node failed").expect("the backend is not configured").1;
-    let query = |q: &str| memb_rag::embed_text(q, true).expect("embedding the question failed").expect("the backend is not configured").1;
+    let doc = |t: &str, d: &str| {
+        memb_rag::embed_node(t, d)
+            .expect("embedding the node failed")
+            .expect("the backend is not configured")
+            .1
+    };
+    let query = |q: &str| {
+        memb_rag::embed_text(q, true)
+            .expect("embedding the question failed")
+            .expect("the backend is not configured")
+            .1
+    };
     let docs: Vec<QuantizedVec> = NODES.iter().map(|(t, d)| doc(t, d)).collect();
     let on: Vec<QuantizedVec> = QUERIES.iter().map(|q| query(q)).collect();
     let off: Vec<QuantizedVec> = OFF_TOPIC.iter().map(|q| query(q)).collect();

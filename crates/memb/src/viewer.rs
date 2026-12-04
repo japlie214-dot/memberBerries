@@ -112,7 +112,10 @@ mod tests {
         ));
         let store = Store::open(&root).unwrap();
         let topic = store
-            .remember(serde_json::from_value(json!({"title":"Topic","desc":"Synthetic","form":"topic"})).unwrap())
+            .remember(
+                serde_json::from_value(json!({"title":"Topic","desc":"Synthetic","form":"topic"}))
+                    .unwrap(),
+            )
             .unwrap();
         store
             .remember(
@@ -126,7 +129,10 @@ mod tests {
         let nodes = page["nodes"].as_array().unwrap();
         assert_eq!(nodes[0]["parents"], json!([]), "a topic points at nothing");
         assert_eq!(nodes[1]["parents"], json!([topic.id.to_string()]));
-        assert_eq!(nodes[1]["edges"][0]["label"], "inside", "the page data keeps the label");
+        assert_eq!(
+            nodes[1]["edges"][0]["label"], "inside",
+            "the page data keeps the label"
+        );
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }

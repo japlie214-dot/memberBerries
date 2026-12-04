@@ -43,7 +43,11 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { forms: MAX_CUSTOM_FORMS, versions: MAX_FORM_VERSIONS, definition_bytes: MAX_DEFINITION_BYTES }
+        Limits {
+            forms: MAX_CUSTOM_FORMS,
+            versions: MAX_FORM_VERSIONS,
+            definition_bytes: MAX_DEFINITION_BYTES,
+        }
     }
 }
 
@@ -96,7 +100,10 @@ impl Drop for LockGuard {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn key(name: &str, version: u32) -> String {
@@ -119,7 +126,10 @@ impl Registry {
         if !data_dir.is_absolute() {
             return Err("MEMB_DATA_DIR must be an absolute path".into());
         }
-        Ok(Registry { dir: data_dir.join("forms"), limits: Limits::default() })
+        Ok(Registry {
+            dir: data_dir.join("forms"),
+            limits: Limits::default(),
+        })
     }
 
     pub fn with_limits(mut self, limits: Limits) -> Self {
@@ -135,7 +145,9 @@ impl Registry {
     /// never followed.
     fn folder_present(&self) -> Result<bool, String> {
         match fs::symlink_metadata(&self.dir) {
-            Ok(m) if m.file_type().is_symlink() || !m.is_dir() || is_reparse_point(&m) => Err(NOT_PLAIN.into()),
+            Ok(m) if m.file_type().is_symlink() || !m.is_dir() || is_reparse_point(&m) => {
+                Err(NOT_PLAIN.into())
+            }
             Ok(_) => Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(_) => Err(UNREADABLE.into()),
@@ -154,7 +166,9 @@ impl Registry {
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(LockGuard { file }),
-                Err(TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(25))
+                }
                 Err(TryLockError::WouldBlock) => return Err(BUSY.into()),
                 Err(TryLockError::Error(_)) => return Err(UNREADABLE.into()),
             }
@@ -199,7 +213,8 @@ impl Registry {
             let w = db.begin_write().map_err(damaged)?;
             {
                 let mut meta = w.open_table(META).map_err(damaged)?;
-                meta.insert("schema", REGISTRY_SCHEMA.to_le_bytes().as_slice()).map_err(damaged)?;
+                meta.insert("schema", REGISTRY_SCHEMA.to_le_bytes().as_slice())
+                    .map_err(damaged)?;
                 w.open_table(FORMS).map_err(damaged)?;
                 w.open_table(STATE).map_err(damaged)?;
             }
@@ -213,7 +228,12 @@ impl Registry {
     pub fn list(&self) -> Result<Vec<FormInfo>, String> {
         let mut out: Vec<FormInfo> = builtin_forms()
             .iter()
-            .map(|d| FormInfo { name: d.name.clone(), version: 1, builtin: true, retired: false })
+            .map(|d| FormInfo {
+                name: d.name.clone(),
+                version: 1,
+                builtin: true,
+                retired: false,
+            })
             .collect();
         let stored = self.read(|db| {
             let r = db.begin_read().map_err(damaged)?;
@@ -222,7 +242,12 @@ impl Registry {
             for item in states.iter().map_err(damaged)? {
                 let (k, s) = item.map_err(damaged)?;
                 let s: FormState = serde_json::from_slice(s.value()).map_err(damaged)?;
-                v.push(FormInfo { name: k.value().to_string(), version: s.latest, builtin: false, retired: s.retired });
+                v.push(FormInfo {
+                    name: k.value().to_string(),
+                    version: s.latest,
+                    builtin: false,
+                    retired: s.retired,
+                });
             }
             Ok(v)
         })?;
@@ -260,14 +285,35 @@ impl Registry {
                     return Err(format!("form \"{}\" already exists", def.name));
                 }
                 if states.len().map_err(damaged)? as usize >= limits.forms {
-                    return Err(format!("form registry is full ({} custom forms)", limits.forms));
+                    return Err(format!(
+                        "form registry is full ({} custom forms)",
+                        limits.forms
+                    ));
                 }
                 check_targets(&states, def)?;
                 let ts = now_ms();
-                forms.insert(key(&def.name, 1).as_str(), def.canonical_bytes().as_slice()).map_err(damaged)?;
-                let state = FormState { latest: 1, retired: false, created_ms: ts, updated_ms: ts };
-                states.insert(def.name.as_str(), serde_json::to_vec(&state).map_err(damaged)?.as_slice()).map_err(damaged)?;
-                StoredForm { def: def.clone(), version: 1, builtin: false, retired: false, created_ms: ts }
+                forms
+                    .insert(key(&def.name, 1).as_str(), def.canonical_bytes().as_slice())
+                    .map_err(damaged)?;
+                let state = FormState {
+                    latest: 1,
+                    retired: false,
+                    created_ms: ts,
+                    updated_ms: ts,
+                };
+                states
+                    .insert(
+                        def.name.as_str(),
+                        serde_json::to_vec(&state).map_err(damaged)?.as_slice(),
+                    )
+                    .map_err(damaged)?;
+                StoredForm {
+                    def: def.clone(),
+                    version: 1,
+                    builtin: false,
+                    retired: false,
+                    created_ms: ts,
+                }
             };
             w.commit().map_err(damaged)?;
             Ok(stored)
@@ -295,15 +341,37 @@ impl Registry {
                     return Err("form update changes nothing".into());
                 }
                 if state.latest >= limits.versions {
-                    return Err(format!("form \"{}\" reached its version limit ({})", def.name, limits.versions));
+                    return Err(format!(
+                        "form \"{}\" reached its version limit ({})",
+                        def.name, limits.versions
+                    ));
                 }
                 check_targets(&states, def)?;
                 let ts = now_ms();
                 state.latest += 1;
                 state.updated_ms = ts;
-                forms.insert(key(&def.name, state.latest).as_str(), def.canonical_bytes().as_slice()).map_err(damaged)?;
-                states.insert(def.name.as_str(), serde_json::to_vec(&state).map_err(damaged)?.as_slice()).map_err(damaged)?;
-                (StoredForm { def: def.clone(), version: state.latest, builtin: false, retired: state.retired, created_ms: ts }, changes)
+                forms
+                    .insert(
+                        key(&def.name, state.latest).as_str(),
+                        def.canonical_bytes().as_slice(),
+                    )
+                    .map_err(damaged)?;
+                states
+                    .insert(
+                        def.name.as_str(),
+                        serde_json::to_vec(&state).map_err(damaged)?.as_slice(),
+                    )
+                    .map_err(damaged)?;
+                (
+                    StoredForm {
+                        def: def.clone(),
+                        version: state.latest,
+                        builtin: false,
+                        retired: state.retired,
+                        created_ms: ts,
+                    },
+                    changes,
+                )
             };
             w.commit().map_err(damaged)?;
             Ok(out)
@@ -332,7 +400,12 @@ impl Registry {
                 } else {
                     state.retired = retired;
                     state.updated_ms = now_ms();
-                    states.insert(name, serde_json::to_vec(&state).map_err(damaged)?.as_slice()).map_err(damaged)?;
+                    states
+                        .insert(
+                            name,
+                            serde_json::to_vec(&state).map_err(damaged)?.as_slice(),
+                        )
+                        .map_err(damaged)?;
                     true
                 }
             };
@@ -344,7 +417,11 @@ impl Registry {
     /// Removes a custom form and all its versions. Refused for a built-in, for a form another form
     /// names as an edge target, and whenever `in_use` gives a reason (P3 passes the scan of every
     /// pocket, trash included). Returns how many versions were removed.
-    pub fn delete(&self, name: &str, in_use: impl FnOnce(&str) -> Result<Option<String>, String>) -> Result<u32, String> {
+    pub fn delete(
+        &self,
+        name: &str,
+        in_use: impl FnOnce(&str) -> Result<Option<String>, String>,
+    ) -> Result<u32, String> {
         if is_reserved_form_name(name) {
             return Err(BUILTIN.into());
         }
@@ -372,7 +449,9 @@ impl Registry {
                 for (other, latest) in others.iter().filter(|(o, _)| o != name) {
                     let def = read_def(&forms, other, *latest)?.ok_or(DAMAGED)?;
                     if def.target_forms().contains(&name) {
-                        return Err(format!("form \"{name}\" is an edge target of form \"{other}\""));
+                        return Err(format!(
+                            "form \"{name}\" is an edge target of form \"{other}\""
+                        ));
                     }
                 }
                 if let Some(reason) = in_use(name)? {
@@ -391,7 +470,10 @@ impl Registry {
 
     fn check_size(&self, def: &FormDef) -> Result<(), String> {
         if def.canonical_bytes().len() > self.limits.definition_bytes {
-            return Err(format!("a form definition is at most {} bytes", self.limits.definition_bytes));
+            return Err(format!(
+                "a form definition is at most {} bytes",
+                self.limits.definition_bytes
+            ));
         }
         Ok(())
     }
@@ -410,7 +492,13 @@ fn is_reparse_point(_: &fs::Metadata) -> bool {
 }
 
 fn builtin_entry(def: &FormDef) -> StoredForm {
-    StoredForm { def: def.clone(), version: 1, builtin: true, retired: false, created_ms: 0 }
+    StoredForm {
+        def: def.clone(),
+        version: 1,
+        builtin: true,
+        retired: false,
+        created_ms: 0,
+    }
 }
 
 fn check_schema(db: &Database) -> Result<(), String> {
@@ -429,8 +517,14 @@ fn check_schema(db: &Database) -> Result<(), String> {
 
 /// Reads one stored version and checks it is intact: it parses, passes the custom-form rules,
 /// carries its own name, and its bytes are canonical (a hand edit shows up here).
-fn read_def(forms: &impl ReadableTable<&'static str, &'static [u8]>, name: &str, version: u32) -> Result<Option<FormDef>, String> {
-    let Some(bytes) = forms.get(key(name, version).as_str()).map_err(damaged)? else { return Ok(None) };
+fn read_def(
+    forms: &impl ReadableTable<&'static str, &'static [u8]>,
+    name: &str,
+    version: u32,
+) -> Result<Option<FormDef>, String> {
+    let Some(bytes) = forms.get(key(name, version).as_str()).map_err(damaged)? else {
+        return Ok(None);
+    };
     let bytes = bytes.value().to_vec();
     let def: FormDef = serde_json::from_slice(&bytes).map_err(damaged)?;
     if def.name != name || def.check().is_err() || def.canonical_bytes() != bytes {
@@ -443,21 +537,35 @@ fn load(db: &Database, name: &str, version: Option<u32>) -> Result<Option<Stored
     let r = db.begin_read().map_err(damaged)?;
     let states = r.open_table(STATE).map_err(damaged)?;
     let forms = r.open_table(FORMS).map_err(damaged)?;
-    let Some(state) = states.get(name).map_err(damaged)? else { return Ok(None) };
+    let Some(state) = states.get(name).map_err(damaged)? else {
+        return Ok(None);
+    };
     let state: FormState = serde_json::from_slice(state.value()).map_err(damaged)?;
     let version = version.unwrap_or(state.latest);
     if version == 0 || version > state.latest {
         return Ok(None);
     }
     let def = read_def(&forms, name, version)?.ok_or(DAMAGED)?;
-    Ok(Some(StoredForm { def, version, builtin: false, retired: state.retired, created_ms: state.created_ms }))
+    Ok(Some(StoredForm {
+        def,
+        version,
+        builtin: false,
+        retired: state.retired,
+        created_ms: state.created_ms,
+    }))
 }
 
 /// Every target form a definition names exists: a built-in, a stored form, or the form itself.
-fn check_targets(states: &impl ReadableTable<&'static str, &'static [u8]>, def: &FormDef) -> Result<(), String> {
+fn check_targets(
+    states: &impl ReadableTable<&'static str, &'static [u8]>,
+    def: &FormDef,
+) -> Result<(), String> {
     for t in def.target_forms() {
         if builtin_form(t).is_none() && states.get(t).map_err(damaged)?.is_none() {
-            return Err(format!("form \"{}\" names unknown target form \"{t}\"", def.name));
+            return Err(format!(
+                "form \"{}\" names unknown target form \"{t}\"",
+                def.name
+            ));
         }
     }
     Ok(())

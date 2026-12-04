@@ -52,7 +52,10 @@ impl ErrorKind {
     /// Is this a failure of the machine or the store (worth a line in the local log), as opposed
     /// to a caller mistake?
     pub fn is_fault(self) -> bool {
-        matches!(self, ErrorKind::Busy | ErrorKind::DataFolder | ErrorKind::Damaged | ErrorKind::Internal)
+        matches!(
+            self,
+            ErrorKind::Busy | ErrorKind::DataFolder | ErrorKind::Damaged | ErrorKind::Internal
+        )
     }
 }
 
@@ -182,7 +185,10 @@ fn error_literals(source: &str) -> Vec<String> {
             let start = from + at + marker.len();
             from = start;
             // `Err(` must be a whole word, not the end of a longer name.
-            if marker == "Err(" && start > 4 && (bytes[start - 5].is_ascii_alphanumeric() || bytes[start - 5] == b'_') {
+            if marker == "Err("
+                && start > 4
+                && (bytes[start - 5].is_ascii_alphanumeric() || bytes[start - 5] == b'_')
+            {
                 continue;
             }
             let (mut depth, mut i) = (1usize, start);
@@ -196,7 +202,11 @@ fn error_literals(source: &str) -> Vec<String> {
                         while i < bytes.len() && bytes[i] != b'"' {
                             if bytes[i] == b'\\' && i + 1 < bytes.len() {
                                 i += 1;
-                                text.push(if bytes[i] == b'n' { ' ' } else { bytes[i] as char });
+                                text.push(if bytes[i] == b'n' {
+                                    ' '
+                                } else {
+                                    bytes[i] as char
+                                });
                             } else {
                                 text.push(bytes[i] as char);
                             }
@@ -240,9 +250,21 @@ mod tests {
         let mut found = error_literals(include_str!("lib.rs"));
         found.extend(error_literals(include_str!("pocket.rs")));
         // The scanner must see the messages it is meant to guard (a broken scanner finds none).
-        assert!(found.len() >= 60, "the scanner found only {} literals", found.len());
-        for must in ["legacy table unavailable", "migration ID overflow", "timed out waiting for OS lock", "aborting v1->v2 migration"] {
-            assert!(found.iter().any(|l| l.contains(must)), "the scanner did not see {must:?}");
+        assert!(
+            found.len() >= 60,
+            "the scanner found only {} literals",
+            found.len()
+        );
+        for must in [
+            "legacy table unavailable",
+            "migration ID overflow",
+            "timed out waiting for OS lock",
+            "aborting v1->v2 migration",
+        ] {
+            assert!(
+                found.iter().any(|l| l.contains(must)),
+                "the scanner did not see {must:?}"
+            );
         }
         let mut unclassified: Vec<String> = found
             .iter()
@@ -263,7 +285,14 @@ mod tests {
         let source = "fn f() { let _ = meta.get(\"not an error\"); Err(format!(\"bad {x}\\n thing\"))?; a.ok_or(\"missing {y}\")?; b.map_err(|e| format!(\"open: {e}\"))?; SomeErr(\"no\"); }\n#[cfg(test)]\nmod tests { fn t() { Err(\"in tests\") } }";
         let mut found = error_literals(source);
         found.sort();
-        assert_eq!(found, vec!["bad {x}  thing".to_string(), "missing {y}".to_string(), "open: {e}".to_string()]);
+        assert_eq!(
+            found,
+            vec![
+                "bad {x}  thing".to_string(),
+                "missing {y}".to_string(),
+                "open: {e}".to_string()
+            ]
+        );
         assert_eq!(sample_of("bad {x} and {:?}"), "bad 1 and 1");
     }
 
@@ -374,7 +403,17 @@ mod tests {
 
     #[test]
     fn only_machine_and_store_failures_are_faults() {
-        assert!(ErrorKind::Busy.is_fault() && ErrorKind::DataFolder.is_fault() && ErrorKind::Damaged.is_fault() && ErrorKind::Internal.is_fault());
-        assert!(!ErrorKind::NotFound.is_fault() && !ErrorKind::NotActive.is_fault() && !ErrorKind::Invalid.is_fault() && !ErrorKind::LimitReached.is_fault());
+        assert!(
+            ErrorKind::Busy.is_fault()
+                && ErrorKind::DataFolder.is_fault()
+                && ErrorKind::Damaged.is_fault()
+                && ErrorKind::Internal.is_fault()
+        );
+        assert!(
+            !ErrorKind::NotFound.is_fault()
+                && !ErrorKind::NotActive.is_fault()
+                && !ErrorKind::Invalid.is_fault()
+                && !ErrorKind::LimitReached.is_fault()
+        );
     }
 }
