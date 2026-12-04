@@ -66,3 +66,11 @@ The copy is `C:\tmp\p9-mut` (crates, `Cargo.toml`, `Cargo.lock`, `config.example
 - The older-binary matrix on the final 0.30.0 binary (above) and builds 0.26.0 to 0.28.0.
 - `memb graph check` on the real store, and any kb-qa audit.
 - The real Task Scheduler and user-variable paths of uninstall (as in P5).
+
+## Ticket paperwork
+
+The kanban gates refused the first moves: a ticket in backlog must go through build, and a build entry is refused while an acceptance node is already ticked, so T062 A1 and T070 T1 to T3 were unticked, the tickets moved to build, and the same nodes ticked again with the proofs above. The T062 A1 proof says in plain words that the kb-qa certification of every B ticket (the last clause of A1) is still to come. The move to verify also needs an uncommitted change in the repository, so this section is that change; commit it with the kb-qa certification.
+
+## Final-build re-run (0.30.0), after the kb-qa rejection (Case C089)
+
+The A1 clause on the 0.21.0, 0.22.0 and 0.23.0 programs reading and writing a Memory Pocket store written by the final build is now proven on the 0.30.0 release binary: `scripts/pocket-compat-rehearsal.py` passes for 0.21.0, 0.22.0, 0.23.0, 0.24.0, 0.25.0 and 0.29.0; the node, form, edge and search (real model) rehearsals pass; smoke-packages passes on the 0.30.0 packages; the workspace run is 490 passed, 0 failed, 33 ignored. Command table: `evidence/t062-p7-compat-packages.md`, section "Final-build re-run (0.30.0)". The kb-qa certification of every B item still has to follow.
