@@ -93,6 +93,10 @@ pub struct Curator {
     /// Tried when `cli_command` fails or its quota is used up. Unset: Codex (gpt-6-luna)
     /// when `cli_command` is the default agy command, otherwise none. Empty: none.
     pub fallback_command: Option<String>,
+    /// Tried after `fallback_command` fails or its quota is used up (0.32.0). Unset or empty: none.
+    pub fallback_command_2: Option<String>,
+    /// Tried last (0.32.0). Unset or empty: none.
+    pub fallback_command_3: Option<String>,
     pub chunk_to_chunk_threshold: f64,
     pub chunk_to_node_threshold: f64,
     pub staging_ttl_days: u32,
@@ -230,8 +234,29 @@ pub const AGY_COMMAND: &str = "agy --model gemini-4-hydrogen-medium --disable-sl
 /// Codex plugins, skills, hooks, memories and AGENTS.md.
 pub const CODEX_COMMAND: &str = "codex exec -m gpt-6-luna -c model_reasoning_effort=medium -s read-only --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -c project_doc_max_bytes=0 --disable apps --disable plugins --disable hooks --disable goals --disable multi_agent --disable in_app_browser --disable browser_use --disable computer_use --disable tool_suggest --disable skill_search --disable skill_mcp_dependency_install --disable view_image --disable sleep_tool --disable remote_plugin --disable plugin_sharing --disable memories";
 
+/// opencode, `opencode/deepseek-v4.1-flash-free` at medium variant, for `curator.cli_command`.
+/// memb adds the isolation (an empty config directory, permissions denied, no plugins) itself.
+/// Only documented (config.example.toml, wiki/Operations.md); a test keeps the text in step.
+#[cfg(test)]
+pub const OPENCODE_DEEPSEEK_COMMAND: &str =
+    "opencode run --pure --print-logs --format json --variant medium -m opencode/deepseek-v4.1-flash-free";
+/// opencode, `azure/gpt-6-luna` at medium variant.
+#[cfg(test)]
+pub const OPENCODE_LUNA_COMMAND: &str =
+    "opencode run --pure --print-logs --format json --variant medium -m azure/gpt-6-luna";
+
 impl Curator {
-    /// The fallback model command, if any (see `fallback_command`).
+    /// Every model after `cli_command`, in the order they are tried: the first fallback
+    /// (see `fallback`), then `fallback_command_2` and `fallback_command_3` when they are set.
+    pub fn fallbacks(&self) -> Vec<&str> {
+        let more = [&self.fallback_command_2, &self.fallback_command_3]
+            .into_iter()
+            .filter_map(|c| c.as_deref())
+            .filter(|c| !c.trim().is_empty());
+        self.fallback().into_iter().chain(more).collect()
+    }
+
+    /// The first fallback model command, if any (see `fallback_command`).
     pub fn fallback(&self) -> Option<&str> {
         match self.fallback_command.as_deref() {
             Some(f) if f.trim().is_empty() => None,
@@ -247,6 +272,8 @@ impl Default for Curator {
             backend: "cli".into(),
             cli_command: AGY_COMMAND.into(),
             fallback_command: None,
+            fallback_command_2: None,
+            fallback_command_3: None,
             chunk_to_chunk_threshold: 0.72,
             chunk_to_node_threshold: 0.70,
             staging_ttl_days: 30,
@@ -442,6 +469,15 @@ impl Config {
         if let Some(f) = c.fallback() {
             memb_curator::backend::Backend::from_command(f)
                 .map_err(|e| format!("curator.fallback_command: {e}"))?;
+        }
+        for (key, command) in [
+            ("curator.fallback_command_2", &c.fallback_command_2),
+            ("curator.fallback_command_3", &c.fallback_command_3),
+        ] {
+            if let Some(f) = command.as_deref().filter(|f| !f.trim().is_empty()) {
+                memb_curator::backend::Backend::from_command(f)
+                    .map_err(|e| format!("{key}: {e}"))?;
+            }
         }
         let fixed = Curator::default();
         if c.chunk_to_chunk_threshold != fixed.chunk_to_chunk_threshold
@@ -1087,6 +1123,31 @@ score_floor = 0.5
             .unwrap()
             .curator;
         assert_eq!(set.fallback(), Some("mymodel -p"));
+        // The documented opencode commands are the ones the tests and the docs name.
+        let example = include_str!("../../../config.example.toml");
+        let ops = include_str!("../../../wiki/Operations.md");
+        for command in [OPENCODE_DEEPSEEK_COMMAND, OPENCODE_LUNA_COMMAND] {
+            assert!(example.contains(command), "{command}");
+        }
+        assert!(ops.contains(OPENCODE_DEEPSEEK_COMMAND));
+        // The chain (0.32.0): the first fallback, then fallback_command_2 and _3; empty ones are skipped.
+        let chain = Config::parse(&format!(
+            "[curator]\ncli_command = \"{OPENCODE_DEEPSEEK_COMMAND}\"\nfallback_command = \"{OPENCODE_LUNA_COMMAND}\"\nfallback_command_2 = \"{CODEX_COMMAND}\"\nfallback_command_3 = \"{AGY_COMMAND}\"\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            chain.curator.fallbacks(),
+            vec![OPENCODE_LUNA_COMMAND, CODEX_COMMAND, AGY_COMMAND]
+        );
+        let gap = Config::parse(
+            "[curator]\nfallback_command = \"\"\nfallback_command_2 = \"a -p\"\nfallback_command_3 = \"  \"\n",
+        )
+        .unwrap();
+        assert_eq!(gap.curator.fallbacks(), vec!["a -p"]);
+        // Nothing set: the old chain, agy then codex, and no extra slots.
+        assert_eq!(Config::default().curator.fallbacks(), vec![CODEX_COMMAND]);
+        let e = Config::parse("[curator]\nfallback_command_3 = \"   x\"\nfallback_command_2 = \"y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y\"\n").unwrap_err();
+        assert!(e.contains("curator.fallback_command_2"), "{e}");
         assert!(Config::parse("[curator]\nfallback_command = \"x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x\"\n").is_err());
         assert!(
             Config::parse(&format!(

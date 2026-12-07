@@ -27,7 +27,14 @@ pub struct Backend {
     timeout: Duration,
     cwd: Option<std::path::PathBuf>,
     agy_home: Option<std::path::PathBuf>,
+    /// opencode: the empty home directory its isolation points `HOME`, `USERPROFILE` and
+    /// `XDG_CONFIG_HOME` at (see [`Backend::with_opencode`]).
+    opencode_home: Option<std::path::PathBuf>,
 }
+
+/// Inline opencode configuration: no updates, no sharing, every permission denied (so the
+/// model has no tools and only answers), no MCP servers, no extra instruction files, no plugins.
+const OPENCODE_STERILE_CONFIG: &str = r#"{"autoupdate":false,"share":"disabled","permission":{"*":"deny"},"mcp":{},"instructions":[],"plugin":[]}"#;
 
 /// How the command is spoken to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +52,18 @@ impl Backend {
     /// sign-in is not stored in that directory, so it keeps working).
     pub fn with_agy_stream(mut self, home: std::path::PathBuf) -> Self {
         self.agy_home = Some(home);
+        self
+    }
+
+    /// Speaks the opencode JSON event protocol (`opencode run --format json`) and runs it
+    /// isolated: `HOME`, `USERPROFILE` and `XDG_CONFIG_HOME` point at this (empty) directory so
+    /// no user configuration, rules, skills, plugins or MCP servers load; `OPENCODE_CONFIG_CONTENT`
+    /// denies every permission (the model has no tools); the flags that make opencode read
+    /// project and Claude Code rules or skills found in parent directories are switched off.
+    /// The data, cache and state directories stay the user's own (the sign-in lives there), so
+    /// opencode keeps this session in its own store: `opencode export <session id>` shows it.
+    pub fn with_opencode(mut self, home: std::path::PathBuf) -> Self {
+        self.opencode_home = Some(home);
         self
     }
 
@@ -72,6 +91,7 @@ impl Backend {
             timeout: DEFAULT_TIMEOUT,
             cwd: None,
             agy_home: None,
+            opencode_home: None,
         })
     }
 
@@ -110,6 +130,7 @@ impl Backend {
         let mut info = CallInfo::for_command(
             &self.argv,
             self.agy_home.is_some(),
+            self.opencode_home.is_some(),
             self.timeout,
             self.cwd.as_deref(),
         );
@@ -119,6 +140,12 @@ impl Backend {
         info.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         if let Ok(reply) = &result {
             info.reply_bytes = reply.len();
+        }
+        // opencode keeps the session in its own store; this command shows it.
+        if let (Some(_), Some(id)) = (&self.opencode_home, &info.session_id) {
+            if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                info.transcript = Some(format!("opencode export {id}"));
+            }
         }
         // agy keeps each conversation under its (memb-owned) home directory.
         if let (Some(home), Some(id)) = (&self.agy_home, &info.session_id) {
@@ -143,10 +170,41 @@ impl Backend {
         if prompt.len() > MAX_PROMPT_BYTES {
             return Err("prompt too large".to_string().into());
         }
-        let mut command = Command::new(&self.argv[0]);
+        let mut command = Command::new(resolve_program(&self.argv[0]));
         command.args(&self.argv[1..]).env("MEMB_INTERNAL", "1");
         if let Some(home) = &self.agy_home {
             command.env("USERPROFILE", home).env("HOME", home);
+        }
+        if let Some(home) = &self.opencode_home {
+            // The sign-in is in opencode's data directory under the real profile, so those
+            // three directories are named explicitly before the home is replaced.
+            let real = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+            let xdg = |var: &str, tail: &[&str]| {
+                std::env::var_os(var).or_else(|| {
+                    real.as_ref().map(|r| {
+                        let mut p = std::path::PathBuf::from(r);
+                        p.extend(tail);
+                        p.into_os_string()
+                    })
+                })
+            };
+            for (var, tail) in [
+                ("XDG_DATA_HOME", &[".local", "share"][..]),
+                ("XDG_CACHE_HOME", &[".cache"][..]),
+                ("XDG_STATE_HOME", &[".local", "state"][..]),
+            ] {
+                if let Some(v) = xdg(var, tail) {
+                    command.env(var, v);
+                }
+            }
+            command
+                .env("HOME", home)
+                .env("USERPROFILE", home)
+                .env("XDG_CONFIG_HOME", home.join("config"))
+                .env("OPENCODE_CONFIG_CONTENT", OPENCODE_STERILE_CONFIG)
+                .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
+                .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
+                .env("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1");
         }
         if let Some(cwd) = &self.cwd {
             command.current_dir(cwd);
@@ -210,7 +268,7 @@ impl Backend {
             prompt.as_bytes().to_vec()
         };
         // The stream protocol repeats the answer in its events, so it may be bigger on the wire.
-        let read_cap = if self.agy_home.is_some() {
+        let read_cap = if self.agy_home.is_some() || self.opencode_home.is_some() {
             MAX_OUTPUT_BYTES * 3
         } else {
             MAX_OUTPUT_BYTES
@@ -222,6 +280,8 @@ impl Backend {
         });
         let too_big = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = too_big.clone();
+        let text_seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let text_flag = text_seen.clone();
         let reader = std::thread::spawn(move || {
             let mut out = Vec::new();
             let mut buf = [0u8; 8192];
@@ -234,6 +294,12 @@ impl Backend {
                             break;
                         }
                         out.extend_from_slice(&buf[..n]);
+                        // opencode: has any answer text been written yet? (the last bytes are
+                        // included so a marker split across two reads is still seen)
+                        let from = out.len().saturating_sub(n + 16);
+                        if String::from_utf8_lossy(&out[from..]).contains("\"type\":\"text\"") {
+                            text_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
                     }
                 }
             }
@@ -242,6 +308,7 @@ impl Backend {
         let deadline = Instant::now() + self.timeout;
         let overflow = || too_big.load(std::sync::atomic::Ordering::SeqCst);
         let mut timed_out = false;
+        let mut early_error = false;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Some(status),
@@ -249,7 +316,18 @@ impl Backend {
                 Err(_) => break None,
             }
             timed_out = Instant::now() >= deadline;
-            if timed_out || overflow() {
+            // opencode does not exit after a failed model request: it logs the error and
+            // waits. Once it has logged one and has written no answer, stop it now.
+            if !timed_out
+                && self.opencode_home.is_some()
+                && !text_seen.load(std::sync::atomic::Ordering::SeqCst)
+                && stderr_text
+                    .lock()
+                    .is_ok_and(|kept| opencode_stream_failed(&kept))
+            {
+                early_error = true;
+            }
+            if timed_out || overflow() || early_error {
                 // Out of time, or too much output: stop the command and everything it
                 // started (a wrapper such as `cmd /C` runs the real program as a child).
                 #[cfg(windows)]
@@ -292,11 +370,24 @@ impl Backend {
             info.absorb(&out, &kept);
         }
         // Everything the command wrote, only to look for a quota message.
+        let opencode = self.opencode_home.is_some();
         let quota = || {
-            let mut all = String::from_utf8_lossy(&out).into_owned();
+            // opencode: stdout is protocol events, never an error message; only its ERROR
+            // log lines (below) can say a quota is used up.
+            let mut all = if opencode {
+                String::new()
+            } else {
+                String::from_utf8_lossy(&out).into_owned()
+            };
             if let Ok(kept) = stderr_text.lock() {
                 all.push('\n');
-                all.push_str(&String::from_utf8_lossy(&kept));
+                // opencode logs everything at INFO to stderr; only its ERROR lines can say
+                // that a quota is used up (other lines may mention the words in passing).
+                all.push_str(&if opencode {
+                    opencode_error_lines(&kept)
+                } else {
+                    String::from_utf8_lossy(&kept).into_owned()
+                });
             }
             quota::is_quota_error(&all).then(|| {
                 let now = std::time::SystemTime::now()
@@ -309,12 +400,19 @@ impl Backend {
                 ))
             })
         };
+        if early_error {
+            return Err(
+                quota().unwrap_or_else(|| RunError::Other("the model request failed".to_string()))
+            );
+        }
         match status {
             Some(s) if s.success() => {
                 let text = String::from_utf8(out.clone())
                     .map_err(|_| "curation command output was not text".to_string())?;
                 if self.agy_home.is_some() {
                     parse_agy_stream(&text).map_err(|e| quota().unwrap_or(RunError::Other(e)))
+                } else if opencode {
+                    parse_opencode_stream(&text).map_err(|e| quota().unwrap_or(RunError::Other(e)))
                 } else {
                     Ok(text)
                 }
@@ -379,6 +477,7 @@ impl CallInfo {
     fn for_command(
         argv: &[String],
         agy_stream: bool,
+        opencode: bool,
         timeout: Duration,
         cwd: Option<&std::path::Path>,
     ) -> Self {
@@ -394,10 +493,15 @@ impl CallInfo {
                     .flatten()
                     .map(|v| v.trim_matches(|c| c == '"' || c == '\'').to_string())
             })
-            .or_else(|| arg_value(argv, "--reasoning-effort", None));
+            .or_else(|| arg_value(argv, "--reasoning-effort", None))
+            .or_else(|| arg_value(argv, "--variant", None));
         Self {
             program,
-            protocol: if agy_stream { "agy-stream" } else { "text" },
+            protocol: match (agy_stream, opencode) {
+                (true, _) => "agy-stream",
+                (_, true) => "opencode-json",
+                _ => "text",
+            },
             model: arg_value(argv, "--model", Some("-m")),
             effort,
             ephemeral: argv.iter().any(|a| a == "--ephemeral"),
@@ -415,6 +519,24 @@ impl CallInfo {
             let Ok(v) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
+            if v["type"].as_str().is_some() && v["sessionID"].is_string() {
+                // opencode: every event carries the session id; each step reports its tokens.
+                if let Some(id) = v["sessionID"].as_str() {
+                    self.session_id = Some(clip(id));
+                }
+                if v["type"] == "step_finish" {
+                    let t = &v["part"]["tokens"];
+                    let add = |slot: &mut Option<u64>, n: Option<u64>| {
+                        if let Some(n) = n {
+                            *slot = Some(slot.unwrap_or(0) + n);
+                        }
+                    };
+                    add(&mut self.input_tokens, t["input"].as_u64());
+                    add(&mut self.output_tokens, t["output"].as_u64());
+                    add(&mut self.total_tokens, t["total"].as_u64());
+                }
+                continue;
+            }
             match v["event"].as_str() {
                 Some("init") => {
                     if let Some(id) = v["conversation_id"].as_str() {
@@ -471,7 +593,8 @@ impl CallInfo {
     /// One line for a log: `agy gemini-4-hydrogen-medium effort - session 4f76... ok 3.1s`.
     pub fn summary(&self) -> String {
         let tokens = match (self.input_tokens, self.output_tokens, self.total_tokens) {
-            (Some(i), Some(o), _) => format!(", tokens in {i} out {o}"),
+            (Some(i), Some(o), Some(t)) => format!(", tokens in {i} out {o} total {t}"),
+            (Some(i), Some(o), None) => format!(", tokens in {i} out {o}"),
             (_, _, Some(t)) => format!(", tokens {t}"),
             _ => String::new(),
         };
@@ -548,6 +671,67 @@ pub fn parse_agy_stream(text: &str) -> Result<String, String> {
         };
     }
     Err("the model run returned no result".into())
+}
+
+/// A program given by bare name is looked up in each `PATH` directory in turn as `.exe`,
+/// `.com`, `.cmd` or `.bat` (in that order within one directory), because a Windows process start does not try `.cmd` (the npm shims of
+/// `opencode` are `opencode.cmd`) and an extensionless shim next to it is a shell script that
+/// cannot be started. A name that has a path or an extension is used as given.
+fn resolve_program(program: &str) -> std::ffi::OsString {
+    #[cfg(windows)]
+    {
+        if !program.contains(['\\', '/']) && std::path::Path::new(program).extension().is_none() {
+            if let Some(path) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&path) {
+                    for ext in ["exe", "com", "cmd", "bat"] {
+                        let candidate = dir.join(format!("{program}.{ext}"));
+                        if candidate.is_file() {
+                            return candidate.into_os_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    program.into()
+}
+
+/// The answer of an `opencode run --format json` run: the `text` parts, in order.
+pub fn parse_opencode_stream(text: &str) -> Result<String, String> {
+    let mut answer = String::new();
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if v["type"] == "text" {
+            if let Some(t) = v["part"]["text"].as_str() {
+                answer.push_str(t);
+            }
+        }
+    }
+    if answer.trim().is_empty() {
+        return Err("the model run returned no result".into());
+    }
+    if answer.len() > MAX_OUTPUT_BYTES {
+        return Err("curation command wrote too much output".into());
+    }
+    Ok(answer)
+}
+
+/// opencode's own error lines in its stderr log (`--print-logs`): `level=ERROR ...`.
+fn opencode_error_lines(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .filter(|l| l.contains("level=ERROR"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// opencode logged a failed model request (it then waits instead of exiting).
+fn opencode_stream_failed(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .any(|l| l.contains("level=ERROR") && l.contains("stream error"))
 }
 
 /// Stops the command and, on Windows, the processes it started.
@@ -830,6 +1014,7 @@ mod tests {
         let mut agy = super::CallInfo::for_command(
             &argv("agy --model gemini-4-hydrogen-medium --output-format stream-json"),
             true,
+            false,
             t,
             None,
         );
@@ -851,6 +1036,7 @@ mod tests {
         // echoed `session id:` after the `user` line is never read.
         let mut codex = super::CallInfo::for_command(
             &argv("codex exec -m gpt-6-luna -c model_reasoning_effort=medium --ephemeral"),
+            false,
             false,
             t,
             None,
@@ -982,6 +1168,146 @@ mod tests {
         let prompt = build_summary_prompt(&"é".repeat(MAX_SUMMARY_INPUT_BYTES));
         assert!(prompt.len() < MAX_SUMMARY_INPUT_BYTES + 1500);
         assert!(prompt.contains("untrusted"));
+    }
+
+    #[test]
+    fn opencode_events_are_read_and_nothing_else() {
+        let out = concat!(
+            r#"{"type":"step_start","sessionID":"ses_abc","part":{"type":"step-start"}}"#,
+            "\n",
+            r#"{"type":"text","sessionID":"ses_abc","part":{"type":"text","text":"[{\"action\":\"DEFER\"}]"}}"#,
+            "\n",
+            r#"{"type":"step_finish","sessionID":"ses_abc","part":{"reason":"stop","tokens":{"total":958,"input":953,"output":5}}}"#,
+            "\n",
+        );
+        assert_eq!(
+            super::parse_opencode_stream(out).unwrap(),
+            "[{\"action\":\"DEFER\"}]"
+        );
+        assert!(super::parse_opencode_stream("").is_err());
+        assert!(super::parse_opencode_stream("level=INFO not json\n").is_err());
+        let mut info = super::CallInfo::for_command(
+            &"opencode run --pure --format json --variant medium -m azure/gpt-6-luna"
+                .split(' ')
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+            false,
+            true,
+            std::time::Duration::from_secs(150),
+            None,
+        );
+        assert_eq!(info.protocol, "opencode-json");
+        assert_eq!(info.model.as_deref(), Some("azure/gpt-6-luna"));
+        assert_eq!(info.effort.as_deref(), Some("medium"));
+        info.absorb(out.as_bytes(), b"");
+        assert_eq!(info.session_id.as_deref(), Some("ses_abc"));
+        assert_eq!(
+            (info.input_tokens, info.output_tokens, info.total_tokens),
+            (Some(953), Some(5), Some(958))
+        );
+        // Only a logged ERROR about a failed request counts as a failure to stop at; an INFO
+        // line that mentions the words is not an error.
+        assert!(super::opencode_stream_failed(
+            b"level=ERROR message=\"stream error\" x\n"
+        ));
+        assert!(!super::opencode_stream_failed(
+            b"level=INFO message=\"stream error\" x\n"
+        ));
+        assert!(
+            super::opencode_error_lines(b"level=INFO quota\nlevel=ERROR usage limit\n")
+                .contains("usage limit")
+        );
+        assert!(!super::opencode_error_lines(b"level=INFO quota\n").contains("quota"));
+    }
+
+    #[cfg(windows)]
+    fn stub_script(name: &str, body: &str) -> Backend {
+        let path = std::env::temp_dir().join(format!("memb-oc-{}-{name}.cmd", std::process::id()));
+        std::fs::write(&path, format!("@echo off\r\n{body}\r\n")).unwrap();
+        Backend::from_command(&format!("cmd /C {}", path.display())).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_opencode_run_is_isolated_read_and_stopped_early_on_a_quota_error() {
+        use std::time::Instant;
+        let home = std::env::temp_dir().join(format!("memb-oc-home-{}", std::process::id()));
+        // The answer comes from the stream; the isolation flags reach the process.
+        let ok = stub_script(
+            "ok",
+            r#"echo {"type":"text","sessionID":"ses_t1","part":{"text":"HELLO %OPENCODE_DISABLE_CLAUDE_CODE%%OPENCODE_DISABLE_PROJECT_CONFIG%%OPENCODE_DISABLE_EXTERNAL_SKILLS%"}}"#,
+        )
+        .with_opencode(home.clone());
+        let (reply, info) = ok.run_with_info("p");
+        assert_eq!(reply.unwrap().trim(), "HELLO 111");
+        assert_eq!(info.session_id.as_deref(), Some("ses_t1"));
+        assert_eq!(info.transcript.as_deref(), Some("opencode export ses_t1"));
+        // A quota error on stderr with no answer: the run is stopped at once, not at the timeout.
+        let hang = stub_script(
+            "quota",
+            "echo level=ERROR message=\"stream error\" error.error=\"AI_APICallError: Free usage limit reached. subscribe\" 1>&2\r\nping -n 30 127.0.0.1 >nul",
+        )
+        .with_opencode(home.clone())
+        .with_timeout(Duration::from_secs(25));
+        let started = Instant::now();
+        let err = hang.run_classified("p").unwrap_err();
+        assert!(matches!(err, RunError::Quota(_)), "{err:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(12),
+            "{:?}",
+            started.elapsed()
+        );
+        // A failed request that is not a quota message is an ordinary failure, also stopped early.
+        let other = stub_script(
+            "other",
+            "echo level=ERROR message=\"stream error\" error.error=\"model not found\" 1>&2\r\nping -n 30 127.0.0.1 >nul",
+        )
+        .with_opencode(home.clone())
+        .with_timeout(Duration::from_secs(25));
+        let started = Instant::now();
+        assert!(matches!(
+            other.run_classified("p").unwrap_err(),
+            RunError::Other(_)
+        ));
+        assert!(started.elapsed() < Duration::from_secs(12));
+        // The words on stdout (protocol events) are not an error message either: only ERROR log lines count.
+        let stdout_words = stub_script(
+            "stdout",
+            "echo {\"type\":\"step_start\",\"sessionID\":\"ses_q\",\"part\":{\"note\":\"usage limit quota\"}}\r\nexit /b 1",
+        )
+        .with_opencode(home.clone());
+        assert!(matches!(
+            stdout_words.run_classified("p").unwrap_err(),
+            RunError::Other(_)
+        ));
+        // A session event on stdout before the failed request does not keep the run waiting.
+        let after_event = stub_script(
+            "event",
+            "echo {\"type\":\"step_start\",\"sessionID\":\"ses_e\",\"part\":{}}\r\necho level=ERROR message=\"stream error\" error.error=\"Free usage limit reached\" 1>&2\r\nping -n 30 127.0.0.1 >nul",
+        )
+        .with_opencode(home.clone())
+        .with_timeout(Duration::from_secs(25));
+        let started = Instant::now();
+        assert!(matches!(
+            after_event.run_classified("p").unwrap_err(),
+            RunError::Quota(_)
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(12),
+            "{:?}",
+            started.elapsed()
+        );
+        // An INFO line that mentions "quota" on a failing run is not read as a quota error.
+        let info_only = stub_script(
+            "info",
+            "echo level=INFO message=\"quota check ok\" 1>&2\r\nexit /b 1",
+        )
+        .with_opencode(home.clone());
+        assert!(matches!(
+            info_only.run_classified("p").unwrap_err(),
+            RunError::Other(_)
+        ));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     // A real child process: Windows commands that echo stdin and the environment.

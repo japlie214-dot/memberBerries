@@ -70,12 +70,23 @@ fn build_backend(command: &str, data_root: &std::path::Path) -> Result<Backend, 
             .map_err(|_| "could not create the curator home directory")?;
         return Ok(backend.with_agy_stream(home));
     }
+    let is_opencode = std::path::Path::new(backend.program())
+        .file_stem()
+        .is_some_and(|s| s.eq_ignore_ascii_case("opencode"));
+    if is_opencode {
+        // opencode runs with an empty home and config directory, every permission denied and
+        // no plugins, MCP servers, rules or skills; its sign-in stays in its own data folder.
+        let home = data_root.join("curator-opencode-home");
+        std::fs::create_dir_all(&home)
+            .map_err(|_| "could not create the curator opencode home directory")?;
+        return Ok(backend.with_opencode(home));
+    }
     Ok(backend)
 }
 
 pub fn models_for(cfg: &Config, data_root: &std::path::Path) -> Result<Models, String> {
     let mut list = vec![build_backend(&cfg.curator.cli_command, data_root)?];
-    if let Some(fallback) = cfg.curator.fallback() {
+    for fallback in cfg.curator.fallbacks() {
         list.push(build_backend(fallback, data_root)?);
     }
     Ok(Models {
@@ -291,7 +302,7 @@ impl Models {
 /// False while every model is waiting for its quota to return, so nothing is started
 /// that could only fail.
 pub fn model_ready(store: &Store, cfg: &Config, now: u64) -> bool {
-    let slots = 1 + usize::from(cfg.curator.fallback().is_some());
+    let slots = 1 + cfg.curator.fallbacks().len();
     (0..slots).any(|slot| {
         store
             .with_db(|db| links::quota_backoff(db, slot))
@@ -1192,6 +1203,47 @@ mod tests {
     #[cfg(windows)]
     fn fake(command: &str) -> Backend {
         Backend::from_command(command).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_model_that_answers_with_nothing_is_not_replaced_by_the_next_one() {
+        // Known property: the next model is tried only when the first one fails, so a model
+        // that defers everything (`[]`) ends the call.
+        let (store, root) = temp_store("empty-answer");
+        let models = Models {
+            list: vec![fake("cmd /C echo []"), fake("cmd /C echo SECOND")],
+            log_dir: None,
+        };
+        let reply = models.run(&store, 1, "test", "p", &mut Vec::new()).unwrap();
+        assert!(reply.contains("[]") && !reply.contains("SECOND"), "{reply}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_four_model_chain_walks_to_the_last_model_and_each_has_its_own_quota_slot() {
+        let (store, root) = temp_store("four-chain");
+        let quota = "cmd /C echo usage limit reached. Try again in 5 minutes. 1>&2 & exit 1";
+        let models = Models {
+            list: vec![
+                fake(quota),
+                fake("cmd /C exit 1"),
+                fake(quota),
+                fake("cmd /C echo LAST"),
+            ],
+            log_dir: None,
+        };
+        let now = 2_000_000_000_000u64;
+        let reply = models
+            .run(&store, now, "test", "p", &mut Vec::new())
+            .unwrap();
+        assert!(reply.contains("LAST"), "{reply}");
+        for (slot, waits) in [(0, true), (1, false), (2, true), (3, false)] {
+            let (until, _) = store.with_db(|db| links::quota_backoff(db, slot)).unwrap();
+            assert_eq!(until > now, waits, "slot {slot}");
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[cfg(windows)]

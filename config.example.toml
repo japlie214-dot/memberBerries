@@ -83,6 +83,16 @@ cli_command = "agy --model gemini-4-hydrogen-medium --disable-slash-commands --i
                              # skills, hooks, memories and AGENTS.md out of the headless call.
                              # A model that reports its quota used up is not called again until the time it
                              # named (or 15 min, doubling to 6 h); see wiki/Operations.md.
+# fallback_command_2 = "..."   # 0.32.0: tried after fallback_command fails or its quota is used up; unset or "" = none
+# fallback_command_3 = "..."   # 0.32.0: tried last. A memb from before 0.32.0 refuses a config.toml that names these two keys.
+                             # A four-model chain, opencode first (memb isolates opencode itself: an empty home and
+                             # config directory, every permission denied, no plugins, MCP servers, rules or skills):
+                             #   cli_command        = "opencode run --pure --print-logs --format json --variant medium -m opencode/deepseek-v4.1-flash-free"
+                             #   fallback_command   = "opencode run --pure --print-logs --format json --variant medium -m azure/gpt-6-luna"
+                             #   fallback_command_2 = the codex command above
+                             #   fallback_command_3 = the agy command above
+                             # The next model is tried only when one FAILS or reports its quota used up; a model
+                             # that answers with an empty list ends the call.
 chunk_to_chunk_threshold = 0.72   # fixed: any other value is rejected
 chunk_to_node_threshold = 0.70    # fixed: any other value is rejected
 staging_ttl_days = 30        # 1..=365: staged evidence and unanswered proposals expire after this

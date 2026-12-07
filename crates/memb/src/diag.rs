@@ -601,9 +601,13 @@ pub fn doctor(
                 &cfg.curator.cli_command,
                 "main model",
             ));
-            if let Some(fallback) = cfg.curator.fallback() {
+            for (i, fallback) in cfg.curator.fallbacks().into_iter().enumerate() {
                 checks.push(command_check(
-                    "curation fallback",
+                    if i == 0 {
+                        "curation fallback"
+                    } else {
+                        "curation fallback (next)"
+                    },
                     fallback,
                     "fallback model",
                 ));
@@ -619,7 +623,7 @@ pub fn doctor(
                 cfg.curator.max_auto_edits
             );
             if let Some(store) = store {
-                let slots = 1 + usize::from(cfg.curator.fallback().is_some());
+                let slots = 1 + cfg.curator.fallbacks().len();
                 for slot in 0..slots {
                     if let Ok((until, strikes)) =
                         store.with_db(|db| memb_curator::links::quota_backoff(db, slot))

@@ -247,6 +247,12 @@ const KEYS: &[(&str, Getter)] = &[
     ("curator.fallback_command", |c: &Config| {
         opt(&c.curator.fallback_command)
     }),
+    ("curator.fallback_command_2", |c: &Config| {
+        opt(&c.curator.fallback_command_2)
+    }),
+    ("curator.fallback_command_3", |c: &Config| {
+        opt(&c.curator.fallback_command_3)
+    }),
     ("curator.staging_ttl_days", |c: &Config| {
         c.curator.staging_ttl_days.to_string()
     }),

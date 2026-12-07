@@ -992,6 +992,69 @@ fn real_codex_summarizes_and_proposes_through_memb_curate() {
     let _ = topic;
 }
 
+/// Real `opencode run` (sterilized by memb) on synthetic chunks. Opt-in: it uses the signed-in
+/// opencode and costs tokens. The free DeepSeek model may answer with its usage limit; that is
+/// accepted if memb names it as a used-up quota and returns at once.
+/// `cargo test -p memb --test curate real_opencode -- --ignored --nocapture --test-threads=1`
+fn real_opencode(tag: &str, model: &str, may_hit_quota: bool) {
+    let dir = Dir::new(tag, "");
+    let _ = dir.seed();
+    std::fs::write(
+        dir.0.join("config.toml"),
+        format!(
+            "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"opencode run --pure --print-logs --format json --variant medium -m {model}\"\nfallback_command = \"\"\n"
+        ),
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let out = dir.run(&["curate"], "");
+    println!(
+        "elapsed: {:?}\nstderr: {}\nstdout: {}",
+        started.elapsed(),
+        text(&out.stderr),
+        text(&out.stdout)
+    );
+    let err = text(&out.stderr);
+    if may_hit_quota && !out.status.success() && err.contains("quota") {
+        assert!(
+            started.elapsed().as_secs() < 60,
+            "a quota error must stop the run early"
+        );
+        return;
+    }
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.contains("agent call [summary]") && err.contains("opencode"),
+        "{err}"
+    );
+    assert!(
+        err.contains(model) && err.contains("effort medium") && err.contains("ses_"),
+        "{err}"
+    );
+    let summary = json_line(&out.stdout);
+    assert_eq!(
+        summary["summarized"], 1,
+        "the summary reply parsed: {summary}"
+    );
+    assert_eq!(
+        dir.store().load_all_nodes().unwrap().len(),
+        1,
+        "curation changed no node"
+    );
+}
+
+#[test]
+#[ignore]
+fn real_opencode_azure_gpt_6_luna_summarizes_through_memb_curate() {
+    real_opencode("realocluna", "azure/gpt-6-luna", false);
+}
+
+#[test]
+#[ignore]
+fn real_opencode_deepseek_free_summarizes_or_reports_its_quota() {
+    real_opencode("realocds", "opencode/deepseek-v4.1-flash-free", true);
+}
+
 /// The durability gate on a real model: two sessions that both open with a standing-sounding
 /// directive, one about a durable release policy and one about a throwaway scratch value.
 /// The durable one must produce a proposal that cites its chunk; the throwaway one must not.

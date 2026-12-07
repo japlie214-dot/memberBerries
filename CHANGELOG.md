@@ -5,6 +5,18 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.32.0 (2026-12-07)
+
+opencode joins the curation models, and the chain can hold four of them.
+
+- **New (T077):** `opencode run` as a curation command. memb recognises the program name and runs it sterilized: an empty home and config directory (`<data>/curator-opencode-home`), `OPENCODE_CONFIG_CONTENT` with every permission denied (no tools), no MCP servers, plugins, instruction files, updates or sharing, and the switches that stop it reading rules or skills found in parent directories. Checked with a planted `secret.txt`, an `AGENTS.md` in the sandbox and in its parent, and a fake home with `CLAUDE.md` and `~/.config/opencode/AGENTS.md`: the model answered "No callable tools are available" and obeyed none of them. The sign-in stays in opencode's data folder, so each call is a session in opencode's own store: the agent-call log names it and `opencode export <session id>` shows it.
+- **New (T077):** the chain is `cli_command`, `fallback_command`, and two new keys `fallback_command_2` and `fallback_command_3` (`memb config set curator.fallback_command_2 "..."`). Each model has its own quota wait; `memb doctor` checks every command; the daemon runs when any of them is found. Unset: the same chain as before (agy, then codex). A memb from before 0.32.0 refuses a config.toml that names the new keys (as with the edge settings).
+- **Fix (T077):** a run of opencode that logs a failed model request is stopped at once (it otherwise waits for the 180 s timeout: a free model at its usage limit never exits). The quota wording is read from opencode's `ERROR` log lines only, so an `INFO` line that mentions the words is not a quota error. `Free usage limit reached` is a recognised quota message.
+- **Fix (T077):** a program given by bare name is found as `.exe`, `.com`, `.cmd` or `.bat` (the npm shim of opencode is `opencode.cmd`, which a Windows process start did not try).
+- **Known property, documented:** the next model is tried only when one fails or reports its quota; a model that answers `[]` ends the call. Prompts are unchanged in this version.
+- **Not changed:** the store, persisted keys, the tool list, the commands and prompts sent to agy and codex, the built-in default chain.
+- **Version:** minor, a new curation program and two new config keys.
+
 ## 0.31.0 (2026-12-07)
 
 The daemon log said "sending 1 packet to `agy, then codex`" and "curation done", and nothing about which model answered, at what effort, or how to open what it said. It also said nothing when the local embedding model (EmbeddingGemma 2) ran, was skipped or failed.

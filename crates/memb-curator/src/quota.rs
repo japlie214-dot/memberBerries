@@ -149,6 +149,10 @@ mod tests {
         assert!(is_quota_error(
             "RESOURCE_EXHAUSTED (code 429): Individual quota reached."
         ));
+        // opencode, free model, from a real stderr capture (0.32.0).
+        assert!(is_quota_error(
+            "level=ERROR message=\"stream error\" error.error=\"AI_APICallError: Free usage limit reached. Free models work in OpenCode\""
+        ));
         assert!(!is_quota_error("error: could not resolve host"));
         assert!(!is_quota_error("model not found"));
     }

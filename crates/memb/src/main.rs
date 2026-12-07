@@ -777,7 +777,7 @@ fn daemon_curate(store: &Store, cfg: &config::Config, now: u64) {
     }
     // On by default, but only worth running when a curation program exists on this machine.
     if !curation_program_found(cfg) {
-        daemon_log("memb: curation skipped: no curation program (agy or codex) was found on PATH; install one or set curator.cli_command");
+        daemon_log("memb: curation skipped: no curation program (opencode, agy or codex) was found on PATH; install one or set curator.cli_command");
         return;
     }
     let curated = curate::models_for(cfg, store.root())
@@ -794,13 +794,10 @@ fn daemon_curate(store: &Store, cfg: &config::Config, now: u64) {
 /// Is the main or fallback curation program on this machine? (A test double on PATH counts.)
 fn curation_program_found(cfg: &config::Config) -> bool {
     let first = |command: &str| command.split_whitespace().next().map(str::to_owned);
-    [
-        first(&cfg.curator.cli_command),
-        cfg.curator.fallback().and_then(first),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|program| diag::resolve_program(&program).is_some())
+    std::iter::once(cfg.curator.cli_command.as_str())
+        .chain(cfg.curator.fallbacks())
+        .filter_map(first)
+        .any(|program| diag::resolve_program(&program).is_some())
 }
 
 const INSPECT_USAGE: &str =
