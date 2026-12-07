@@ -294,7 +294,7 @@ fn respond(
     Ok(())
 }
 
-fn page_nonce() -> io::Result<String> {
+pub(crate) fn page_nonce() -> io::Result<String> {
     let mut bytes = [0_u8; 16];
     random_bytes(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())

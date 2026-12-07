@@ -1,6 +1,7 @@
 //! Curation proposals. Building and validating a proposal is offline and never changes a
 //! store. [`backend`] runs the user's configured command-line model (and nothing else
 //! starts a model); [`ledger`] keeps proposals durably until the user decides.
+pub mod agentic;
 pub mod backend;
 pub mod consolidate;
 pub mod ledger;
@@ -136,6 +137,13 @@ pub enum CuratorAction {
         #[serde(default)]
         properties: BTreeMap<String, Value>,
     },
+    /// A new topic (spike T080): a place for facts that fit no existing topic.
+    TopicAdd {
+        title: String,
+        desc: String,
+        #[serde(default)]
+        properties: BTreeMap<String, Value>,
+    },
     ClaimAdd {
         title: String,
         desc: String,
@@ -186,6 +194,7 @@ impl Proposal {
         // Reserve provenance for the host, never the model.
         match &action {
             CuratorAction::KnowledgeUpsert { properties, .. }
+            | CuratorAction::TopicAdd { properties, .. }
             | CuratorAction::ClaimAdd { properties, .. }
             | CuratorAction::ClaimSupersede { properties, .. }
                 if properties.contains_key("source_chunks") =>
@@ -232,6 +241,7 @@ impl Proposal {
         &self.source_chunks
     }
     fn draft(&self) -> Result<Option<(Draft, Option<u64>)>, String> {
+        let no_parents: Vec<u64> = Vec::new();
         let (form, title, desc, parents, properties, old) = match &self.action {
             // Update and retract carry no new node; they are applied in place.
             CuratorAction::Defer {}
@@ -243,6 +253,11 @@ impl Proposal {
                 parents,
                 properties,
             } => (Form::Fact, title, desc, parents, properties, None),
+            CuratorAction::TopicAdd {
+                title,
+                desc,
+                properties,
+            } => (Form::Topic, title, desc, &no_parents, properties, None),
             CuratorAction::ClaimAdd {
                 title,
                 desc,

@@ -25,6 +25,51 @@ pub struct Models {
     list: Vec<Backend>,
     /// `<data>/logs`: the agent-call log (`agent-calls.jsonl`) and the kept prompt/reply copies.
     log_dir: Option<std::path::PathBuf>,
+    /// The data folder, when curation runs agents that can act as subagents
+    /// (`curator.protocol = "agentic"`); `None` runs every model with the text protocol.
+    agentic_root: Option<std::path::PathBuf>,
+}
+
+/// A random run token: 128 bits from the operating system's random generator.
+fn random_token() -> Result<String, String> {
+    crate::web::page_nonce().map_err(|_| "the system random generator failed".to_string())
+}
+
+/// Run files and event logs left behind by a crashed run (older than a day) are removed.
+fn sweep_stale_runs(dir: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > std::time::Duration::from_secs(86_400));
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// What an agentic pass settled.
+#[derive(Debug, Default)]
+pub struct AgenticPass {
+    /// Ledger ids of the proposals the agents queued.
+    pub proposals: Vec<u64>,
+    /// Chunks those proposals cite.
+    pub cited: Vec<String>,
+    /// Hashes of the packets an agent settled (proposed from or deferred).
+    pub settled: Vec<String>,
+    /// Indexes (into the packets given) nobody settled.
+    pub unsettled: Vec<usize>,
+    /// Defers by reason, over every run of the pass.
+    pub deferred: std::collections::BTreeMap<String, usize>,
+    /// Whether at least one agent was started.
+    pub ran: bool,
+    pub failure: Option<String>,
+    pub resume_at: Option<u64>,
 }
 
 const KEEP_CALL_FILES: usize = 60;
@@ -92,6 +137,7 @@ pub fn models_for(cfg: &Config, data_root: &std::path::Path) -> Result<Models, S
     Ok(Models {
         list,
         log_dir: Some(data_root.join("logs")),
+        agentic_root: (cfg.curator.protocol == "agentic").then(|| data_root.to_path_buf()),
     })
 }
 
@@ -181,6 +227,7 @@ impl Models {
             "duration_ms": info.duration_ms, "exit_code": info.exit_code,
             "prompt_bytes": info.prompt_bytes, "reply_bytes": info.reply_bytes,
             "timeout_secs": info.timeout_secs, "cwd": info.cwd,
+            "agentic": info.agentic,
         });
         let mut f = std::fs::OpenOptions::new()
             .create(true)
@@ -199,9 +246,50 @@ impl Models {
         prompt: &str,
         notice: &mut impl Write,
     ) -> Result<String, String> {
+        self.run_slots(store, now, purpose, prompt, notice, false)
+    }
+
+    /// True when `slot` runs as a subagent (agentic protocol on a model that supports it).
+    pub fn is_agentic_slot(&self, slot: usize) -> bool {
+        self.agentic_root.is_some() && self.list.get(slot).is_some_and(Backend::supports_agentic)
+    }
+
+    pub fn any_agentic(&self) -> bool {
+        (0..self.list.len()).any(|s| self.is_agentic_slot(s))
+    }
+
+    /// True when some model is left for the text protocol after the agents had their turn.
+    pub fn any_text(&self) -> bool {
+        (0..self.list.len()).any(|s| !self.is_agentic_slot(s))
+    }
+
+    /// One call with the text protocol, on the models that did not run as agents.
+    pub fn run_text(
+        &self,
+        store: &Store,
+        now: u64,
+        purpose: &str,
+        prompt: &str,
+        notice: &mut impl Write,
+    ) -> Result<String, String> {
+        self.run_slots(store, now, purpose, prompt, notice, true)
+    }
+
+    fn run_slots(
+        &self,
+        store: &Store,
+        now: u64,
+        purpose: &str,
+        prompt: &str,
+        notice: &mut impl Write,
+        skip_agentic: bool,
+    ) -> Result<String, String> {
         let mut resume_at: Option<u64> = None;
         let mut failure: Option<String> = None;
         for (slot, model) in self.list.iter().enumerate() {
+            if skip_agentic && self.is_agentic_slot(slot) {
+                continue;
+            }
             let (until, strikes) = store.with_db(|db| links::quota_backoff(db, slot))?;
             if until > now {
                 resume_at = Some(resume_at.map_or(until, |r| r.min(until)));
@@ -288,6 +376,198 @@ impl Models {
             )),
             (None, None) => Err("no model command is configured".into()),
         }
+    }
+
+    /// Runs the agentic models (the ones that act as subagents) over `packets`, in chain
+    /// order. Each gets a run that holds only the packets nobody settled yet; a packet is
+    /// settled when the agent proposed from it or deferred it (or said it was finished). A
+    /// model that ends without settling everything, fails or is out of quota hands what is
+    /// left to the next one. Proposals already queued stay queued.
+    pub fn run_agentic(
+        &self,
+        store: &Store,
+        now: u64,
+        packets: &[&packets::LinkedPacket],
+        notice: &mut impl Write,
+    ) -> Result<AgenticPass, String> {
+        use memb_curator::agentic as ag;
+        let root = self.agentic_root.clone().ok_or("agentic curation is off")?;
+        let memb_exe = std::env::current_exe().map_err(|_| "could not find the memb program")?;
+        let mut pass = AgenticPass {
+            unsettled: (0..packets.len()).collect(),
+            ..AgenticPass::default()
+        };
+        for slot in 0..self.list.len() {
+            if !self.is_agentic_slot(slot) || pass.unsettled.is_empty() {
+                continue;
+            }
+            let model = &self.list[slot];
+            let (until, strikes) = store.with_db(|db| links::quota_backoff(db, slot))?;
+            if until > now {
+                pass.resume_at = Some(pass.resume_at.map_or(until, |r| r.min(until)));
+                let skipped = backend::CallInfo {
+                    program: model.program().to_string(),
+                    ..Default::default()
+                };
+                let _ = self.record_call(
+                    ("curate", slot),
+                    now,
+                    &format!("skipped: quota wait until {}", utc_stamp(until)),
+                    &skipped,
+                    "",
+                    None,
+                );
+                let _ = writeln!(
+                    notice,
+                    "memb: agent call [curate] skipped `{}` ({}): quota wait until {}",
+                    model.program(),
+                    if slot == 0 { "primary" } else { "fallback" },
+                    utc_stamp(until)
+                );
+                continue;
+            }
+            let token = random_token()?;
+            let run_id = format!("r{now}-{slot}-{}", &random_token()?[..8]);
+            let todo: Vec<&packets::LinkedPacket> =
+                pass.unsettled.iter().map(|&i| packets[i]).collect();
+            let spec = ag::RunSpec::from_packets(&run_id, &token, now, &todo);
+            let dir = crate::curator_mcp::run_dir(&root);
+            std::fs::create_dir_all(&dir).map_err(|_| "could not create the curator run folder")?;
+            sweep_stale_runs(&dir);
+            let spec_file = crate::curator_mcp::spec_path(&root, &run_id);
+            let events_file = crate::curator_mcp::events_path(&root, &run_id);
+            std::fs::write(
+                &spec_file,
+                serde_json::to_vec(&spec).map_err(|_| "could not write the curator run")?,
+            )
+            .map_err(|_| "could not write the curator run")?;
+            let agent = model.clone().with_agentic(
+                backend::AgenticLaunch {
+                    memb_exe: memb_exe.clone(),
+                    data_dir: root.clone(),
+                    run_id: run_id.clone(),
+                    token,
+                },
+                std::time::Duration::from_secs(ag::RUN_DEADLINE_SECS),
+            );
+            let prompt = ag::build_agent_prompt(todo.len(), ag::MAX_PROPOSALS_PER_RUN);
+            pass.ran = true;
+            let (result, mut info) = agent.run_with_info(&prompt);
+            let log = std::fs::read_to_string(&events_file).unwrap_or_default();
+            let seen = ag::Outcome::read(&log);
+            let _ = std::fs::remove_file(&spec_file);
+            // The event log (tool names, counts and fixed sentences, no chunk text) is kept
+            // next to the call log.
+            if let Some(logs) = &self.log_dir {
+                let keep = logs.join("curator-runs");
+                if std::fs::create_dir_all(&keep).is_ok() {
+                    let _ = std::fs::rename(&events_file, keep.join(format!("{run_id}.jsonl")));
+                    if let Ok(rd) = std::fs::read_dir(&keep) {
+                        let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+                        files.sort();
+                        let extra = files.len().saturating_sub(KEEP_CALL_FILES);
+                        for old in files.into_iter().take(extra) {
+                            let _ = std::fs::remove_file(old);
+                        }
+                    }
+                }
+            } else {
+                let _ = std::fs::remove_file(&events_file);
+            }
+            let settled_local = seen.resolved(&spec);
+            for p in &spec.packets {
+                if settled_local.contains(&p.index) {
+                    pass.settled.push(p.hash.clone());
+                }
+            }
+            let before = pass.unsettled.clone();
+            pass.unsettled = before
+                .iter()
+                .enumerate()
+                .filter(|(n, _)| !settled_local.contains(&(n + 1)))
+                .map(|(_, &i)| i)
+                .collect();
+            pass.proposals.extend(seen.proposals.iter().copied());
+            pass.cited.extend(seen.cited.iter().cloned());
+            for reason in seen.deferred.values() {
+                *pass.deferred.entry(reason.clone()).or_default() += 1;
+            }
+            info.agentic = Some(json!({
+                "run_id": run_id, "packets": todo.len(), "settled": settled_local.len(),
+                "tool_calls": seen.tool_calls, "tools": seen.tools,
+                "tool_errors": seen.tool_errors, "first_errors": seen.first_errors,
+                "proposals": seen.proposals, "deferred_chunks": seen.deferred.len(),
+                "finished": seen.finished,
+                "terminal": match &result {
+                    Ok(_) if pass.unsettled.is_empty() => "done",
+                    Ok(_) => "no_terminal_action",
+                    Err(backend::RunError::Quota(_)) => "quota",
+                    Err(backend::RunError::Other(_)) => "process_failed",
+                },
+            }));
+            let outcome = match &result {
+                Ok(_) if pass.unsettled.is_empty() => "ok".to_string(),
+                Ok(_) => format!("ended with {} packet(s) unsettled", pass.unsettled.len()),
+                Err(backend::RunError::Quota(_)) => "quota used up".to_string(),
+                Err(backend::RunError::Other(r)) => format!("failed: {r}"),
+            };
+            let copy = self.record_call(
+                ("curate", slot),
+                now,
+                &outcome,
+                &info,
+                &prompt,
+                result.as_deref().ok(),
+            );
+            let _ = writeln!(
+                notice,
+                "memb: agent call [curate] {} {}: {outcome}; {} tool call(s), {} refused, {} proposal(s) queued{}{}",
+                if slot == 0 { "primary" } else { "fallback" },
+                info.summary(),
+                seen.tool_calls,
+                seen.tool_errors,
+                seen.proposals.len(),
+                info.transcript
+                    .as_ref()
+                    .map_or(String::new(), |t| format!("; agent transcript {t}")),
+                copy.map_or(String::new(), |c| format!("; memb copy {c}"))
+            );
+            match result {
+                Ok(_) => {
+                    if until != 0 || strikes != 0 {
+                        store.with_db(|db| links::set_quota_backoff(db, slot, 0, 0))?;
+                    }
+                    if !pass.unsettled.is_empty() {
+                        pass.failure = Some(format!(
+                            "the agent ended without settling {} packet(s)",
+                            pass.unsettled.len()
+                        ));
+                    }
+                }
+                Err(backend::RunError::Quota(wait)) => {
+                    let wait = wait
+                        .unwrap_or_else(|| quota::default_backoff(strikes))
+                        .clamp(quota::MIN_BACKOFF, quota::MAX_BACKOFF);
+                    let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+                    let until = now.saturating_add(wait_ms);
+                    store.with_db(|db| {
+                        links::set_quota_backoff(db, slot, until, strikes.saturating_add(1))
+                    })?;
+                    let _ = writeln!(
+                        notice,
+                        "memb: `{}` has used up its quota; not calling it for {}",
+                        model.program(),
+                        in_words(wait_ms)
+                    );
+                    pass.resume_at = Some(pass.resume_at.map_or(until, |r| r.min(until)));
+                }
+                Err(backend::RunError::Other(reason)) => {
+                    let _ = writeln!(notice, "memb: `{}` failed: {reason}", model.program());
+                    pass.failure = Some(reason);
+                }
+            }
+        }
+        Ok(pass)
     }
 
     /// Forget every quota wait (`memb curate --retry-now`).
@@ -431,7 +711,12 @@ pub fn run_curate(
         let pending = store
             .with_db(|db| ledger::list(db, Some(&Status::Pending), 200))?
             .len();
-        if pending + backend::MAX_PROPOSALS_PER_RUN > ledger::MAX_PENDING {
+        let per_run = if models.any_agentic() {
+            memb_curator::agentic::MAX_PROPOSALS_PER_RUN
+        } else {
+            backend::MAX_PROPOSALS_PER_RUN
+        };
+        if pending + per_run > ledger::MAX_PENDING {
             return Err("too many pending proposals; apply or reject some first".into());
         }
         (summarized, embedded) = summarize_staged(store, models, now, &staged, notice)?;
@@ -488,14 +773,21 @@ pub fn run_curate(
             title: n.title.clone(),
         })
         .collect();
+    // An agent reads the evidence through its tools, so it is not held to the prompt size:
+    // it is given every fresh packet. The text protocol sends what fits in one prompt.
+    let agentic = models.any_agentic();
     let (prompt, included) = backend::build_packet_prompt(&fresh, &catalog);
-    let sent: Vec<&packets::LinkedPacket> = included.iter().map(|&i| &fresh[i]).collect();
+    let sent: Vec<&packets::LinkedPacket> = if agentic {
+        fresh.iter().collect()
+    } else {
+        included.iter().map(|&i| &fresh[i]).collect()
+    };
     let mut summary = Summary {
         staged_now,
         expired_chunks,
         expired_proposals,
         chunks_sent: sent.iter().map(|p| p.chunks.len()).sum(),
-        prompt_bytes: prompt.len(),
+        prompt_bytes: if agentic { 0 } else { prompt.len() },
         packets: sent.len(),
         packets_already_judged: already_judged,
         links: links_made,
@@ -517,28 +809,106 @@ pub fn run_curate(
     if sent.is_empty() || dry_run {
         return Ok(summary);
     }
-    // Defense in depth: capture already refuses credentials; never send one onward.
-    memb_core::reject_secrets(&prompt).map_err(|_| "sensitive text found; nothing was sent")?;
+    if !agentic {
+        // Defense in depth: capture already refuses credentials; never send one onward.
+        memb_core::reject_secrets(&prompt).map_err(|_| "sensitive text found; nothing was sent")?;
+    }
     writeln!(
         notice,
-        "memb: sending {} evidence packet(s) with {} chunk(s) ({} bytes) of private conversation text to `{}`",
+        "memb: {} {} evidence packet(s) with {} chunk(s) of private conversation text {} `{}`",
+        if agentic { "giving agents" } else { "sending" },
         sent.len(),
         summary.chunks_sent,
-        prompt.len(),
+        if agentic {
+            "to read through memb's curator tools:"
+        } else {
+            "to"
+        },
         models.names()
     )
     .map_err(|_| "output failed")?;
-    let reply = models.run(store, now, "curate", &prompt, notice)?;
-    let allowed: BTreeMap<String, String> = sent
-        .iter()
-        .flat_map(|p| {
-            p.chunks
-                .iter()
-                .map(|c| (c.chunk_id.clone(), c.session_id.clone()))
-        })
-        .collect();
-    let (proposals, mut skipped) = backend::parse_response_with_reasons(&reply, &allowed)?;
     let mut cited: Vec<String> = Vec::new();
+    let mut judged: Vec<String> = Vec::new();
+    // Packets still to be judged with the text protocol.
+    let mut text_packets: Vec<&packets::LinkedPacket> = sent.clone();
+    let mut progress = false;
+    if agentic {
+        let pass = models.run_agentic(store, now, &sent, notice)?;
+        progress = !pass.proposals.is_empty() || !pass.settled.is_empty();
+        summary.proposals.extend(pass.proposals.iter().copied());
+        cited.extend(pass.cited.iter().cloned());
+        judged.extend(pass.settled.iter().cloned());
+        text_packets = pass.unsettled.iter().map(|&i| sent[i]).collect();
+        if !pass.deferred.is_empty() {
+            let _ = writeln!(
+                notice,
+                "memb: agents deferred chunks: {}",
+                pass.deferred
+                    .iter()
+                    .map(|(r, n)| format!("{r} ({n})"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            );
+        }
+        if !text_packets.is_empty() && !models.any_text() {
+            if !progress {
+                return Err(pass.failure.unwrap_or_else(|| match pass.resume_at {
+                    Some(at) => format!(
+                        "the model quota is used up; curation can resume in about {} (`memb curate --retry-now` tries anyway)",
+                        in_words(at.saturating_sub(now))
+                    ),
+                    None => "no model command is configured".into(),
+                }));
+            }
+            let _ = writeln!(
+                notice,
+                "memb: {} packet(s) were not settled and stay for the next run",
+                text_packets.len()
+            );
+            text_packets.clear();
+        }
+    }
+    let mut proposals = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    if !text_packets.is_empty() {
+        let owned: Vec<packets::LinkedPacket> = text_packets.iter().map(|p| (*p).clone()).collect();
+        let (text_prompt, text_included) = backend::build_packet_prompt(&owned, &catalog);
+        memb_core::reject_secrets(&text_prompt)
+            .map_err(|_| "sensitive text found; nothing was sent")?;
+        let text_sent: Vec<&packets::LinkedPacket> =
+            text_included.iter().map(|&i| text_packets[i]).collect();
+        if agentic {
+            let _ = writeln!(
+                notice,
+                "memb: sending {} unsettled packet(s) ({} bytes) to the text models",
+                text_sent.len(),
+                text_prompt.len()
+            );
+        }
+        match models.run_text(store, now, "curate", &text_prompt, notice) {
+            Ok(reply) => {
+                let allowed: BTreeMap<String, String> = text_sent
+                    .iter()
+                    .flat_map(|p| {
+                        p.chunks
+                            .iter()
+                            .map(|c| (c.chunk_id.clone(), c.session_id.clone()))
+                    })
+                    .collect();
+                let (found, reasons) = backend::parse_response_with_reasons(&reply, &allowed)?;
+                proposals = found;
+                skipped = reasons;
+                judged.extend(text_sent.iter().map(|p| p.hash.clone()));
+            }
+            Err(e) if progress => {
+                let _ = writeln!(
+                    notice,
+                    "memb: the text models could not judge the rest ({e}); those packets stay for the next run"
+                );
+            }
+            Err(e) => return Err(e),
+        }
+    }
     for p in proposals {
         // The proposal is validated now and again when applied.
         if memb_core::reject_secrets(&p.action_json.to_string()).is_err() {
@@ -586,7 +956,7 @@ pub fn run_curate(
     // The model judged these packets: an identical packet is not sent again until it
     // changes or the entry expires. Only chunks that a saved proposal cites leave staging;
     // the rest were deferred and stay staged until the staging limit.
-    let hashes: Vec<String> = sent.iter().map(|p| p.hash.clone()).collect();
+    let hashes: Vec<String> = judged;
     store.with_db(|db| links::record_hashes(db, &hashes, now, ttl))?;
     cited.sort();
     cited.dedup();
@@ -600,10 +970,39 @@ pub fn run_curate(
 }
 
 /// The store revisions an action writes, so they can be recorded and reversed together.
+/// The action of a stored proposal with the nodes of the proposals it waits for added as
+/// parents. `Err` while one of them is not applied yet.
+fn resolve_after(store: &Store, p: &ledger::StoredProposal) -> Result<Value, String> {
+    let mut action = p.action.clone();
+    for dep in &p.after {
+        let d = store
+            .with_db(|db| ledger::get(db, *dep))?
+            .ok_or_else(|| format!("proposal {dep} is gone"))?;
+        let node = match (d.status, d.node_id) {
+            (Status::Applied, Some(n)) => n,
+            _ => {
+                return Err(format!(
+                    "apply proposal {dep} first: this one hangs under its node"
+                ))
+            }
+        };
+        let obj = action
+            .as_object_mut()
+            .ok_or("stored proposal is not an object")?;
+        let parents = obj.entry("parents").or_insert_with(|| json!([]));
+        if let Some(list) = parents.as_array_mut() {
+            list.push(json!(node));
+        }
+    }
+    Ok(action)
+}
+
 fn revision_ops(action: &CuratorAction) -> &'static [&'static str] {
     match action {
         CuratorAction::Defer {} => &[],
-        CuratorAction::KnowledgeUpsert { .. } | CuratorAction::ClaimAdd { .. } => &["remember"],
+        CuratorAction::KnowledgeUpsert { .. }
+        | CuratorAction::TopicAdd { .. }
+        | CuratorAction::ClaimAdd { .. } => &["remember"],
         CuratorAction::ClaimSupersede { .. } => &["supersede_old", "supersede_new"],
         CuratorAction::Update { .. } => &["update"],
         CuratorAction::Retract { .. } => &["retract"],
@@ -693,8 +1092,12 @@ fn auto_apply(
             continue;
         };
         let ready = (|| -> Result<Option<Proposal>, String> {
+            // A proposal that hangs under another waits until that one is applied.
+            let Ok(resolved) = resolve_after(store, &p) else {
+                return Ok(None);
+            };
             let action: CuratorAction =
-                serde_json::from_value(p.action.clone()).map_err(|e| e.to_string())?;
+                serde_json::from_value(resolved).map_err(|e| e.to_string())?;
             if applied.len() >= limit || is_cascade(store, &action)? {
                 return Ok(None);
             }
@@ -1027,7 +1430,7 @@ pub fn apply_interactive(
     if proposal.status != Status::Pending {
         return Err(format!("proposal is {:?}, not pending", proposal.status).to_lowercase());
     }
-    let action: CuratorAction = serde_json::from_value(proposal.action.clone())
+    let action: CuratorAction = serde_json::from_value(resolve_after(store, &proposal)?)
         .map_err(|_| "stored proposal is not a valid action")?;
     let prepared = Proposal::prepare(action, &proposal.sources)?;
     let display = serde_json::to_string(&show(store, id)?).map_err(|_| "preview failed")?;
@@ -1165,6 +1568,7 @@ mod tests {
         let models = Models {
             list: Vec::new(),
             log_dir: Some(dir.clone()),
+            agentic_root: None,
         };
         let info = backend::CallInfo {
             program: "agy".into(),
@@ -1248,6 +1652,7 @@ mod tests {
         let models = Models {
             list: vec![fake("cmd /C echo []"), fake("cmd /C echo SECOND")],
             log_dir: None,
+            agentic_root: None,
         };
         let reply = models.run(&store, 1, "test", "p", &mut Vec::new()).unwrap();
         assert!(reply.contains("[]") && !reply.contains("SECOND"), "{reply}");
@@ -1267,6 +1672,7 @@ mod tests {
                 fake("cmd /C echo LAST"),
             ],
             log_dir: None,
+            agentic_root: None,
         };
         let now = 2_000_000_000_000u64;
         let reply = models
@@ -1288,6 +1694,7 @@ mod tests {
         let models = Models {
             list: vec![fake(quota_msg), fake("cmd /C echo FALLBACK-ANSWER")],
             log_dir: None,
+            agentic_root: None,
         };
         let mut notice = Vec::new();
         let now = 1_000_000_000_000u64;
@@ -1337,6 +1744,7 @@ mod tests {
         let models = Models {
             list: vec![fake(msg)],
             log_dir: None,
+            agentic_root: None,
         };
         let now = 5_000_000_000_000u64;
         let e = models
@@ -1362,6 +1770,7 @@ mod tests {
         let ok = Models {
             list: vec![fake("cmd /C echo fine")],
             log_dir: None,
+            agentic_root: None,
         };
         ok.run(&store, now + 900_001, "test", "p", &mut Vec::new())
             .unwrap();
@@ -1379,6 +1788,7 @@ mod tests {
         let models = Models {
             list: vec![fake("cmd /C exit 1"), fake("cmd /C echo SECOND")],
             log_dir: None,
+            agentic_root: None,
         };
         let reply = models.run(&store, 1, "test", "p", &mut Vec::new()).unwrap();
         assert!(reply.contains("SECOND"));
@@ -1389,6 +1799,7 @@ mod tests {
         let only = Models {
             list: vec![fake("cmd /C exit 1")],
             log_dir: None,
+            agentic_root: None,
         };
         assert!(only
             .run(&store, 1, "test", "p", &mut Vec::new())

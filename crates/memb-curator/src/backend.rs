@@ -15,6 +15,8 @@ pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 pub const MAX_PROMPT_BYTES: usize = 96 * 1024;
 pub const MAX_PROPOSALS_PER_RUN: usize = 8;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(180);
+/// Largest event stream read from an agentic run.
+const AGENTIC_STREAM_CAP: usize = 24 * 1024 * 1024;
 const MAX_ARGS: usize = 64;
 const MAX_ARG_BYTES: usize = 256;
 const MAX_NODE_LINES: usize = 200;
@@ -30,6 +32,18 @@ pub struct Backend {
     /// opencode: the empty home directory its isolation points `HOME`, `USERPROFILE` and
     /// `XDG_CONFIG_HOME` at (see [`Backend::with_opencode`]).
     opencode_home: Option<std::path::PathBuf>,
+    /// opencode as a subagent: the curator tools it may use (see [`AgenticLaunch`]).
+    agentic: Option<AgenticLaunch>,
+}
+
+/// What an agentic opencode run needs to reach memb's curator tools.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgenticLaunch {
+    /// The memb program the agent starts as `memb mcp --curator`.
+    pub memb_exe: std::path::PathBuf,
+    pub data_dir: std::path::PathBuf,
+    pub run_id: String,
+    pub token: String,
 }
 
 /// Inline opencode configuration: no updates, no sharing, every permission denied (so the
@@ -92,7 +106,55 @@ impl Backend {
             cwd: None,
             agy_home: None,
             opencode_home: None,
+            agentic: None,
         })
+    }
+
+    /// True for a command that can be confined to memb's curator tools and run as a
+    /// subagent (opencode, whose tool list was probed; codex and agy keep the text protocol).
+    pub fn supports_agentic(&self) -> bool {
+        self.opencode_home.is_some()
+    }
+
+    /// Runs opencode as a subagent: the only tools it has are memb's curator tools, which it
+    /// starts itself as `memb mcp --curator`. Time is the only budget (`timeout`).
+    pub fn with_agentic(mut self, launch: AgenticLaunch, timeout: Duration) -> Self {
+        self.agentic = Some(launch);
+        self.timeout = timeout;
+        self
+    }
+
+    /// The opencode configuration of this run.
+    fn opencode_config(&self) -> String {
+        let Some(a) = &self.agentic else {
+            return OPENCODE_STERILE_CONFIG.to_string();
+        };
+        let mut environment = serde_json::json!({
+            "MEMB_DATA_DIR": a.data_dir.to_string_lossy(),
+            "MEMB_INTERNAL": "1",
+            "MEMB_CURATOR_RUN": a.run_id,
+            "MEMB_CURATOR_TOKEN": a.token,
+            // The agent sees relevance, not how many edges a node has.
+            "MEMB_RETRIEVAL_EDGE_BOOST": "0",
+            "MEMB_RETRIEVAL_EDGE_FILL": "0",
+        });
+        if let Some(v) = std::env::var_os("MEMB_NO_CALL_TRANSCRIPTS") {
+            environment["MEMB_NO_CALL_TRANSCRIPTS"] = serde_json::json!(v.to_string_lossy());
+        }
+        // The curator server is memb's own process: it keeps the user's real profile.
+        for var in ["USERPROFILE", "HOME"] {
+            if let Some(real) = std::env::var_os(var) {
+                environment[var] = serde_json::json!(real.to_string_lossy());
+            }
+        }
+        serde_json::json!({
+            "autoupdate": false, "share": "disabled", "instructions": [], "plugin": [],
+            "permission": {"*": "deny", "memb_*": "allow"},
+            "mcp": {"memb": {"type": "local", "enabled": true,
+                "command": [a.memb_exe.to_string_lossy(), "mcp", "--curator"],
+                "environment": environment}},
+        })
+        .to_string()
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -134,6 +196,9 @@ impl Backend {
             self.timeout,
             self.cwd.as_deref(),
         );
+        if self.agentic.is_some() {
+            info.protocol = "opencode-agentic";
+        }
         info.prompt_bytes = prompt.len();
         let started = Instant::now();
         let result = self.run_inner(prompt, &mut info);
@@ -201,7 +266,7 @@ impl Backend {
                 .env("HOME", home)
                 .env("USERPROFILE", home)
                 .env("XDG_CONFIG_HOME", home.join("config"))
-                .env("OPENCODE_CONFIG_CONTENT", OPENCODE_STERILE_CONFIG)
+                .env("OPENCODE_CONFIG_CONTENT", self.opencode_config())
                 .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
                 .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
                 .env("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1");
@@ -268,7 +333,10 @@ impl Backend {
             prompt.as_bytes().to_vec()
         };
         // The stream protocol repeats the answer in its events, so it may be bigger on the wire.
-        let read_cap = if self.agy_home.is_some() || self.opencode_home.is_some() {
+        let read_cap = if self.agentic.is_some() {
+            // An agent's event stream carries every tool result it read.
+            AGENTIC_STREAM_CAP
+        } else if self.agy_home.is_some() || self.opencode_home.is_some() {
             MAX_OUTPUT_BYTES * 3
         } else {
             MAX_OUTPUT_BYTES
@@ -411,6 +479,21 @@ impl Backend {
                     .map_err(|_| "curation command output was not text".to_string())?;
                 if self.agy_home.is_some() {
                     parse_agy_stream(&text).map_err(|e| quota().unwrap_or(RunError::Other(e)))
+                } else if opencode && self.agentic.is_some() {
+                    // The work is in the tool calls; the closing sentence may be missing.
+                    match parse_opencode_stream(&text) {
+                        Ok(reply) => Ok(reply),
+                        Err(e) => quota().map_or_else(
+                            || {
+                                if text.contains("\"type\":\"step_finish\"") {
+                                    Ok(String::new())
+                                } else {
+                                    Err(RunError::Other(e))
+                                }
+                            },
+                            Err,
+                        ),
+                    }
                 } else if opencode {
                     parse_opencode_stream(&text).map_err(|e| quota().unwrap_or(RunError::Other(e)))
                 } else {
@@ -455,6 +538,9 @@ pub struct CallInfo {
     pub cwd: Option<String>,
     /// Where the agent kept this call's own transcript, when memb can say (agy).
     pub transcript: Option<String>,
+    /// An agentic run: tool calls, refusals, proposals and deferrals (counts and fixed
+    /// sentences only), filled in by `memb curate` from the curator server's event log.
+    pub agentic: Option<serde_json::Value>,
 }
 
 fn arg_value(argv: &[String], long: &str, short: Option<&str>) -> Option<String> {
@@ -983,8 +1069,13 @@ fn clip_name(name: &str) -> String {
 
 /// One short reason why an item of the model's reply is not an action memb can read. Built
 /// from fixed sentences and, at most, a clipped field name: model text is never repeated.
-fn why_not_an_action(object: &serde_json::Map<String, Value>) -> String {
-    const ACTIONS: [(&str, &[&str], &[&str]); 5] = [
+pub(crate) fn why_not_an_action(object: &serde_json::Map<String, Value>) -> String {
+    const ACTIONS: [(&str, &[&str], &[&str]); 6] = [
+        (
+            "TOPIC_ADD",
+            &["title", "desc"],
+            &["title", "desc", "properties"],
+        ),
         (
             "KNOWLEDGE_UPSERT",
             &["title", "desc", "parents"],
@@ -1555,7 +1646,7 @@ mod tests {
         // The words on stdout (protocol events) are not an error message either: only ERROR log lines count.
         let stdout_words = stub_script(
             "stdout",
-            "echo {\"type\":\"step_start\",\"sessionID\":\"ses_q\",\"part\":{\"note\":\"usage limit quota\"}}\r\nexit /b 1",
+            "echo {\"type\":\"step_start\",\"sessionID\":\"ses_q\",\"part\":{\"text\":\"usage limit quota\"}}\r\nexit /b 1",
         )
         .with_opencode(home.clone());
         assert!(matches!(

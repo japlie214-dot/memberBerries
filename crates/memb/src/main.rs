@@ -1,5 +1,6 @@
 mod config;
 mod curate;
+mod curator_mcp;
 mod diag;
 mod embed_service;
 mod errlog;
@@ -495,9 +496,17 @@ fn main() {
             std::process::exit(1);
         }
     }
+    if args == ["mcp", "--curator"] {
+        // The tools of a curation agent; refuses unless `memb curate` opened a run for it.
+        if let Err(message) = curator_mcp::serve() {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args != ["mcp"] {
         eprintln!(
-            "Usage: memb mcp | memb search [--json] <query> | memb web [--port PORT] | memb mirror --out <dir> | memb revisions [--node <id>] | memb rollback --rev <id> | memb daemon [--mirror-out <dir>] | memb pocket ... | memb form ... | memb curate [--dry-run | --retry-now] | memb proposals [...] | memb doctor | memb config list|get|set|unset | memb setup [status|config|task|model|migrate|all] | memb uninstall [--yes] | memb inspect session <id> | memb chunk read <id> | memb history [--node <id>] | memb routine run-now | memb --version"
+            "Usage: memb mcp | memb mcp --curator (used by memb curate) | memb search [--json] <query> | memb web [--port PORT] | memb mirror --out <dir> | memb revisions [--node <id>] | memb rollback --rev <id> | memb daemon [--mirror-out <dir>] | memb pocket ... | memb form ... | memb curate [--dry-run | --retry-now] | memb proposals [...] | memb doctor | memb config list|get|set|unset | memb setup [status|config|task|model|migrate|all] | memb uninstall [--yes] | memb inspect session <id> | memb chunk read <id> | memb history [--node <id>] | memb routine run-now | memb --version"
         );
         std::process::exit(2);
     }

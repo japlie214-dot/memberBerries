@@ -97,6 +97,10 @@ pub struct Curator {
     pub fallback_command_2: Option<String>,
     /// Tried last (0.32.0). Unset or empty: none.
     pub fallback_command_3: Option<String>,
+    /// How a model that can act (opencode) is used: `agentic` runs it as a subagent that
+    /// reads and proposes through memb's curator tools; `text` sends one prompt and reads one
+    /// JSON reply. Models that cannot be confined to those tools always use `text`.
+    pub protocol: String,
     pub chunk_to_chunk_threshold: f64,
     pub chunk_to_node_threshold: f64,
     pub staging_ttl_days: u32,
@@ -274,6 +278,7 @@ impl Default for Curator {
             fallback_command: None,
             fallback_command_2: None,
             fallback_command_3: None,
+            protocol: "agentic".into(),
             chunk_to_chunk_threshold: 0.72,
             chunk_to_node_threshold: 0.70,
             staging_ttl_days: 30,
@@ -478,6 +483,9 @@ impl Config {
                 memb_curator::backend::Backend::from_command(f)
                     .map_err(|e| format!("{key}: {e}"))?;
             }
+        }
+        if c.protocol != "agentic" && c.protocol != "text" {
+            return Err("curator.protocol must be \"agentic\" or \"text\"".into());
         }
         let fixed = Curator::default();
         if c.chunk_to_chunk_threshold != fixed.chunk_to_chunk_threshold

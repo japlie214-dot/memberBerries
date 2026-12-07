@@ -50,6 +50,9 @@ pub struct StoredProposal {
     /// True when memb applied it without a typed confirmation (auto-apply).
     #[serde(default)]
     pub auto: bool,
+    /// Proposals that must be applied first; their nodes become parents of this one (spike T080).
+    #[serde(default)]
+    pub after: Vec<u64>,
 }
 
 fn load(raw: &[u8]) -> Result<StoredProposal, String> {
@@ -70,6 +73,17 @@ pub fn add(
     now_ms: u64,
     action: Value,
     sources: Vec<(String, String)>,
+) -> Result<u64, String> {
+    add_after(db, now_ms, action, sources, Vec::new())
+}
+
+/// Like [`add`], for a proposal that hangs under the nodes of other proposals once they are applied.
+pub fn add_after(
+    db: &Database,
+    now_ms: u64,
+    action: Value,
+    sources: Vec<(String, String)>,
+    after: Vec<u64>,
 ) -> Result<u64, String> {
     if serde_json::to_vec(&action)
         .map_err(|e| e.to_string())?
@@ -106,6 +120,7 @@ pub fn add(
                 node_id: None,
                 revisions: Vec::new(),
                 auto: false,
+                after,
             },
         )?;
         id

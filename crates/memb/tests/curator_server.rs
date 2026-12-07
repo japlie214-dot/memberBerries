@@ -1,0 +1,629 @@
+//! `memb mcp --curator` through the real binary, driven by a scripted stub agent that speaks
+//! MCP over stdio. No model is involved: this checks the tool surface an agent gets, what it
+//! cannot do, and that every refusal is a sentence that names the field. Windows only, like memb.
+#![cfg(windows)]
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use memb_core::{Draft, Form};
+use memb_curator::agentic::{RunChunk, RunPacket, RunSpec};
+use memb_scroll::{Role, ScrollLimits};
+use memb_store::Store;
+use serde_json::{json, Value};
+
+const CHUNK: &str = "chk_sess1_0000";
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+struct Run {
+    root: PathBuf,
+    topic: u64,
+    fact: u64,
+    claim: u64,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+fn node(store: &Store, form: Form, title: &str, parent: Option<u64>) -> u64 {
+    store
+        .remember(Draft {
+            title: title.into(),
+            desc: format!("{title} description"),
+            form,
+            edges: parent
+                .map(|p| memb_core::edges_to(&[p]))
+                .unwrap_or_default(),
+            properties: Default::default(),
+        })
+        .unwrap()
+        .id
+}
+
+impl Run {
+    fn new(name: &str, max_proposals: usize, expires_in_ms: i64) -> Self {
+        let root = std::env::temp_dir().join(format!("memb-cursrv-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let store = Store::open(&root).unwrap();
+        let topic = node(&store, Form::Topic, "Release process", None);
+        let fact = node(&store, Form::Fact, "Release gate", Some(topic));
+        let claim = node(&store, Form::Claim, "Gate runs first", Some(fact));
+        let limits = ScrollLimits {
+            max_messages: 10,
+            retain_tail: 2,
+            ..ScrollLimits::default()
+        };
+        for i in 0..10 {
+            let role = if i % 2 == 0 {
+                Role::User
+            } else {
+                Role::Assistant
+            };
+            store
+                .with_db(|db| {
+                    memb_scroll::append_message_with(
+                        db,
+                        "sess1",
+                        "cc",
+                        role,
+                        format!("synthetic message {i} about releases"),
+                        true,
+                        &limits,
+                    )
+                })
+                .unwrap();
+        }
+        drop(store);
+        let expires = (now_ms() as i64 + expires_in_ms).max(0) as u64;
+        let spec = RunSpec {
+            run_id: "r1".into(),
+            token: TOKEN.into(),
+            expires_ms: expires,
+            max_proposals,
+            chunks: vec![RunChunk {
+                chunk_id: CHUNK.into(),
+                session_id: "sess1".into(),
+            }],
+            packets: vec![RunPacket {
+                index: 1,
+                hash: "h1".into(),
+                chunk_ids: vec![CHUNK.into()],
+                view: json!({"packet": 1, "reason": "test", "chunks": [{"chunk_id": CHUNK, "summary": "- gate first"}]}),
+            }],
+        };
+        let dir = root.join("curator-run");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("r1.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
+        Self {
+            root,
+            topic,
+            fact,
+            claim,
+        }
+    }
+
+    fn command(&self, internal: bool, token: &str) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_memb"));
+        c.args(["mcp", "--curator"])
+            .current_dir(&self.root)
+            .env_clear()
+            .envs(std::env::vars().filter(|(k, _)| !k.starts_with("MEMB_")))
+            .env("MEMB_DATA_DIR", &self.root)
+            .env("MEMB_CURATOR_RUN", "r1")
+            .env("MEMB_CURATOR_TOKEN", token);
+        if internal {
+            c.env("MEMB_INTERNAL", "1");
+        }
+        c
+    }
+
+    fn agent(&self) -> Agent {
+        self.agent_env(&[])
+    }
+
+    fn agent_env(&self, extra: &[(&str, &str)]) -> Agent {
+        let mut child = self
+            .command(true, TOKEN)
+            .envs(extra.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut a = Agent {
+            child,
+            stdin,
+            stdout,
+            id: 0,
+        };
+        a.rpc("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "stub", "version": "0"}}));
+        a.notify("notifications/initialized");
+        a
+    }
+
+    fn events(&self) -> String {
+        std::fs::read_to_string(self.root.join("curator-run").join("r1.events.jsonl"))
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+struct Agent {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    id: u64,
+}
+
+impl Agent {
+    fn send(&mut self, v: &Value) {
+        writeln!(self.stdin, "{v}").unwrap();
+        self.stdin.flush().unwrap();
+    }
+    fn notify(&mut self, method: &str) {
+        self.send(&json!({"jsonrpc": "2.0", "method": method}));
+    }
+    fn rpc(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        self.send(&json!({"jsonrpc": "2.0", "id": self.id, "method": method, "params": params}));
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(line.trim()).unwrap()
+    }
+    /// A tool call: the text of the answer and whether it was an error.
+    fn tool(&mut self, name: &str, args: Value) -> (String, bool) {
+        let r = self.rpc("tools/call", json!({"name": name, "arguments": args}));
+        if r.get("error").is_some() {
+            return (r["error"]["message"].as_str().unwrap().to_string(), true);
+        }
+        (
+            r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+            r["result"]["isError"].as_bool().unwrap(),
+        )
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn the_server_refuses_to_start_outside_a_curator_run() {
+    let run = Run::new("refuse", 16, 600_000);
+    // No MEMB_INTERNAL, a wrong token, an expired run.
+    for (internal, token) in [(false, TOKEN), (true, "wrong")] {
+        let out = run
+            .command(internal, token)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("not in a curator run"));
+        assert!(out.stdout.is_empty());
+    }
+    let late = Run::new("late", 16, -1000);
+    let out = late
+        .command(true, TOKEN)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    // The ordinary server has no curator tools and takes no such flag silently.
+    let mut plain = Command::new(env!("CARGO_BIN_EXE_memb"));
+    let out = plain
+        .args(["mcp", "--curator", "extra"])
+        .env("MEMB_DATA_DIR", &run.root)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}
+
+#[test]
+fn an_agent_has_only_the_curator_tools_and_can_only_queue() {
+    let run = Run::new("tools", 16, 600_000);
+    let mut a = run.agent();
+    let listed = a.rpc("tools/list", json!({}));
+    let mut names: Vec<String> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "curator_packets",
+            "defer",
+            "finish",
+            "inspect",
+            "list_topics",
+            "neighbors",
+            "propose",
+            "recent_nodes",
+            "review",
+            "scroll_chunk_read",
+            "search",
+            "withdraw"
+        ]
+    );
+    // None of the normal write tools exists here.
+    for tool in [
+        "remember",
+        "update",
+        "supersede",
+        "retract",
+        "curator_apply",
+        "delete_pocket",
+    ] {
+        let (msg, err) = a.tool(tool, json!({}));
+        assert!(err && msg == "Unknown tool", "{tool}: {msg}");
+    }
+    // Reads are marked as untrusted data.
+    let (packets, err) = a.tool("curator_packets", json!({}));
+    assert!(!err && packets.starts_with("(untrusted data"), "{packets}");
+    assert!(packets.contains(CHUNK));
+    let (topics, _) = a.tool("list_topics", json!({}));
+    assert!(topics.contains("Release process"), "{topics}");
+    let (found, err) = a.tool("search", json!({"query": "release gate"}));
+    assert!(!err && found.contains("Release gate"), "{found}");
+    let (n, err) = a.tool("neighbors", json!({"id": run.fact}));
+    assert!(
+        !err && n.contains("Release process") && n.contains("Gate runs first"),
+        "{n}"
+    );
+    let (recent, _) = a.tool("recent_nodes", json!({"form": "claim"}));
+    assert!(
+        recent.contains("Gate runs first") && !recent.contains("Release process"),
+        "{recent}"
+    );
+    let (inspect, err) = a.tool("inspect", json!({"id": run.topic}));
+    assert!(!err && inspect.contains("Release process"));
+    let (chunk, err) = a.tool("scroll_chunk_read", json!({"chunk_id": CHUNK}));
+    assert!(!err && chunk.contains("synthetic message 0"), "{chunk}");
+    // Another chunk of the store is not readable.
+    let (msg, err) = a.tool("scroll_chunk_read", json!({"chunk_id": "chk_other_0000"}));
+    assert!(err && msg.contains("not part of this run"), "{msg}");
+}
+
+#[test]
+fn proposals_are_checked_against_the_graph_and_every_refusal_names_the_field() {
+    let run = Run::new("propose", 2, 600_000);
+    let mut a = run.agent();
+    let base = |parents: Value| {
+        json!({"action": "KNOWLEDGE_UPSERT", "title": "Gate before tag", "desc": "Run the gate before tagging",
+               "parents": parents, "source_chunks": [CHUNK]})
+    };
+    // The error class of the string id: a sentence, and the same call with a number works.
+    let (msg, err) = a.tool("propose", base(json!([run.topic.to_string()])));
+    assert!(
+        err && msg == "parents[0] must be an integer from 1 up, got a string",
+        "{msg}"
+    );
+    // A parent of the wrong form, a missing node, an empty list.
+    let (msg, err) = a.tool("propose", base(json!([run.fact])));
+    assert!(
+        err && msg.contains("parents[0]") && msg.contains("a fact") && msg.contains("topic"),
+        "{msg}"
+    );
+    let (msg, err) = a.tool("propose", base(json!([999])));
+    assert!(err && msg.contains("does not exist"), "{msg}");
+    let (msg, err) = a.tool("propose", base(json!([])));
+    assert!(err && msg.contains("parents is empty"), "{msg}");
+    // A chunk outside the run, an absolute path, a credential, an unknown field.
+    let mut other = base(json!([run.topic]));
+    other["source_chunks"] = json!(["chk_other_0000"]);
+    let (msg, err) = a.tool("propose", other);
+    assert!(err && msg.contains("not part of this run"), "{msg}");
+    let mut path = base(json!([run.topic]));
+    path["desc"] = json!("keep it in C:\\Users\\bob\\notes");
+    let (msg, err) = a.tool("propose", path);
+    assert!(err && msg.contains("absolute path"), "{msg}");
+    let mut secret = base(json!([run.topic]));
+    secret["desc"] = json!("api_key = sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789");
+    let (msg, err) = a.tool("propose", secret);
+    assert!(err && msg.contains("credential"), "{msg}");
+    let (msg, err) = a.tool(
+        "propose",
+        json!({"action": "DEFER", "source_chunks": [CHUNK]}),
+    );
+    assert!(err && msg.contains("defer tool"), "{msg}");
+    // Nothing was queued by any refusal.
+    assert!(!run.events().contains("\"proposal\""));
+    // A good one is queued, not applied; the same title again is a near-duplicate.
+    let (ok, err) = a.tool("propose", base(json!([run.topic])));
+    assert!(
+        !err && ok.contains("proposal_id") && ok.contains("proposals_left"),
+        "{ok}"
+    );
+    let store = Store::open(&run.root).unwrap();
+    let pending = store
+        .with_db(|db| {
+            memb_curator::ledger::list(db, Some(&memb_curator::ledger::Status::Pending), 50)
+        })
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(store
+        .load_all_nodes()
+        .unwrap()
+        .values()
+        .all(|n| n.title != "Gate before tag"));
+    drop(store);
+    // The graph already holds a claim with this title.
+    let claim = json!({"action": "CLAIM_ADD", "title": "Gate runs first", "desc": "d", "parents": [run.fact], "source_chunks": [CHUNK]});
+    let (msg, err) = a.tool("propose", claim.clone());
+    assert!(
+        err && msg.contains(&format!("node {}", run.claim)) && msg.contains("acknowledge_similar"),
+        "{msg}"
+    );
+    let mut acked = claim;
+    acked["acknowledge_similar"] = json!([run.claim]);
+    let (ok, err) = a.tool("propose", acked);
+    assert!(!err, "{ok}");
+    // The run allowed two: the third is over budget, with the numbers.
+    let (msg, err) = a.tool("propose", base(json!([run.topic])));
+    assert!(err && msg.contains("2 of 2"), "{msg}");
+    // Defer names its reason; an unknown reason or chunk is refused.
+    let (msg, err) = a.tool("defer", json!({"chunk_ids": [CHUNK], "reason": "boring"}));
+    assert!(err && msg.contains("reason must be one of"), "{msg}");
+    let (_, err) = a.tool(
+        "defer",
+        json!({"chunk_ids": [CHUNK], "reason": "speculation"}),
+    );
+    assert!(!err);
+    let (_, err) = a.tool("finish", json!({}));
+    assert!(!err);
+    // The event log holds the tool names and sentences, no conversation text.
+    let log = run.events();
+    assert!(log.contains("\"tool\":\"propose\"") && log.contains("\"reason\":\"speculation\""));
+    assert!(!log.contains("synthetic message"));
+    let outcome = memb_curator::agentic::Outcome::read(&log);
+    assert_eq!(outcome.proposals.len(), 2);
+    assert!(outcome.tool_errors >= 8);
+    assert!(outcome.finished);
+}
+
+/// One real agentic curation run: opencode (azure gpt-6-luna, high) as a subagent through the
+/// real `memb curate`, on a temp profile. Prints what the agent did. Costs model quota, so it
+/// is ignored; run it with `cargo test -p memb --test curator_server real_ -- --ignored --nocapture`.
+#[test]
+#[ignore = "calls a real model (opencode, azure gpt-6-luna)"]
+fn real_opencode_luna_curates_as_a_subagent() {
+    let root = std::env::temp_dir().join(format!("memb-cursrv-real-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("config.toml"),
+        "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"opencode run --pure --print-logs --format json --variant high -m azure/gpt-6-luna\"\nfallback_command = \"\"\nprotocol = \"agentic\"\n",
+    )
+    .unwrap();
+    let store = Store::open(&root).unwrap();
+    let release = node(&store, Form::Topic, "Release process", None);
+    let ci = node(&store, Form::Topic, "Continuous integration", None);
+    let gate = node(
+        &store,
+        Form::Fact,
+        "Release gate runs the full workspace test",
+        Some(release),
+    );
+    let _ = (ci, gate);
+    let limits = ScrollLimits {
+        max_messages: 10,
+        retain_tail: 2,
+        ..ScrollLimits::default()
+    };
+    let sessions: [(&str, [&str; 5]); 3] = [
+        ("sessA", [
+            "From now on, tag releases with a v prefix, for example v1.4.0, not 1.4.0.",
+            "Understood: tags use the v prefix. The gate runs before the tag is pushed.",
+            "Also the CI pipeline now caches the cargo registry; builds went from 14 to 6 minutes.",
+            "Noted: registry caching in CI cut build time from 14 to 6 minutes.",
+            "Maybe we should try a nightly build someday, not sure yet.",
+        ]),
+        ("sessB", [
+            "Remember that the release gate now also runs clippy with warnings denied.",
+            "Recorded: the release gate runs clippy with warnings denied.",
+            "lol this test value foo=bar is just scratch, ignore it",
+            "Okay, ignoring the scratch value.",
+            "Please always run the gate before tagging, same as last week.",
+        ]),
+        (
+            "sessC",
+            [
+                "Remember that backups now run nightly at 02:00 to the NAS, keeping 14 daily and 6 monthly copies.",
+                "Noted: nightly 02:00 backup to the NAS, 14 daily and 6 monthly copies retained.",
+                "We also do a restore drill every quarter, the owner signs it off.",
+                "Recorded: quarterly restore drill, signed off by the owner.",
+                "The old weekly tape backup is retired as of this month.",
+            ],
+        ),
+    ];
+    for (session, lines) in sessions {
+        for i in 0..10 {
+            let role = if i % 2 == 0 {
+                Role::User
+            } else {
+                Role::Assistant
+            };
+            let text = if i % 2 == 0 {
+                lines[(i / 2) % 5].to_string()
+            } else {
+                format!("Acknowledged: {}", lines[(i / 2) % 5])
+            };
+            store
+                .with_db(|db| {
+                    memb_scroll::append_message_with(db, session, "cc", role, text, true, &limits)
+                })
+                .unwrap();
+        }
+    }
+    drop(store);
+    let mut c = Command::new(env!("CARGO_BIN_EXE_memb"));
+    c.args(["curate"])
+        .current_dir(&root)
+        .env_clear()
+        .envs(std::env::vars().filter(|(k, _)| !k.starts_with("MEMB_")))
+        .env("MEMB_DATA_DIR", &root);
+    let started = std::time::Instant::now();
+    let out = c.output().unwrap();
+    eprintln!(
+        "--- memb curate: {:?} in {:?}",
+        out.status,
+        started.elapsed()
+    );
+    eprintln!("{}", String::from_utf8_lossy(&out.stderr));
+    eprintln!("{}", String::from_utf8_lossy(&out.stdout));
+    let store = Store::open(&root).unwrap();
+    let all = store
+        .with_db(|db| memb_curator::ledger::list(db, None, 50))
+        .unwrap();
+    for p in &all {
+        eprintln!("proposal {} {:?}: {}", p.id, p.status, p.action);
+    }
+    if let Ok(rd) = std::fs::read_dir(root.join("logs").join("curator-runs")) {
+        for e in rd.flatten() {
+            eprintln!("--- event log {}", e.path().display());
+            eprintln!("{}", std::fs::read_to_string(e.path()).unwrap_or_default());
+        }
+    }
+    eprintln!("data dir kept for inspection: {}", root.display());
+    std::mem::forget(Run {
+        root: root.clone(),
+        topic: 0,
+        fact: 0,
+        claim: 0,
+    });
+    assert!(out.status.success(), "memb curate failed");
+}
+
+#[test]
+fn a_new_topic_can_hold_facts_proposed_in_the_same_run_and_the_agent_can_review_and_withdraw() {
+    let run = Run::new("after", 16, 600_000);
+    let mut a = run.agent();
+    let (t, err) = a.tool(
+        "propose",
+        json!({"action": "TOPIC_ADD", "title": "Backup and recovery", "desc": "How data is backed up",
+               "source_chunks": [CHUNK]}),
+    );
+    assert!(!err, "{t}");
+    let topic_prop = serde_json::from_str::<Value>(&t).unwrap()["proposal_id"]
+        .as_u64()
+        .unwrap();
+    // A fact under that proposed topic: parents left out, after_proposals names it.
+    let (f, err) = a.tool(
+        "propose",
+        json!({"action": "KNOWLEDGE_UPSERT", "title": "Nightly backup at 02:00", "desc": "Runs to the NAS",
+               "properties": {"time": "02:00", "target": "NAS"}, "after_proposals": [topic_prop],
+               "source_chunks": [CHUNK]}),
+    );
+    assert!(!err, "{f}");
+    let fact_prop = serde_json::from_str::<Value>(&f).unwrap()["proposal_id"]
+        .as_u64()
+        .unwrap();
+    // A claim cannot wait for a topic proposal, and an unknown or foreign proposal is refused.
+    let (m, err) = a.tool(
+        "propose",
+        json!({"action": "CLAIM_ADD", "title": "Quarterly drill", "desc": "d", "after_proposals": [topic_prop],
+               "source_chunks": [CHUNK]}),
+    );
+    assert!(
+        err && m.contains("a TOPIC_ADD") && m.contains("KNOWLEDGE_UPSERT"),
+        "{m}"
+    );
+    let (m, err) = a.tool(
+        "propose",
+        json!({"action": "KNOWLEDGE_UPSERT", "title": "x", "desc": "d", "after_proposals": [999],
+               "source_chunks": [CHUNK]}),
+    );
+    assert!(err && m.contains("did not queue"), "{m}");
+    let (m, err) = a.tool(
+        "propose",
+        json!({"action": "UPDATE", "id": run.topic, "patch": {"desc": "d2"}, "after_proposals": [topic_prop],
+               "source_chunks": [CHUNK]}),
+    );
+    assert!(err && m.contains("after_proposals is for"), "{m}");
+    // The ledger holds the dependency; nothing is applied and applying the fact first is refused.
+    let (rev, err) = a.tool("review", json!({}));
+    assert!(
+        !err && rev.contains("TOPIC_ADD") && rev.contains(&format!("after {topic_prop}")),
+        "{rev}"
+    );
+    assert!(rev.contains("every chunk has an answer") || rev.contains("no answer yet"));
+    let out = Command::new(env!("CARGO_BIN_EXE_memb"))
+        .args(["proposals", "apply", &fact_prop.to_string()])
+        .current_dir(&run.root)
+        .env("MEMB_DATA_DIR", &run.root)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains(&format!("apply proposal {topic_prop} first")),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Withdrawing the topic withdraws what hangs under it, and the budget comes back.
+    let (w, err) = a.tool("withdraw", json!({"proposal_id": topic_prop}));
+    assert!(!err && w.contains(&fact_prop.to_string()), "{w}");
+    let (m, err) = a.tool("withdraw", json!({"proposal_id": topic_prop}));
+    assert!(err && m.contains("already withdrawn"), "{m}");
+    let (m, err) = a.tool("withdraw", json!({"proposal_id": "7"}));
+    assert!(err && m.contains("got a string"), "{m}");
+    let store = Store::open(&run.root).unwrap();
+    let rejected = store
+        .with_db(|db| {
+            memb_curator::ledger::list(db, Some(&memb_curator::ledger::Status::Rejected), 50)
+        })
+        .unwrap();
+    assert_eq!(rejected.len(), 2);
+    drop(store);
+    let outcome = memb_curator::agentic::Outcome::read(&run.events());
+    assert!(outcome.proposals.is_empty() && outcome.cited.is_empty());
+    assert_eq!(outcome.withdrawn.len(), 2);
+    // A note on a defer is logged; a credential in it is refused.
+    let (_, err) = a.tool(
+        "defer",
+        json!({"chunk_ids": [CHUNK], "reason": "other", "remark": "scratch value"}),
+    );
+    assert!(!err);
+    let (m, err) = a.tool(
+        "defer",
+        json!({"chunk_ids": [CHUNK], "reason": "other", "remark": "key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"}),
+    );
+    assert!(err && m.contains("credential"), "{m}");
+    assert!(run.events().contains("scratch value"));
+}
+
+#[test]
+fn a_defer_remark_is_kept_in_the_run_log_only_as_its_length_when_transcripts_are_off() {
+    let run = Run::new("remark", 16, 600_000);
+    let mut a = run.agent_env(&[("MEMB_NO_CALL_TRANSCRIPTS", "1")]);
+    let (_, err) = a.tool(
+        "defer",
+        json!({"chunk_ids": [CHUNK], "reason": "other", "remark": "scratch value"}),
+    );
+    assert!(!err);
+    let log = run.events();
+    assert!(
+        !log.contains("scratch value") && log.contains("\"remark_chars\":13"),
+        "{log}"
+    );
+}

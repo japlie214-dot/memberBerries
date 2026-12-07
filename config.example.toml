@@ -93,6 +93,10 @@ cli_command = "agy --model gemini-4-hydrogen-medium --disable-slash-commands --i
                              #   fallback_command_3 = the agy command above
                              # The next model is tried only when one FAILS or reports its quota used up; a model
                              # that answers with an empty list ends the call.
+protocol = "agentic"        # 0.34.0: "agentic" runs a model that can act (opencode) as a subagent through memb's curator tools
+                             # (`memb mcp --curator`: read, search, inspect, queue proposals; up to 600 s and 16 proposals
+                             # per run); "text" sends one prompt and reads one JSON reply. Codex and agy always use text.
+                             # A memb from before 0.34.0 refuses a config.toml that names this key.
 chunk_to_chunk_threshold = 0.72   # fixed: any other value is rejected
 chunk_to_node_threshold = 0.70    # fixed: any other value is rejected
 staging_ttl_days = 30        # 1..=365: staged evidence and unanswered proposals expire after this
