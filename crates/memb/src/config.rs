@@ -230,9 +230,9 @@ impl Default for Embeddings {
 
 /// The default model: Antigravity `agy`, gemini-4-hydrogen-medium (stream protocol).
 pub const AGY_COMMAND: &str = "agy --model gemini-4-hydrogen-medium --disable-slash-commands --input-format stream-json --output-format stream-json --print-timeout 150s";
-/// The default fallback: Codex, gpt-6-luna at medium reasoning, isolated from the user's
+/// The default fallback: Codex, gpt-6-luna at high reasoning, isolated from the user's
 /// Codex plugins, skills, hooks, memories and AGENTS.md.
-pub const CODEX_COMMAND: &str = "codex exec -m gpt-6-luna -c model_reasoning_effort=medium -s read-only --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -c project_doc_max_bytes=0 --disable apps --disable plugins --disable hooks --disable goals --disable multi_agent --disable in_app_browser --disable browser_use --disable computer_use --disable tool_suggest --disable skill_search --disable skill_mcp_dependency_install --disable view_image --disable sleep_tool --disable remote_plugin --disable plugin_sharing --disable memories";
+pub const CODEX_COMMAND: &str = "codex exec -m gpt-6-luna -c model_reasoning_effort=high -s read-only --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -c project_doc_max_bytes=0 --disable apps --disable plugins --disable hooks --disable goals --disable multi_agent --disable in_app_browser --disable browser_use --disable computer_use --disable tool_suggest --disable skill_search --disable skill_mcp_dependency_install --disable view_image --disable sleep_tool --disable remote_plugin --disable plugin_sharing --disable memories";
 
 /// opencode, `opencode/deepseek-v4.1-flash-free` at medium variant, for `curator.cli_command`.
 /// memb adds the isolation (an empty config directory, permissions denied, no plugins) itself.
@@ -240,10 +240,10 @@ pub const CODEX_COMMAND: &str = "codex exec -m gpt-6-luna -c model_reasoning_eff
 #[cfg(test)]
 pub const OPENCODE_DEEPSEEK_COMMAND: &str =
     "opencode run --pure --print-logs --format json --variant medium -m opencode/deepseek-v4.1-flash-free";
-/// opencode, `azure/gpt-6-luna` at medium variant.
+/// opencode, `azure/gpt-6-luna` at high variant.
 #[cfg(test)]
 pub const OPENCODE_LUNA_COMMAND: &str =
-    "opencode run --pure --print-logs --format json --variant medium -m azure/gpt-6-luna";
+    "opencode run --pure --print-logs --format json --variant high -m azure/gpt-6-luna";
 
 impl Curator {
     /// Every model after `cli_command`, in the order they are tried: the first fallback
@@ -1130,6 +1130,9 @@ score_floor = 0.5
             assert!(example.contains(command), "{command}");
         }
         assert!(ops.contains(OPENCODE_DEEPSEEK_COMMAND));
+        // 0.33.0: Codex at medium answered `[]` to curation in every measured run; the default is high.
+        assert!(CODEX_COMMAND.contains("model_reasoning_effort=high"));
+        assert!(example.contains(CODEX_COMMAND));
         // The chain (0.32.0): the first fallback, then fallback_command_2 and _3; empty ones are skipped.
         let chain = Config::parse(&format!(
             "[curator]\ncli_command = \"{OPENCODE_DEEPSEEK_COMMAND}\"\nfallback_command = \"{OPENCODE_LUNA_COMMAND}\"\nfallback_command_2 = \"{CODEX_COMMAND}\"\nfallback_command_3 = \"{AGY_COMMAND}\"\n"

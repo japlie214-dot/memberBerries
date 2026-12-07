@@ -5,6 +5,13 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.33.0 (2026-12-07)
+
+- **Changed (T078):** the default Codex step (the first fallback when `cli_command` is the default agy command, and the one the docs and `config.example.toml` show) now runs at `-c model_reasoning_effort=high`. Source: a measurement reported by the owner's curator-test harness session (codex-cli 0.174.0, stage-0 calibration set; memb's own run of that set was not repeated for this entry): gpt-6-luna at medium reasoning answered `[]` (no proposals) to curation in 3 of 3 runs, and at high it proposed 7, 4 and 8 actions. At medium the answers are consistent with the "default to DEFER" rule of the curator prompt; the cause was not isolated. One real Codex call through memb at high ran correctly (`effort high` in the agent-call log).
+- **Changed (T078):** the documented chain (`config.example.toml`, the wiki, the `memb config set` commands for the owner's real profile) runs `azure/gpt-6-luna` through opencode at `--variant high` (owner decision); DeepSeek free stays at medium. The chain: (1) opencode `opencode/deepseek-v4.1-flash-free` medium, (2) opencode `azure/gpt-6-luna` high, (3) `codex exec -m gpt-6-luna` high, (4) agy `gemini-4-hydrogen-medium`. The built-in chain when nothing is configured is still agy, then Codex (high).
+- **Not changed:** the curator prompts, the order of the chain, agy, the opencode DeepSeek step. A `curator.fallback_command` you set yourself is used as written: change `medium` to `high` in it if you use Codex.
+- **Version:** minor, a changed default command.
+
 ## 0.32.0 (2026-12-07)
 
 opencode joins the curation models, and the chain can hold four of them.

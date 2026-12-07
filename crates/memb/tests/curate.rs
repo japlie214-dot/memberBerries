@@ -950,7 +950,7 @@ fn real_codex_summarizes_and_proposes_through_memb_curate() {
     // The shipped Codex command (the default fallback), used alone.
     std::fs::write(
         dir.0.join("config.toml"),
-        "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"codex exec -m gpt-6-luna -c model_reasoning_effort=medium -s read-only --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -c project_doc_max_bytes=0 --disable apps --disable plugins --disable hooks --disable goals --disable multi_agent --disable in_app_browser --disable browser_use --disable computer_use --disable tool_suggest --disable skill_search --disable skill_mcp_dependency_install --disable view_image --disable sleep_tool --disable remote_plugin --disable plugin_sharing --disable memories\"\n",
+        "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"codex exec -m gpt-6-luna -c model_reasoning_effort=high -s read-only --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -c project_doc_max_bytes=0 --disable apps --disable plugins --disable hooks --disable goals --disable multi_agent --disable in_app_browser --disable browser_use --disable computer_use --disable tool_suggest --disable skill_search --disable skill_mcp_dependency_install --disable view_image --disable sleep_tool --disable remote_plugin --disable plugin_sharing --disable memories\"\n",
     )
     .unwrap();
     let started = std::time::Instant::now();
@@ -996,13 +996,13 @@ fn real_codex_summarizes_and_proposes_through_memb_curate() {
 /// opencode and costs tokens. The free DeepSeek model may answer with its usage limit; that is
 /// accepted if memb names it as a used-up quota and returns at once.
 /// `cargo test -p memb --test curate real_opencode -- --ignored --nocapture --test-threads=1`
-fn real_opencode(tag: &str, model: &str, may_hit_quota: bool) {
+fn real_opencode(tag: &str, model: &str, variant: &str, may_hit_quota: bool) {
     let dir = Dir::new(tag, "");
     let _ = dir.seed();
     std::fs::write(
         dir.0.join("config.toml"),
         format!(
-            "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"opencode run --pure --print-logs --format json --variant medium -m {model}\"\nfallback_command = \"\"\n"
+            "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"opencode run --pure --print-logs --format json --variant {variant} -m {model}\"\nfallback_command = \"\"\n"
         ),
     )
     .unwrap();
@@ -1028,7 +1028,7 @@ fn real_opencode(tag: &str, model: &str, may_hit_quota: bool) {
         "{err}"
     );
     assert!(
-        err.contains(model) && err.contains("effort medium") && err.contains("ses_"),
+        err.contains(model) && err.contains(&format!("effort {variant}")) && err.contains("ses_"),
         "{err}"
     );
     let summary = json_line(&out.stdout);
@@ -1046,13 +1046,18 @@ fn real_opencode(tag: &str, model: &str, may_hit_quota: bool) {
 #[test]
 #[ignore]
 fn real_opencode_azure_gpt_6_luna_summarizes_through_memb_curate() {
-    real_opencode("realocluna", "azure/gpt-6-luna", false);
+    real_opencode("realocluna", "azure/gpt-6-luna", "high", false);
 }
 
 #[test]
 #[ignore]
 fn real_opencode_deepseek_free_summarizes_or_reports_its_quota() {
-    real_opencode("realocds", "opencode/deepseek-v4.1-flash-free", true);
+    real_opencode(
+        "realocds",
+        "opencode/deepseek-v4.1-flash-free",
+        "medium",
+        true,
+    );
 }
 
 /// The durability gate on a real model: two sessions that both open with a standing-sounding

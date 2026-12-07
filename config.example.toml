@@ -75,9 +75,9 @@ cli_command = "agy --model gemini-4-hydrogen-medium --disable-slash-commands --i
                              # Default: Antigravity agy, gemini-4-hydrogen-medium (verified, agy 1.5.15). An agy
                              # command speaks agy's stream protocol and runs with an empty home directory so none
                              # of your Antigravity plugins, MCP servers or rules load.
-# fallback_command = "codex exec -m gpt-6-luna -c model_reasoning_effort=medium -s read-only --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -c project_doc_max_bytes=0 --disable apps --disable plugins --disable hooks --disable goals --disable multi_agent --disable in_app_browser --disable browser_use --disable computer_use --disable tool_suggest --disable skill_search --disable skill_mcp_dependency_install --disable view_image --disable sleep_tool --disable remote_plugin --disable plugin_sharing --disable memories"
+# fallback_command = "codex exec -m gpt-6-luna -c model_reasoning_effort=high -s read-only --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -c project_doc_max_bytes=0 --disable apps --disable plugins --disable hooks --disable goals --disable multi_agent --disable in_app_browser --disable browser_use --disable computer_use --disable tool_suggest --disable skill_search --disable skill_mcp_dependency_install --disable view_image --disable sleep_tool --disable remote_plugin --disable plugin_sharing --disable memories"
                              # Tried when cli_command fails or its quota is used up. Unset (as here): Codex
-                             # gpt-6-luna at medium reasoning, shown here, when cli_command is the default agy
+                             # gpt-6-luna at high reasoning, shown here, when cli_command is the default agy
                              # command, otherwise none. "" turns the fallback off. The Codex command is "pure":
                              # --ignore-user-config/--ignore-rules/--disable ... keep your Codex plugins, apps,
                              # skills, hooks, memories and AGENTS.md out of the headless call.
@@ -88,7 +88,7 @@ cli_command = "agy --model gemini-4-hydrogen-medium --disable-slash-commands --i
                              # A four-model chain, opencode first (memb isolates opencode itself: an empty home and
                              # config directory, every permission denied, no plugins, MCP servers, rules or skills):
                              #   cli_command        = "opencode run --pure --print-logs --format json --variant medium -m opencode/deepseek-v4.1-flash-free"
-                             #   fallback_command   = "opencode run --pure --print-logs --format json --variant medium -m azure/gpt-6-luna"
+                             #   fallback_command   = "opencode run --pure --print-logs --format json --variant high -m azure/gpt-6-luna"
                              #   fallback_command_2 = the codex command above
                              #   fallback_command_3 = the agy command above
                              # The next model is tried only when one FAILS or reports its quota used up; a model
