@@ -784,8 +784,16 @@ fn daemon_curate(store: &Store, cfg: &config::Config, now: u64) {
         .and_then(|b| curate::run_curate(store, cfg, &b, now, false, &mut io::stderr()));
     match curated {
         Ok(summary) => daemon_log(&format!(
-            "memb: curation done; {} proposal(s) now await review",
-            summary.proposals.len()
+            "memb: curation done; {} proposal(s) now await review{}",
+            summary.proposals.len(),
+            if summary.skipped > 0 {
+                format!(
+                    "; {} item(s) of the model's reply skipped (reasons above)",
+                    summary.skipped
+                )
+            } else {
+                String::new()
+            }
         )),
         Err(reason) => daemon_log(&format!("memb: curation skipped: {reason}")),
     }

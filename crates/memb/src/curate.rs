@@ -371,6 +371,8 @@ pub struct Summary {
     /// Proposals left pending for review: over the per-run limit, a cascade, or paused.
     pub held_for_review: usize,
     pub skipped: usize,
+    /// Why items were skipped, one short reason each with how many (no model text).
+    pub skipped_reasons: Vec<(String, usize)>,
     pub dry_run: bool,
 }
 
@@ -383,7 +385,8 @@ impl Summary {
                "chunk_links": self.links.0, "node_links": self.links.1,
                "summarized": self.summarized, "embedded": self.embedded,
                "proposals": self.proposals, "auto_applied": self.auto_applied,
-               "held_for_review": self.held_for_review, "skipped": self.skipped})
+               "held_for_review": self.held_for_review, "skipped": self.skipped,
+               "skipped_reasons": self.skipped_reasons.iter().map(|(r, n)| (r.clone(), json!(n))).collect::<serde_json::Map<String, Value>>()})
     }
 }
 
@@ -502,6 +505,7 @@ pub fn run_curate(
         auto_applied: Vec::new(),
         held_for_review: 0,
         skipped: 0,
+        skipped_reasons: Vec::new(),
         dry_run,
     };
     if !dry_run {
@@ -533,14 +537,19 @@ pub fn run_curate(
                 .map(|c| (c.chunk_id.clone(), c.session_id.clone()))
         })
         .collect();
-    let (proposals, mut skipped) = backend::parse_response(&reply, &allowed)?;
+    let (proposals, mut skipped) = backend::parse_response_with_reasons(&reply, &allowed)?;
     let mut cited: Vec<String> = Vec::new();
     for p in proposals {
         // The proposal is validated now and again when applied.
-        if memb_core::reject_secrets(&p.action_json.to_string()).is_err()
-            || Proposal::prepare(p.action.clone(), &p.sources).is_err()
-        {
-            skipped += 1;
+        if memb_core::reject_secrets(&p.action_json.to_string()).is_err() {
+            skipped.push("a proposal holds something that looks like a credential".into());
+            continue;
+        }
+        if let Err(why) = Proposal::prepare(p.action.clone(), &p.sources) {
+            // memb's own sentence (a limit, a missing parent); control characters are
+            // dropped and it is cut, so a long one cannot flood the log.
+            let why: String = why.chars().filter(|c| !c.is_control()).take(80).collect();
+            skipped.push(format!("a proposal failed memb's checks: {why}"));
             continue;
         }
         let id =
@@ -548,7 +557,32 @@ pub fn run_curate(
         summary.proposals.push(id);
         cited.extend(p.sources.iter().map(|(_, chunk)| chunk.clone()));
     }
-    summary.skipped = skipped;
+    summary.skipped = skipped.len();
+    for reason in &skipped {
+        match summary
+            .skipped_reasons
+            .iter_mut()
+            .find(|(r, _)| r == reason)
+        {
+            Some((_, n)) => *n += 1,
+            None => summary.skipped_reasons.push((reason.clone(), 1)),
+        }
+    }
+    if !skipped.is_empty() {
+        // Before this was silent: a model that wrote ids in a form memb did not read lost
+        // every proposal without a word.
+        let _ = writeln!(
+            notice,
+            "memb: {} proposal item(s) skipped: {}",
+            skipped.len(),
+            summary
+                .skipped_reasons
+                .iter()
+                .map(|(r, n)| format!("{r} ({n})"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+    }
     // The model judged these packets: an identical packet is not sent again until it
     // changes or the entry expires. Only chunks that a saved proposal cites leave staging;
     // the rest were deferred and stay staged until the staging limit.

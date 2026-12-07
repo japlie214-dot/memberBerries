@@ -932,14 +932,157 @@ pub struct ModelProposal {
     pub sources: Vec<(String, String)>,
 }
 
+/// Models sometimes quote node ids (`"parents": ["3"]`). A node id written as a string of
+/// ASCII digits only (no sign, no space, no dot, at most 20 characters, within `u64`) is
+/// turned into the number it spells, wherever an id is taken: `parents`, `old_id`, `id`,
+/// `migrate_to_topic_id`, and inside an update's `patch` (`parents`, `edges[].to`).
+/// Everything else is left as written, so the strict parse still refuses it.
+fn unquote_ids(object: &mut serde_json::Map<String, Value>) {
+    fn fix(v: &mut Value) {
+        if let Value::String(s) = v {
+            if !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()) {
+                if let Ok(n) = s.parse::<u64>() {
+                    *v = Value::from(n);
+                }
+            }
+        }
+    }
+    fn fix_list(v: Option<&mut Value>) {
+        if let Some(Value::Array(items)) = v {
+            items.iter_mut().for_each(fix);
+        }
+    }
+    for key in ["id", "old_id", "migrate_to_topic_id"] {
+        if let Some(v) = object.get_mut(key) {
+            fix(v);
+        }
+    }
+    fix_list(object.get_mut("parents"));
+    if let Some(Value::Object(patch)) = object.get_mut("patch") {
+        fix_list(patch.get_mut("parents"));
+        if let Some(Value::Array(edges)) = patch.get_mut("edges") {
+            for edge in edges {
+                if let Value::Object(e) = edge {
+                    if let Some(to) = e.get_mut("to") {
+                        fix(to);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Keys of a field name taken from model text for a log line: plain name characters only,
+/// at most 24 of them.
+fn clip_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(24)
+        .collect()
+}
+
+/// One short reason why an item of the model's reply is not an action memb can read. Built
+/// from fixed sentences and, at most, a clipped field name: model text is never repeated.
+fn why_not_an_action(object: &serde_json::Map<String, Value>) -> String {
+    const ACTIONS: [(&str, &[&str], &[&str]); 5] = [
+        (
+            "KNOWLEDGE_UPSERT",
+            &["title", "desc", "parents"],
+            &["title", "desc", "parents", "properties"],
+        ),
+        (
+            "CLAIM_ADD",
+            &["title", "desc", "parents"],
+            &["title", "desc", "parents", "properties"],
+        ),
+        (
+            "CLAIM_SUPERSEDE",
+            &["old_id", "title", "desc", "parents"],
+            &["old_id", "title", "desc", "parents", "properties"],
+        ),
+        ("UPDATE", &["id", "patch"], &["id", "patch"]),
+        (
+            "RETRACT",
+            &["id"],
+            &["id", "migrate_to_topic_id", "force_cascade"],
+        ),
+    ];
+    let name = object.get("action").and_then(Value::as_str).unwrap_or("");
+    if name == "DEFER" {
+        return "a DEFER item with fields it does not take".into();
+    }
+    let Some((_, required, allowed)) = ACTIONS.iter().find(|(n, _, _)| *n == name) else {
+        return "action is missing or not a known action".into();
+    };
+    let id_problem = |field: &str, v: &Value| match v {
+        Value::Number(n) if n.is_u64() => None,
+        Value::Number(_) => Some(format!("{field} is not a whole number from 0 up")),
+        Value::String(_) => Some(format!("{field} is a string, not a number")),
+        _ => Some(format!("{field} is not a number")),
+    };
+    for field in ["id", "old_id"] {
+        if let Some(problem) = object.get(field).and_then(|v| id_problem(field, v)) {
+            return problem;
+        }
+    }
+    if let Some(v) = object.get("migrate_to_topic_id").filter(|v| !v.is_null()) {
+        if let Some(problem) = id_problem("migrate_to_topic_id", v) {
+            return problem;
+        }
+    }
+    for (label, list) in [
+        ("parents", object.get("parents")),
+        (
+            "patch.parents",
+            object.get("patch").and_then(|p| p.get("parents")),
+        ),
+    ] {
+        match list {
+            Some(Value::Array(items)) => {
+                for (i, v) in items.iter().enumerate() {
+                    if let Some(problem) = id_problem(&format!("{label}[{i}]"), v) {
+                        return problem;
+                    }
+                }
+            }
+            Some(Value::Null) | None => {}
+            Some(_) => return format!("{label} is not a list"),
+        }
+    }
+    if let Some(field) = required.iter().find(|f| !object.contains_key(**f)) {
+        return format!("missing field `{field}`");
+    }
+    if let Some(key) = object
+        .keys()
+        .find(|k| *k != "action" && !allowed.contains(&k.as_str()))
+    {
+        return format!("unknown field `{}`", clip_name(key));
+    }
+    for field in ["title", "desc"] {
+        if object.get(field).is_some_and(|v| !v.is_string()) {
+            return format!("{field} is not a string");
+        }
+    }
+    "the fields do not match the action".into()
+}
+
 /// Parses the model's reply. `allowed` maps chunk id to session id for the chunks that
 /// were actually sent: a proposal that cites any other chunk is dropped, and the host
 /// (not the model) supplies each source's session id. `DEFER` items are ignored; items
-/// that do not parse or cite unknown chunks are counted in the second number.
+/// that do not parse or cite unknown chunks are counted in the second number. Only the
+/// first `MAX_PROPOSALS_PER_RUN * 2` items are read; the rest are neither read nor counted.
 pub fn parse_response(
     text: &str,
     allowed: &BTreeMap<String, String>,
 ) -> Result<(Vec<ModelProposal>, usize), String> {
+    parse_response_with_reasons(text, allowed).map(|(p, reasons)| (p, reasons.len()))
+}
+
+/// Like [`parse_response`], with one short reason for every item that was left out.
+pub fn parse_response_with_reasons(
+    text: &str,
+    allowed: &BTreeMap<String, String>,
+) -> Result<(Vec<ModelProposal>, Vec<String>), String> {
     let body = strip_fence(text.trim());
     let value: Value =
         serde_json::from_str(body).map_err(|_| "the model's reply was not JSON".to_string())?;
@@ -952,16 +1095,17 @@ pub fn parse_response(
         _ => return Err("the model's reply was not a JSON array".into()),
     };
     let mut proposals = Vec::new();
-    let mut skipped = 0;
+    let mut skipped: Vec<String> = Vec::new();
     for item in items.into_iter().take(MAX_PROPOSALS_PER_RUN * 2) {
         let Value::Object(mut object) = item else {
-            skipped += 1;
+            skipped.push("an item is not an object".into());
             continue;
         };
         let cited = object.remove("source_chunks");
+        unquote_ids(&mut object);
         let Ok(action) = serde_json::from_value::<CuratorAction>(Value::Object(object.clone()))
         else {
-            skipped += 1;
+            skipped.push(why_not_an_action(&object));
             continue;
         };
         if matches!(action, CuratorAction::Defer {}) {
@@ -983,8 +1127,17 @@ pub fn parse_response(
             }),
             _ => false,
         };
-        if !cited_ok || proposals.len() >= MAX_PROPOSALS_PER_RUN {
-            skipped += 1;
+        if !cited_ok {
+            skipped.push(
+                "source_chunks is missing, empty, over 16 or names a chunk that was not sent"
+                    .into(),
+            );
+            continue;
+        }
+        if proposals.len() >= MAX_PROPOSALS_PER_RUN {
+            skipped.push(format!(
+                "more than {MAX_PROPOSALS_PER_RUN} proposals in one reply"
+            ));
             continue;
         }
         proposals.push(ModelProposal {
@@ -1049,6 +1202,135 @@ mod tests {
         assert_eq!(codex.effort.as_deref(), Some("high"));
         assert_eq!(codex.total_tokens, Some(12519));
         assert!(codex.summary().contains("ephemeral"));
+    }
+
+    #[test]
+    fn quoted_node_ids_are_read_only_when_they_are_plain_ascii_digits() {
+        let allowed: std::collections::BTreeMap<String, String> =
+            [("chk_a_0000".to_string(), "a".to_string())].into();
+        let one = |action: &str| {
+            let reply = format!("[{action}]");
+            super::parse_response_with_reasons(&reply, &allowed).unwrap()
+        };
+        let upsert = |parents: &str| {
+            format!(
+                r#"{{"action":"KNOWLEDGE_UPSERT","title":"t","desc":"d","parents":{parents},"source_chunks":["chk_a_0000"]}}"#
+            )
+        };
+        // Accepted: a string of ASCII digits (also with leading zeros, and the largest u64).
+        for ok in [
+            r#"["3"]"#,
+            r#"["007"]"#,
+            r#"["18446744073709551615"]"#,
+            r#"[3,"4"]"#,
+        ] {
+            let (proposals, skipped) = one(&upsert(ok));
+            assert_eq!((proposals.len(), skipped.len()), (1, 0), "{ok}");
+        }
+        // The stored action holds numbers, so it reads the same when it is applied later.
+        let (proposals, _) = one(&upsert(r#"["3"]"#));
+        assert_eq!(proposals[0].action_json["parents"], serde_json::json!([3]));
+        // Refused, each with the same short reason and no model text in it.
+        for bad in [
+            r#"[" 3"]"#,
+            r#"["3 "]"#,
+            r#"["-3"]"#,
+            r#"["+3"]"#,
+            r#"["3.0"]"#,
+            r#"["x"]"#,
+            r#"[""]"#,
+            r#"["0x3"]"#,
+            r#"["\uff13"]"#,
+            r#"["18446744073709551616"]"#,
+            r#"["99999999999999999999999"]"#,
+        ] {
+            let (proposals, skipped) = one(&upsert(bad));
+            assert!(proposals.is_empty(), "{bad}");
+            assert_eq!(
+                skipped,
+                vec!["parents[0] is a string, not a number".to_string()],
+                "{bad}"
+            );
+        }
+        let (_, skipped) = one(&upsert("[3.5]"));
+        assert_eq!(
+            skipped,
+            vec!["parents[0] is not a whole number from 0 up".to_string()]
+        );
+        let (_, skipped) = one(&upsert("[-3]"));
+        assert_eq!(
+            skipped,
+            vec!["parents[0] is not a whole number from 0 up".to_string()]
+        );
+        let (_, skipped) = one(&upsert(r#""3""#));
+        assert_eq!(skipped, vec!["parents is not a list".to_string()]);
+        // The other id places: old_id, id, migrate_to_topic_id, and inside a patch.
+        let cites = r#""source_chunks":["chk_a_0000"]"#;
+        for good in [
+            format!(
+                r#"{{"action":"CLAIM_SUPERSEDE","old_id":"9","title":"t","desc":"d","parents":["3"],{cites}}}"#
+            ),
+            format!(
+                r#"{{"action":"UPDATE","id":"3","patch":{{"desc":"d","parents":["4"]}},{cites}}}"#
+            ),
+            format!(
+                r#"{{"action":"UPDATE","id":3,"patch":{{"edges":[{{"to":"4","label":"l"}}]}},{cites}}}"#
+            ),
+            format!(r#"{{"action":"RETRACT","id":"3","migrate_to_topic_id":"5",{cites}}}"#),
+        ] {
+            let (proposals, skipped) = one(&good);
+            assert_eq!((proposals.len(), skipped.len()), (1, 0), "{good}");
+        }
+        for (bad, reason) in [
+            (
+                format!(r#"{{"action":"RETRACT","id":"3","migrate_to_topic_id":"x",{cites}}}"#),
+                "migrate_to_topic_id is a string, not a number",
+            ),
+            (
+                format!(
+                    r#"{{"action":"CLAIM_SUPERSEDE","old_id":" 9","title":"t","desc":"d","parents":[1],{cites}}}"#
+                ),
+                "old_id is a string, not a number",
+            ),
+            (
+                format!(r#"{{"action":"UPDATE","id":3,"patch":{{"parents":["z"]}},{cites}}}"#),
+                "patch.parents[0] is a string, not a number",
+            ),
+        ] {
+            let (proposals, skipped) = one(&bad);
+            assert!(proposals.is_empty(), "{bad}");
+            assert_eq!(skipped, vec![reason.to_string()], "{bad}");
+        }
+        // Other kinds of skip each get a fixed sentence; a field name is clipped, never echoed whole.
+        let long = "k".repeat(60) + "\\u001b[31m";
+        let (_, skipped) = one(&format!(
+            r#"{{"action":"KNOWLEDGE_UPSERT","title":"t","desc":"d","parents":[1],"{long}":1,"source_chunks":["chk_a_0000"]}}"#
+        ));
+        assert_eq!(skipped, vec![format!("unknown field `{}`", "k".repeat(24))]);
+        let (_, skipped) = one(r#"{"action":"BOGUS"}"#);
+        assert_eq!(
+            skipped,
+            vec!["action is missing or not a known action".to_string()]
+        );
+        let (_, skipped) = one(r#"7"#);
+        assert_eq!(skipped, vec!["an item is not an object".to_string()]);
+        let (_, skipped) = one(&upsert("[1]").replace("chk_a_0000", "chk_other"));
+        assert!(
+            skipped[0].starts_with("source_chunks is missing"),
+            "{skipped:?}"
+        );
+        // Items after the 16th are not read and not counted, as before 0.33.1.
+        let many = format!("[{}]", vec![upsert(r#"["x"]"#); 20].join(","));
+        let (proposals, skipped) = super::parse_response_with_reasons(&many, &allowed).unwrap();
+        assert!(proposals.is_empty());
+        assert_eq!(
+            skipped.len(),
+            16,
+            "only the first 16 items are read and counted"
+        );
+        // The plain count API still answers with the number.
+        let (_, n) = super::parse_response(&format!("[{}]", upsert(r#"["x"]"#)), &allowed).unwrap();
+        assert_eq!(n, 1);
     }
 
     #[test]

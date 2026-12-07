@@ -5,6 +5,15 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.33.1 (2026-12-07)
+
+Stage 1 of the curator battle test found that `azure/gpt-6-luna` (through opencode) wrote node ids as JSON strings (`"parents": ["3"]`) and `memb curate` dropped all four of its proposals without a word (the run recorded only `skipped: 4`).
+
+- **Fix (T079):** a node id written as a string of ASCII digits only (no sign, no space, no dot, at most 20 characters, within `u64`) is read as the number it spells, wherever the curator reply takes an id: `parents`, `old_id`, `id`, `migrate_to_topic_id`, and in an update's `patch` (`parents`, `edges[].to`). The proposal is stored with the number. Everything else stays refused: ` 3`, `3 `, `-3`, `+3`, `3.0`, `"x"`, `""`, `0x3`, a non-ASCII digit, and a value above `u64`.
+- **New (T079):** a skipped item says why (only the first 16 items of a reply are read; the rest are neither read nor counted, as before). `memb curate` prints `memb: N proposal item(s) skipped: <reason> (count); ...` and its JSON has `skipped_reasons` (reason to count); the daemon's "curation done" line gives the number skipped. A reason is one fixed sentence (`parents[0] is a string, not a number`, `parents[0] is not a whole number from 0 up`, "missing field" with the field name, "unknown field" with a clipped name, `source_chunks is missing, empty, over 16 or names a chunk that was not sent`, `more than 8 proposals in one reply`, `a proposal holds something that looks like a credential`, `a proposal failed memb's checks: ...`); a field name taken from the reply is cut to 24 plain characters and nothing else of the reply is repeated.
+- **Not changed:** the curator prompts, what a proposal may do, the store, the stored form of proposals already pending, the commands sent to models. Models sometimes quote ids; the prompt is left as it is.
+- **Version:** patch, a parser fix and a clearer log.
+
 ## 0.33.0 (2026-12-07)
 
 - **Changed (T078):** the default Codex step (the first fallback when `cli_command` is the default agy command, and the one the docs and `config.example.toml` show) now runs at `-c model_reasoning_effort=high`. Source: a measurement reported by the owner's curator-test harness session (codex-cli 0.174.0, stage-0 calibration set; memb's own run of that set was not repeated for this entry): gpt-6-luna at medium reasoning answered `[]` (no proposals) to curation in 3 of 3 runs, and at high it proposed 7, 4 and 8 actions. At medium the answers are consistent with the "default to DEFER" rule of the curator prompt; the cause was not isolated. One real Codex call through memb at high ran correctly (`effort high` in the agent-call log).

@@ -939,6 +939,63 @@ fn the_kill_switch_and_cascade_rule_hold_back_automatic_edits() {
     assert_eq!(nodes[&know.id].status, memb_core::NodeStatus::Active);
 }
 
+/// Stage 1 of the curator battle test: a real model quoted node ids (`"parents": ["3"]`) and
+/// every proposal was dropped without a word. Quoted ids made only of ASCII digits are read as
+/// numbers; every other spelling stays refused, and each skipped item says why.
+#[test]
+fn quoted_node_ids_are_accepted_and_every_skip_is_explained() {
+    let dir = Dir::new("quotedids", "");
+    let topic = dir.seed();
+    let quoted = topic.to_string();
+    let item = |parents: Value| json!({"action":"KNOWLEDGE_UPSERT","title":"A fact","desc":"d","parents":parents,"source_chunks":[CHUNK]});
+    dir.reply(&json!([
+        item(json!([quoted])),
+        {"action":"UPDATE","id":quoted,"patch":{"desc":"Quoted update id"},"source_chunks":[CHUNK]},
+        item(json!([format!(" {topic}")])),
+        item(json!(["-3"])),
+        item(json!(["3.0"])),
+        item(json!(["x"])),
+        item(json!(["99999999999999999999999"])),
+        item(json!([3.5])),
+        {"action":"KNOWLEDGE_UPSERT","title":"A fact","desc":"d","parents":[topic],"extra_field":1,"source_chunks":[CHUNK]},
+        {"action":"KNOWLEDGE_UPSERT","title":"A fact","desc":"d","source_chunks":[CHUNK]},
+        {"action":"RETRACT","id":"x","source_chunks":[CHUNK]}
+    ]));
+    let out = dir.run(&["curate"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let summary = json_line(&out.stdout);
+    assert_eq!(
+        summary["proposals"].as_array().unwrap().len(),
+        2,
+        "the quoted parent and the quoted update id are accepted: {summary}"
+    );
+    assert_eq!(summary["skipped"], 9, "{summary}");
+    let reasons = &summary["skipped_reasons"];
+    assert_eq!(
+        reasons["parents[0] is a string, not a number"], 5,
+        "{summary}"
+    );
+    assert_eq!(
+        reasons["parents[0] is not a whole number from 0 up"], 1,
+        "{summary}"
+    );
+    assert_eq!(reasons["unknown field `extra_field`"], 1, "{summary}");
+    assert_eq!(reasons["missing field `parents`"], 1, "{summary}");
+    assert_eq!(reasons["id is a string, not a number"], 1, "{summary}");
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("9 proposal item(s) skipped")
+            && err.contains("parents[0] is a string, not a number (5)"),
+        "{err}"
+    );
+    // The stored proposal holds the number, not the quoted text.
+    let shown = text(&dir.run(&["proposals", "show", "1"], "").stdout);
+    assert!(
+        shown.contains(&format!("[{topic}]")) && !shown.contains(&format!("\"{topic}\"")),
+        "{shown}"
+    );
+}
+
 /// Real `codex exec` on synthetic chunks (no project data). Opt-in: it uses the logged-in
 /// Codex and costs tokens. Run with:
 /// `cargo test -p memb --test curate real_codex -- --ignored --nocapture`
