@@ -98,6 +98,48 @@ impl Backend {
     /// models instead of retrying at once. What the command wrote is only matched, never
     /// repeated.
     pub fn run_classified(&self, prompt: &str) -> Result<String, RunError> {
+        self.run_with_info(prompt).0
+    }
+
+    /// Like [`Backend::run_classified`], and also returns what is known about the call
+    /// itself: the program, the model and reasoning effort (from the command line, then
+    /// corrected by what the program reported), the session id the agent printed so its
+    /// transcript can be found, token counts, duration and exit code. Never contains the
+    /// prompt, the reply or any stderr text, only the fields named in [`CallInfo`].
+    pub fn run_with_info(&self, prompt: &str) -> (Result<String, RunError>, CallInfo) {
+        let mut info = CallInfo::for_command(
+            &self.argv,
+            self.agy_home.is_some(),
+            self.timeout,
+            self.cwd.as_deref(),
+        );
+        info.prompt_bytes = prompt.len();
+        let started = Instant::now();
+        let result = self.run_inner(prompt, &mut info);
+        info.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if let Ok(reply) = &result {
+            info.reply_bytes = reply.len();
+        }
+        // agy keeps each conversation under its (memb-owned) home directory.
+        if let (Some(home), Some(id)) = (&self.agy_home, &info.session_id) {
+            if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                let path = home
+                    .join(".gemini")
+                    .join("antigravity-cli")
+                    .join("brain")
+                    .join(id)
+                    .join(".system_generated")
+                    .join("logs")
+                    .join("transcript.jsonl");
+                if path.is_file() {
+                    info.transcript = Some(path.display().to_string());
+                }
+            }
+        }
+        (result, info)
+    }
+
+    fn run_inner(&self, prompt: &str, info: &mut CallInfo) -> Result<String, RunError> {
         if prompt.len() > MAX_PROMPT_BYTES {
             return Err("prompt too large".to_string().into());
         }
@@ -245,6 +287,10 @@ impl Backend {
         let out = reader
             .join()
             .map_err(|_| "curation command output failed".to_string())?;
+        info.exit_code = status.and_then(|s| s.code());
+        if let Ok(kept) = stderr_text.lock() {
+            info.absorb(&out, &kept);
+        }
         // Everything the command wrote, only to look for a quota message.
         let quota = || {
             let mut all = String::from_utf8_lossy(&out).into_owned();
@@ -282,6 +328,176 @@ impl Backend {
             None => Err("curation command stopped unexpectedly".to_string().into()),
         }
     }
+}
+
+/// What is known about one agent call. Holds no conversation text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallInfo {
+    /// Program name only (`agy`, `codex`).
+    pub program: String,
+    /// `agy-stream` or `text`.
+    pub protocol: &'static str,
+    pub model: Option<String>,
+    /// Reasoning effort (`medium`); `None` when the command does not set one.
+    pub effort: Option<String>,
+    pub provider: Option<String>,
+    /// The agent's own session or conversation id: what its own tools open.
+    pub session_id: Option<String>,
+    /// The command line asks the agent not to keep a session (`--ephemeral`), so the id
+    /// names nothing that can be reopened.
+    pub ephemeral: bool,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    pub duration_ms: u64,
+    pub exit_code: Option<i32>,
+    pub prompt_bytes: usize,
+    pub reply_bytes: usize,
+    pub timeout_secs: u64,
+    pub cwd: Option<String>,
+    /// Where the agent kept this call's own transcript, when memb can say (agy).
+    pub transcript: Option<String>,
+}
+
+fn arg_value(argv: &[String], long: &str, short: Option<&str>) -> Option<String> {
+    let eq = format!("{long}=");
+    let mut i = 1;
+    while i < argv.len() {
+        let a = &argv[i];
+        if let Some(v) = a.strip_prefix(&eq) {
+            return Some(v.to_string());
+        }
+        if (a == long || short.is_some_and(|s| a == s)) && i + 1 < argv.len() {
+            return Some(argv[i + 1].clone());
+        }
+        i += 1;
+    }
+    None
+}
+
+impl CallInfo {
+    fn for_command(
+        argv: &[String],
+        agy_stream: bool,
+        timeout: Duration,
+        cwd: Option<&std::path::Path>,
+    ) -> Self {
+        let program = std::path::Path::new(&argv[0])
+            .file_stem()
+            .map_or_else(|| argv[0].clone(), |s| s.to_string_lossy().into_owned());
+        // `-c model_reasoning_effort=medium` (codex) or `--reasoning-effort medium`.
+        let effort = argv
+            .windows(2)
+            .find_map(|w| {
+                (w[0] == "-c" || w[0] == "--config")
+                    .then(|| w[1].strip_prefix("model_reasoning_effort="))
+                    .flatten()
+                    .map(|v| v.trim_matches(|c| c == '"' || c == '\'').to_string())
+            })
+            .or_else(|| arg_value(argv, "--reasoning-effort", None));
+        Self {
+            program,
+            protocol: if agy_stream { "agy-stream" } else { "text" },
+            model: arg_value(argv, "--model", Some("-m")),
+            effort,
+            ephemeral: argv.iter().any(|a| a == "--ephemeral"),
+            timeout_secs: timeout.as_secs(),
+            cwd: cwd.map(|p| p.display().to_string()),
+            ..Self::default()
+        }
+    }
+
+    /// Reads the fields the agent reports about itself: the agy stream's `init` and
+    /// `result` events, or the header codex prints on stderr. Only these fields are
+    /// kept; nothing else of what the command wrote is stored.
+    fn absorb(&mut self, stdout: &[u8], stderr: &[u8]) {
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let Ok(v) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            match v["event"].as_str() {
+                Some("init") => {
+                    if let Some(id) = v["conversation_id"].as_str() {
+                        self.session_id = Some(clip(id));
+                    }
+                    if let Some(m) = v["init"]["model"].as_str() {
+                        self.model = Some(clip(m));
+                    }
+                }
+                Some("result") => {
+                    if let Some(id) = v["result"]["conversation_id"].as_str() {
+                        self.session_id = Some(clip(id));
+                    }
+                    let u = &v["result"]["usage"];
+                    self.input_tokens = u["input_tokens"].as_u64().or(self.input_tokens);
+                    self.output_tokens = u["output_tokens"].as_u64().or(self.output_tokens);
+                    self.total_tokens = u["total_tokens"].as_u64().or(self.total_tokens);
+                }
+                _ => {}
+            }
+        }
+        let text = String::from_utf8_lossy(stderr);
+        let mut lines = text.lines();
+        // The header ends at the first `user` line, so a model that echoes `model: x` in
+        // its answer is never read as the header.
+        for line in lines.by_ref() {
+            let line = line.trim();
+            if line == "user" {
+                break;
+            }
+            for (key, slot) in [
+                ("model: ", &mut self.model),
+                ("provider: ", &mut self.provider),
+                ("reasoning effort: ", &mut self.effort),
+                ("session id: ", &mut self.session_id),
+            ] {
+                if let Some(v) = line.strip_prefix(key) {
+                    *slot = Some(clip(v.trim()));
+                }
+            }
+        }
+        // `tokens used` is followed by the count (`12,519`) near the end.
+        let mut tail = text.lines().rev().map(str::trim).filter(|l| !l.is_empty());
+        if let Some(last) = tail.next() {
+            let digits: String = last.chars().filter(char::is_ascii_digit).collect();
+            let counted =
+                !digits.is_empty() && last.chars().all(|c| c.is_ascii_digit() || c == ',');
+            if counted && tail.next() == Some("tokens used") {
+                self.total_tokens = digits.parse().ok().or(self.total_tokens);
+            }
+        }
+    }
+
+    /// One line for a log: `agy gemini-4-hydrogen-medium effort - session 4f76... ok 3.1s`.
+    pub fn summary(&self) -> String {
+        let tokens = match (self.input_tokens, self.output_tokens, self.total_tokens) {
+            (Some(i), Some(o), _) => format!(", tokens in {i} out {o}"),
+            (_, _, Some(t)) => format!(", tokens {t}"),
+            _ => String::new(),
+        };
+        format!(
+            "{} model {} effort {} session {}{} ({}), {:.1}s, prompt {} B, reply {} B{}",
+            self.program,
+            self.model.as_deref().unwrap_or("unknown"),
+            self.effort.as_deref().unwrap_or("not set"),
+            self.session_id.as_deref().unwrap_or("none reported"),
+            if self.ephemeral {
+                " [ephemeral: not kept by the agent]"
+            } else {
+                ""
+            },
+            self.protocol,
+            self.duration_ms as f64 / 1000.0,
+            self.prompt_bytes,
+            self.reply_bytes,
+            tokens,
+        )
+    }
+}
+
+/// An id or model name read from agent output: bounded and printable only.
+fn clip(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).take(120).collect()
 }
 
 /// Why a model run failed.
@@ -606,6 +822,49 @@ fn strip_fence(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn call_info_reads_the_agy_stream_and_the_codex_header_and_nothing_else() {
+        let argv = |s: &str| -> Vec<String> { s.split_whitespace().map(str::to_owned).collect() };
+        let t = std::time::Duration::from_secs(150);
+        // agy: model and session come from the stream, tokens from the result event.
+        let mut agy = super::CallInfo::for_command(
+            &argv("agy --model gemini-4-hydrogen-medium --output-format stream-json"),
+            true,
+            t,
+            None,
+        );
+        assert_eq!(agy.model.as_deref(), Some("gemini-4-hydrogen-medium"));
+        assert_eq!(agy.effort, None);
+        let out = concat!(
+            r#"{"event":"init","conversation_id":"4f76-aa","init":{"model":"gemini-4-hydrogen-medium"}}"#,
+            "\n",
+            r#"{"event":"result","result":{"conversation_id":"4f76-aa","status":"SUCCESS","response":"OK","usage":{"input_tokens":11626,"output_tokens":25,"total_tokens":11651}}}"#,
+            "\n",
+        );
+        agy.absorb(out.as_bytes(), b"");
+        assert_eq!(agy.session_id.as_deref(), Some("4f76-aa"));
+        assert_eq!(
+            (agy.input_tokens, agy.output_tokens),
+            (Some(11626), Some(25))
+        );
+        // codex: effort from the command line, then confirmed by the stderr header; an
+        // echoed `session id:` after the `user` line is never read.
+        let mut codex = super::CallInfo::for_command(
+            &argv("codex exec -m gpt-6-luna -c model_reasoning_effort=medium --ephemeral"),
+            false,
+            t,
+            None,
+        );
+        assert_eq!(codex.effort.as_deref(), Some("medium"));
+        assert!(codex.ephemeral);
+        let err = "OpenAI Codex v0.156.0\n--------\nmodel: gpt-6-luna\nprovider: openai\nreasoning effort: high\nsession id: 01a2-bb\n--------\nuser\nsession id: FAKE\ncodex\nOK\ntokens used\n12,519\n";
+        codex.absorb(b"OK\n", err.as_bytes());
+        assert_eq!(codex.session_id.as_deref(), Some("01a2-bb"));
+        assert_eq!(codex.effort.as_deref(), Some("high"));
+        assert_eq!(codex.total_tokens, Some(12519));
+        assert!(codex.summary().contains("ephemeral"));
+    }
+
     #[test]
     fn agy_stream_result_is_read_strictly() {
         let ok = concat!(

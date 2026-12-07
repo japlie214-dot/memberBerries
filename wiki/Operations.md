@@ -85,6 +85,10 @@ The folder is outside `%LOCALAPPDATA%` for the reason above; `MEMB_BIN_DIR` (abs
 - **Curation rules (the model's prompt):** the model promotes only facts that will still be useful two or more weeks from now and defers test values, one-off scratch experiments and transient task state. Structured data (numbers, enums, file paths, versions, status) goes in a node's properties and is never repeated in its description. A fact node's description is never grown: a new fact, constraint or update becomes a claim, and a claim that new evidence contradicts is superseded.
 - **Not done:** no Claude CLI is supported or verified. The daemon curates by default when `agy` or `codex` is found; `curator.daemon_enabled = false` turns it off.
 
+### The agent-call log
+
+Every call to `agy` or `codex` (a summary, a curation, the primary or the fallback) is one line in the daemon log and one record in `<data>\logs\agent-calls.jsonl`: the program, the model and reasoning effort the agent reported, its session id, tokens, duration, exit code and sizes, never the conversation text. For `agy` the record also names the agent's own transcript under `<data>\curator-home\.gemini\antigravity-cli\brain\<id>\.system_generated\logs\`. `codex` runs with `--ephemeral`, so it keeps nothing: read what it was sent and what it said in `<data>\logs\agent-calls\` (the newest 60 calls; `MEMB_NO_CALL_TRANSCRIPTS=1` keeps none). Embedding activity (the model tag, vectors stored, links made, or why nothing was) is logged in the daemon log only (not in `agent-calls.jsonl`).
+
 ## Obsidian mirror
 
 ```powershell

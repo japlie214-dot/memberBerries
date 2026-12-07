@@ -23,6 +23,33 @@ const MAX_SUMMARIES_PER_RUN: usize = 20;
 /// The models curation uses, in order: the configured command, then the fallback.
 pub struct Models {
     list: Vec<Backend>,
+    /// `<data>/logs`: the agent-call log (`agent-calls.jsonl`) and the kept prompt/reply copies.
+    log_dir: Option<std::path::PathBuf>,
+}
+
+const KEEP_CALL_FILES: usize = 60;
+const CALL_LOG_ROTATE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// `2026-12-07T08:59:11Z` from epoch milliseconds (no time zone database needed).
+fn utc_stamp(ms: u64) -> String {
+    let secs = ms / 1000;
+    let (days, rem) = (secs / 86400, secs % 86400);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 fn build_backend(command: &str, data_root: &std::path::Path) -> Result<Backend, String> {
@@ -51,7 +78,10 @@ pub fn models_for(cfg: &Config, data_root: &std::path::Path) -> Result<Models, S
     if let Some(fallback) = cfg.curator.fallback() {
         list.push(build_backend(fallback, data_root)?);
     }
-    Ok(Models { list })
+    Ok(Models {
+        list,
+        log_dir: Some(data_root.join("logs")),
+    })
 }
 
 /// "3h28m", "15m", "40s".
@@ -78,10 +108,83 @@ impl Models {
     /// it named (or a growing wait when it named none); a model that fails is skipped for
     /// this call. The next model in the list is tried instead. If none can answer the
     /// error says so, and for quota it says when to come back.
+    /// Writes one record of an agent call to `logs/agent-calls.jsonl` (no conversation
+    /// text) and keeps a copy of the prompt and reply in `logs/agent-calls/` (the newest
+    /// 60; `MEMB_NO_CALL_TRANSCRIPTS=1` keeps none). Best effort: a log that cannot be
+    /// written never fails the call.
+    fn record_call(
+        &self,
+        (purpose, slot): (&str, usize),
+        now: u64,
+        outcome: &str,
+        info: &backend::CallInfo,
+        prompt: &str,
+        reply: Option<&str>,
+    ) -> Option<String> {
+        let dir = self.log_dir.as_ref()?;
+        std::fs::create_dir_all(dir).ok()?;
+        let keep_copies = !prompt.is_empty()
+            && std::env::var("MEMB_NO_CALL_TRANSCRIPTS").ok().as_deref() != Some("1");
+        let mut copy_path: Option<String> = None;
+        if keep_copies {
+            let calls = dir.join("agent-calls");
+            if std::fs::create_dir_all(&calls).is_ok() {
+                static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let name = format!("{now}-{seq:03}-{purpose}-{slot}-{}.txt", info.program);
+                let path = calls.join(name);
+                let body = format!(
+                    "# memb agent call: {} at {}\n# {}\n# outcome: {outcome}\n\n=== prompt sent ===\n{prompt}\n\n=== reply ===\n{}\n",
+                    purpose,
+                    utc_stamp(now),
+                    info.summary(),
+                    reply.unwrap_or("(none)")
+                );
+                if std::fs::write(&path, body).is_ok() {
+                    copy_path = Some(path.display().to_string());
+                }
+                if let Ok(rd) = std::fs::read_dir(&calls) {
+                    let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+                    files.sort();
+                    let extra = files.len().saturating_sub(KEEP_CALL_FILES);
+                    for old in files.into_iter().take(extra) {
+                        let _ = std::fs::remove_file(old);
+                    }
+                }
+            }
+        }
+        let log = dir.join("agent-calls.jsonl");
+        if std::fs::metadata(&log).is_ok_and(|m| m.len() > CALL_LOG_ROTATE_BYTES) {
+            let _ = std::fs::rename(&log, dir.join("agent-calls.jsonl.1"));
+        }
+        let record = json!({
+            "time_utc": utc_stamp(now), "ts_ms": now, "purpose": purpose, "slot": slot,
+            "slot_role": if slot == 0 { "primary" } else { "fallback" },
+            "outcome": outcome,
+            "program": info.program, "protocol": info.protocol,
+            "model": info.model, "effort": info.effort, "provider": info.provider,
+            "session_id": info.session_id, "ephemeral": info.ephemeral,
+            "agent_transcript": info.transcript, "memb_copy": copy_path,
+            "tokens_in": info.input_tokens, "tokens_out": info.output_tokens,
+            "tokens_total": info.total_tokens,
+            "duration_ms": info.duration_ms, "exit_code": info.exit_code,
+            "prompt_bytes": info.prompt_bytes, "reply_bytes": info.reply_bytes,
+            "timeout_secs": info.timeout_secs, "cwd": info.cwd,
+        });
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .ok()?;
+        let _ = writeln!(f, "{record}");
+        copy_path
+    }
+
     pub fn run(
         &self,
         store: &Store,
         now: u64,
+        purpose: &str,
         prompt: &str,
         notice: &mut impl Write,
     ) -> Result<String, String> {
@@ -91,9 +194,52 @@ impl Models {
             let (until, strikes) = store.with_db(|db| links::quota_backoff(db, slot))?;
             if until > now {
                 resume_at = Some(resume_at.map_or(until, |r| r.min(until)));
+                let skipped = backend::CallInfo {
+                    program: model.program().to_string(),
+                    ..Default::default()
+                };
+                let _ = self.record_call(
+                    (purpose, slot),
+                    now,
+                    &format!("skipped: quota wait until {}", utc_stamp(until)),
+                    &skipped,
+                    "",
+                    None,
+                );
+                let _ = writeln!(
+                    notice,
+                    "memb: agent call [{purpose}] skipped `{}` ({}): quota wait until {}",
+                    model.program(),
+                    if slot == 0 { "primary" } else { "fallback" },
+                    utc_stamp(until)
+                );
                 continue;
             }
-            match model.run_classified(prompt) {
+            let (result, info) = model.run_with_info(prompt);
+            let outcome = match &result {
+                Ok(_) => "ok".to_string(),
+                Err(backend::RunError::Quota(_)) => "quota used up".to_string(),
+                Err(backend::RunError::Other(r)) => format!("failed: {r}"),
+            };
+            let copy = self.record_call(
+                (purpose, slot),
+                now,
+                &outcome,
+                &info,
+                prompt,
+                result.as_deref().ok(),
+            );
+            let _ = writeln!(
+                notice,
+                "memb: agent call [{purpose}] {} {}: {outcome}{}{}",
+                if slot == 0 { "primary" } else { "fallback" },
+                info.summary(),
+                info.transcript
+                    .as_ref()
+                    .map_or(String::new(), |t| format!("; agent transcript {t}")),
+                copy.map_or(String::new(), |c| format!("; memb copy {c}"))
+            );
+            match result {
                 Ok(reply) => {
                     if until != 0 || strikes != 0 {
                         store.with_db(|db| links::set_quota_backoff(db, slot, 0, 0))?;
@@ -282,8 +428,28 @@ pub fn run_curate(
     let mut links_made = (0, 0);
     if !dry_run && !staged.is_empty() {
         // Best effort: with no embedding backend there are no vectors to link.
-        if let Ok(Some((tag, nodes))) = memb_rag::node_vectors(store) {
-            links_made = store.with_db(|db| links::refresh_links(db, &staged, &nodes, &tag))?;
+        let started = std::time::Instant::now();
+        match memb_rag::node_vectors(store) {
+            Ok(Some((tag, nodes))) => {
+                links_made = store.with_db(|db| links::refresh_links(db, &staged, &nodes, &tag))?;
+                let _ = writeln!(
+                    notice,
+                    "memb: embeddings [links] model {tag}: {} node vector(s) loaded, {} chunk-to-chunk and {} chunk-to-node link(s) stored, {} ms",
+                    nodes.len(),
+                    links_made.0,
+                    links_made.1,
+                    started.elapsed().as_millis()
+                );
+            }
+            Ok(None) => {
+                let _ = writeln!(notice, "memb: embeddings [links] skipped: no embedding backend available, so no links were made");
+            }
+            Err(reason) => {
+                let _ = writeln!(
+                    notice,
+                    "memb: embeddings [links] failed: {reason}; no links were made"
+                );
+            }
         }
     }
     let ids: Vec<String> = staged.iter().map(|c| c.chunk_id.clone()).collect();
@@ -347,7 +513,7 @@ pub fn run_curate(
         models.names()
     )
     .map_err(|_| "output failed")?;
-    let reply = models.run(store, now, &prompt, notice)?;
+    let reply = models.run(store, now, "curate", &prompt, notice)?;
     let allowed: BTreeMap<String, String> = sent
         .iter()
         .flat_map(|p| {
@@ -673,7 +839,7 @@ fn summarize_staged(
     for chunk in todo {
         let prompt = backend::build_summary_prompt(&flatten(&chunk.messages));
         memb_core::reject_secrets(&prompt).map_err(|_| "sensitive text found; nothing was sent")?;
-        let reply = models.run(store, now, &prompt, notice)?;
+        let reply = models.run(store, now, "summary", &prompt, notice)?;
         let Ok((text, explicit)) = backend::parse_summary(&reply) else {
             continue;
         };
@@ -688,11 +854,24 @@ fn summarize_staged(
     }
     // Vectors for every staged chunk that has a summary but no vector yet.
     let fresh = store.with_db(|db| memb_scroll::list_staged_chunks(db, MAX_CHUNKS_PER_RUN))?;
+    let started = std::time::Instant::now();
+    let (mut tag_used, mut no_backend, mut failed): (Option<String>, usize, usize) = (None, 0, 0);
+    let mut first_error: Option<String> = None;
     for chunk in fresh.iter().filter(|c| c.summary_vec.is_none()) {
         let Some(text) = &chunk.summary else { continue };
-        let Ok(Some((model, vector))) = memb_rag::embed_text(text, false) else {
-            continue;
+        let (model, vector) = match memb_rag::embed_text(text, false) {
+            Ok(Some(v)) => v,
+            Ok(None) => {
+                no_backend += 1;
+                continue;
+            }
+            Err(reason) => {
+                failed += 1;
+                first_error.get_or_insert(reason);
+                continue;
+            }
         };
+        tag_used = Some(model.clone());
         let stored = memb_scroll::ChunkVec {
             model,
             scale: vector.scale,
@@ -701,6 +880,26 @@ fn summarize_staged(
         if store.with_db(|db| memb_scroll::set_chunk_vector(db, &chunk.chunk_id, stored))? {
             embedded += 1;
         }
+    }
+    // Said in the log whenever there was something to embed: which model made the vectors,
+    // how many, how long it took, and why any were skipped (this used to be silent).
+    if embedded + no_backend + failed > 0 {
+        let _ = writeln!(
+            notice,
+            "memb: embeddings [chunk summaries] model {}: {embedded} vector(s) stored in {} ms{}{}",
+            tag_used.as_deref().unwrap_or("none"),
+            started.elapsed().as_millis(),
+            if no_backend > 0 {
+                format!("; {no_backend} skipped (no embedding backend configured or MEMB_EMBED_DISABLE=1)")
+            } else {
+                String::new()
+            },
+            if failed > 0 {
+                format!("; {failed} failed ({})", first_error.unwrap_or_default())
+            } else {
+                String::new()
+            }
+        );
     }
     Ok((summarized, embedded))
 }
@@ -914,6 +1113,82 @@ mod tests {
         (Store::open(&root).unwrap(), root)
     }
 
+    #[test]
+    fn the_call_log_names_the_call_but_holds_no_conversation_text() {
+        let dir = std::env::temp_dir().join(format!("memb-calllog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let models = Models {
+            list: Vec::new(),
+            log_dir: Some(dir.clone()),
+        };
+        let info = backend::CallInfo {
+            program: "agy".into(),
+            model: Some("m1".into()),
+            session_id: Some("sess-1".into()),
+            ..Default::default()
+        };
+        let copy = models
+            .record_call(
+                ("curate", 0),
+                1_700_000_000_000,
+                "ok",
+                &info,
+                "SECRET-PROMPT-TEXT",
+                Some("REPLY-TEXT"),
+            )
+            .unwrap();
+        let jsonl = std::fs::read_to_string(dir.join("agent-calls.jsonl")).unwrap();
+        assert!(
+            jsonl.contains("sess-1") && jsonl.contains("\"model\":\"m1\""),
+            "{jsonl}"
+        );
+        assert!(
+            !jsonl.contains("SECRET-PROMPT-TEXT") && !jsonl.contains("REPLY-TEXT"),
+            "{jsonl}"
+        );
+        let kept = std::fs::read_to_string(copy).unwrap();
+        assert!(kept.contains("SECRET-PROMPT-TEXT") && kept.contains("REPLY-TEXT"));
+        assert_eq!(utc_stamp(1_700_000_000_000), "2023-11-14T22:13:20Z");
+        // A skipped call is recorded without a copy; the off-switch keeps no copies at all.
+        let before = std::fs::read_dir(dir.join("agent-calls")).unwrap().count();
+        assert!(models
+            .record_call(
+                ("summary", 1),
+                1_700_000_000_001,
+                "skipped: quota wait until x",
+                &info,
+                "",
+                None
+            )
+            .is_none());
+        assert_eq!(
+            std::fs::read_dir(dir.join("agent-calls")).unwrap().count(),
+            before
+        );
+        std::env::set_var("MEMB_NO_CALL_TRANSCRIPTS", "1");
+        let off = models.record_call(
+            ("curate", 0),
+            1_700_000_000_002,
+            "ok",
+            &info,
+            "P",
+            Some("R"),
+        );
+        std::env::remove_var("MEMB_NO_CALL_TRANSCRIPTS");
+        assert!(off.is_none());
+        assert_eq!(
+            std::fs::read_dir(dir.join("agent-calls")).unwrap().count(),
+            before
+        );
+        let jsonl = std::fs::read_to_string(dir.join("agent-calls.jsonl")).unwrap();
+        assert_eq!(jsonl.lines().count(), 3, "{jsonl}");
+        assert!(
+            jsonl.lines().last().unwrap().contains("\"memb_copy\":null"),
+            "{jsonl}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(windows)]
     fn fake(command: &str) -> Backend {
         Backend::from_command(command).unwrap()
@@ -926,10 +1201,13 @@ mod tests {
         let quota_msg = "cmd /C echo ERROR: You have hit your usage limit. Try again in 5 minutes. 1>&2 & exit 1";
         let models = Models {
             list: vec![fake(quota_msg), fake("cmd /C echo FALLBACK-ANSWER")],
+            log_dir: None,
         };
         let mut notice = Vec::new();
         let now = 1_000_000_000_000u64;
-        let reply = models.run(&store, now, "prompt", &mut notice).unwrap();
+        let reply = models
+            .run(&store, now, "test", "prompt", &mut notice)
+            .unwrap();
         assert!(reply.contains("FALLBACK-ANSWER"), "{reply}");
         let (until, strikes) = store.with_db(|db| links::quota_backoff(db, 0)).unwrap();
         assert_eq!(
@@ -945,7 +1223,7 @@ mod tests {
         // Two minutes later the first model is still resting: it is not called, so its
         // strike count and wait do not change; the fallback answers again.
         let reply = models
-            .run(&store, now + 120_000, "prompt", &mut Vec::new())
+            .run(&store, now + 120_000, "test", "prompt", &mut Vec::new())
             .unwrap();
         assert!(reply.contains("FALLBACK-ANSWER"));
         assert_eq!(
@@ -954,7 +1232,7 @@ mod tests {
         );
         // After the wait it is called again (and hits the quota again: second strike).
         models
-            .run(&store, until + 1, "prompt", &mut Vec::new())
+            .run(&store, until + 1, "test", "prompt", &mut Vec::new())
             .unwrap();
         assert_eq!(
             store.with_db(|db| links::quota_backoff(db, 0)).unwrap().1,
@@ -972,16 +1250,19 @@ mod tests {
             "cmd /C echo RESOURCE_EXHAUSTED (code 429): Individual quota reached. 1>&2 & exit 3";
         let models = Models {
             list: vec![fake(msg)],
+            log_dir: None,
         };
         let now = 5_000_000_000_000u64;
-        let e = models.run(&store, now, "p", &mut Vec::new()).unwrap_err();
+        let e = models
+            .run(&store, now, "test", "p", &mut Vec::new())
+            .unwrap_err();
         assert!(e.contains("quota is used up") && e.contains("15m"), "{e}");
         assert_eq!(
             store.with_db(|db| links::quota_backoff(db, 0)).unwrap(),
             (now + 900_000, 1)
         );
         let again = models
-            .run(&store, now + 60_000, "p", &mut Vec::new())
+            .run(&store, now + 60_000, "test", "p", &mut Vec::new())
             .unwrap_err();
         assert!(again.contains("14m"), "{again}");
         assert_eq!(
@@ -994,8 +1275,10 @@ mod tests {
         // A model that works again clears its wait.
         let ok = Models {
             list: vec![fake("cmd /C echo fine")],
+            log_dir: None,
         };
-        ok.run(&store, now + 900_001, "p", &mut Vec::new()).unwrap();
+        ok.run(&store, now + 900_001, "test", "p", &mut Vec::new())
+            .unwrap();
         assert_eq!(
             store.with_db(|db| links::quota_backoff(db, 0)).unwrap(),
             (0, 0)
@@ -1009,8 +1292,9 @@ mod tests {
         let (store, root) = temp_store("plain-fail");
         let models = Models {
             list: vec![fake("cmd /C exit 1"), fake("cmd /C echo SECOND")],
+            log_dir: None,
         };
-        let reply = models.run(&store, 1, "p", &mut Vec::new()).unwrap();
+        let reply = models.run(&store, 1, "test", "p", &mut Vec::new()).unwrap();
         assert!(reply.contains("SECOND"));
         assert_eq!(
             store.with_db(|db| links::quota_backoff(db, 0)).unwrap(),
@@ -1018,9 +1302,10 @@ mod tests {
         );
         let only = Models {
             list: vec![fake("cmd /C exit 1")],
+            log_dir: None,
         };
         assert!(only
-            .run(&store, 1, "p", &mut Vec::new())
+            .run(&store, 1, "test", "p", &mut Vec::new())
             .unwrap_err()
             .contains("exit 1"));
         let _ = std::fs::remove_dir_all(root);

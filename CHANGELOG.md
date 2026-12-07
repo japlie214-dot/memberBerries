@@ -5,6 +5,17 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.31.0 (2026-12-07)
+
+The daemon log said "sending 1 packet to `agy, then codex`" and "curation done", and nothing about which model answered, at what effort, or how to open what it said. It also said nothing when the local embedding model (EmbeddingGemma 2) ran, was skipped or failed.
+
+- **New:** every model call (summary or curation, primary or fallback, also a skipped one) writes a line to the log (daemon, `memb curate`): `agent call [curate] primary agy model gemini-4-hydrogen-medium effort not set session <id> (agy-stream), 13.7s, prompt 2510 B, reply 563 B, tokens in 11863 out 1733: ok; agent transcript <path>; memb copy <path>`. The model, effort and session id are what the agent reported about itself (the agy `init` and `result` events, the codex stderr header), with the command line as the fallback. A codex command that contains `--ephemeral` says so: its session id names nothing that can be reopened.
+- **New:** `<data>/logs/agent-calls.jsonl`, one record per call: time, purpose, slot (primary or fallback), outcome, program, protocol, model, effort, provider, session id, the agy transcript path (`<data>/curator-home/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`), tokens, duration, exit code, sizes, timeout, working directory. No conversation text. Rotated at 2 MiB.
+- **New:** `<data>/logs/agent-calls/` keeps a copy of the prompt sent and the reply received for the newest 60 calls, the only way to read a codex call (those run with `--ephemeral`). It holds the same text the scroll already keeps in this folder; `MEMB_NO_CALL_TRANSCRIPTS=1` keeps none.
+- **New:** embedding activity is in the log: `embeddings [chunk summaries] model <tag>: N vector(s) stored in X ms` and `embeddings [links] model <tag>: N node vector(s) loaded, A chunk-to-chunk and B chunk-to-node link(s) stored`, or the reason they were skipped (no backend, `MEMB_EMBED_DISABLE=1`) or failed. Before, a failed embedding was dropped without a word.
+- **Not changed:** the store, persisted keys, the tool list, what the curator may do, the commands sent to the models.
+- **Version:** minor, new behaviour in the log and two new files under `<data>/logs`.
+
 ## 0.30.2 (2026-12-04)
 
 The live test of the Claude Desktop plugin found four replies that did not meet the voice of the project (field and rule in the same breath, a limit error gives the number, fixed means fixed). Only sentences and documentation change; the same calls are accepted and refused as before.
