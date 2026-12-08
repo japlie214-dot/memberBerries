@@ -302,7 +302,7 @@ def selftest():
     expect("adjusted rule: the house graph fails question 2", vt["failed_question_2_adjusted"] is True)
     expect("adjusted rule: the mesh graph does not fail question 2", vm["failed_question_2_adjusted"] is False)
     expect("adjusted rule: the recency-biased graph does not fail question 2", vr["failed_question_2_adjusted"] is False)
-    print("NOTE literal rule on the house graph: failed_question_2 =", vt["failed_question_2_literal"], "(recorded as finding P1 if False)")
+    print("Remark: literal rule on the house graph: failed_question_2 =", vt["failed_question_2_literal"], "(recorded as finding P1 if False)")
     expect("G9 hub turnover: identical sets 1, disjoint 0", hub_turnover([1, 2], [1, 2]) == 1.0 and hub_turnover([1, 2], [3, 4]) == 0.0)
     g = grow(8, 100, uniform_parent, random.Random(1))
     g["events"] = [{"checkpoint": 1, "node": 0, "op": "update"}, {"checkpoint": 1, "node": 1, "op": "topic_split"}]

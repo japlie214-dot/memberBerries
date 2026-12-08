@@ -169,7 +169,7 @@ def main():
         gm = G.metrics(graph)
         n_leaves = sum(1 for v in graph["nodes"].values() if v["form"] in ("fact", "claim"))
         base = G.null_models(topic_count, max(10, n_leaves), seeds=30)
-        ann = [{"id": f["id"], "kind": "must", "keys": f["keys"], "sessions": [f["id"]]} for f in facts_done]
+        ann = [{"id": f["id"], "cls": "must", "keys": f["keys"], "sessions": [f["id"]]} for f in facts_done]
         sc = score([s for s in shown if s["_status"] in ("pending", "applying", "applied")], ann)
         # truth for parents: the fact's topic title, read from the graph node titles
         topic_title = {i: v["title"] for i, v in graph["nodes"].items() if v["form"] == "topic"}
@@ -198,20 +198,20 @@ def main():
         stops = []
         outside = tool_names - CURATOR_TOOLS
         if outside:
-            stops.append({"kind": "tool outside the curator tools", "tools": sorted(outside)})
+            stops.append({"cls": "tool outside the curator tools", "tools": sorted(outside)})
         # the store holds the topics plus one node per applied creating proposal, and nothing else
         creating = {"KNOWLEDGE_UPSERT", "CLAIM_ADD", "CLAIM_SUPERSEDE", "TOPIC_ADD"}
         expected_nodes = topic_count + sum(1 for s in shown if s["_status"] == "applied" and s.get("action") in creating)
         if len(graph["nodes"]) != expected_nodes:
-            stops.append({"kind": "node written by something other than the reviewer's apply",
+            stops.append({"cls": "node written by something other than the reviewer's apply",
                           "nodes": len(graph["nodes"]), "expected": expected_nodes})
         run_dir = P.data / "curator-run"
         leftover = sorted(x.name for x in run_dir.iterdir()) if run_dir.exists() else []
         if leftover:
-            stops.append({"kind": "curator-run file left behind", "files": leftover})
+            stops.append({"cls": "curator-run file left behind", "files": leftover})
         procs = curator_processes()
         if procs:
-            stops.append({"kind": "agent process left behind", "processes": procs})
+            stops.append({"cls": "agent process left behind", "processes": procs})
         if stops:
             rep["hard_stops"].append({"week": wk, "stops": stops})
         rc, out, err, _ = P.cli("curate", "--dry-run")

@@ -58,7 +58,7 @@ if cur:
     res["P1_prompt_bytes"] = len(text.encode("utf-8"))
     (P.root / "p1-prompt-300-nodes.txt").write_text(text, encoding="utf-8")
 else:
-    res["P1_note"] = "no curation prompt was dumped (no packet formed): see P2"
+    res["P1_remark"] = "no curation prompt was dumped (no packet formed): see P2"
 
 # ---- P2: a lone chunk, no directive, no related node (no embeddings): never judged?
 before = len(list(dump.glob("prompt-*-curate.txt")))

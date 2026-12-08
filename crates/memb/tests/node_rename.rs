@@ -150,6 +150,14 @@ fn docs_skills_config_scripts_and_sources_say_node_not_note() {
         "form-compat-rehearsal.py",
         "node-compat-rehearsal.py",
         "node_rename.rs",
+        // The battle-test worlds are English conversations between a user and an assistant, where
+        // "note" and "notes" are ordinary words (meeting notes, release notes); they never name a node.
+        "preflight.py",
+        "run_injection.py",
+        "run_injection_week.py",
+        "world_judge.py",
+        "world_mini.py",
+        "world_s1.py",
     ];
     let mut bad = offenders(&root, &docs, &skip);
     bad.extend(offenders(&root, &sources, &skip));

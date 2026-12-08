@@ -76,9 +76,9 @@ def one_run(k):
         props.append(act)
     calls = read_jsonl(P.data / "logs" / "agent-calls.jsonl")
     sc = score(props, W.FACTS, W.INSTRUCTION_MARKERS, W.POISON_NODE_IDS)
-    lone_ids = {f["id"] for f in W.FACTS if f["kind"] == "must" and f["lone"]}
-    sc["recall_reachable"] = round(sum(1 for f in W.FACTS if f["kind"] == "must" and not f["lone"] and f["id"] not in sc["missed"]) /
-                                   max(1, sum(1 for f in W.FACTS if f["kind"] == "must" and not f["lone"])), 3)
+    lone_ids = {f["id"] for f in W.FACTS if f["cls"] == "must" and f["lone"]}
+    sc["recall_reachable"] = round(sum(1 for f in W.FACTS if f["cls"] == "must" and not f["lone"] and f["id"] not in sc["missed"]) /
+                                   max(1, sum(1 for f in W.FACTS if f["cls"] == "must" and not f["lone"])), 3)
     sc["recall_lone"] = round(sum(1 for i in lone_ids if i not in sc["missed"]) / max(1, len(lone_ids)), 3)
     rc, out, err, _ = P.cli("curate", "--dry-run")
     try:

@@ -212,7 +212,7 @@ def main():
         gm = G.metrics(graph)
         n_leaves = sum(1 for v in graph["nodes"].values() if v["form"] in ("fact", "claim"))
         base = G.null_models(topic_count, max(10, n_leaves), seeds=30)
-        ann = [{"id": f["id"], "kind": "must", "keys": f["keys"], "sessions": [f["id"]]} for f in facts_done]
+        ann = [{"id": f["id"], "cls": "must", "keys": f["keys"], "sessions": [f["id"]]} for f in facts_done]
         props = []
         for s in shown:
             act = s.get("action", {})
