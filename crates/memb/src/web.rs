@@ -1,6 +1,7 @@
 //! Read-only, loopback-only HTTP transport for the shared inspector.
 
 use super::{monitor, viewer};
+use crate::switches::Switches;
 use memb_store::Store;
 use serde_json::{json, Map, Value};
 use std::{
@@ -16,7 +17,7 @@ const HTML: &str = "text/html; charset=utf-8";
 const JSON: &str = "application/json";
 const TEXT: &str = "text/plain; charset=utf-8";
 
-pub fn serve(store: Store, port: u16) -> io::Result<()> {
+pub fn serve(store: Store, sw: Switches, port: u16) -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     let host = listener.local_addr()?.to_string();
     let origin = format!("http://{host}");
@@ -31,7 +32,7 @@ pub fn serve(store: Store, port: u16) -> io::Result<()> {
         match listener.accept() {
             Ok((mut stream, _)) => {
                 // Client disconnects and timeouts must not stop the listener.
-                let _ = handle(&mut stream, &host, &origin, &store, &access_key);
+                let _ = handle(&mut stream, &host, &origin, &store, &sw, &access_key);
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(err) => return Err(err),
@@ -166,7 +167,10 @@ fn args(query: &str) -> Result<Value, &'static str> {
         for field in query.split('&') {
             let (name, value) = field.split_once('=').ok_or("invalid query parameter")?;
             let name = decode(name)?;
-            if !matches!(name.as_str(), "after" | "query") {
+            if !matches!(
+                name.as_str(),
+                "after" | "query" | "pocket" | "retired" | "id" | "form"
+            ) {
                 return Err("unexpected query parameter");
             }
             if args.insert(name, Value::String(decode(value)?)).is_some() {
@@ -207,6 +211,7 @@ fn handle(
     host: &str,
     origin: &str,
     store: &Store,
+    sw: &Switches,
     access_key: &str,
 ) -> io::Result<()> {
     let mut buf = [0; MAX_HEADERS];
@@ -238,14 +243,16 @@ fn handle(
             );
             respond(stream, "200 OK", HTML, page.as_bytes(), &policy)
         }
-        "/api/snapshot" | "/api/graph" | "/api/monitor" => {
+        "/api/snapshot" | "/api/graph" | "/api/monitor" | "/api/pockets" | "/api/forms" => {
             if request.header("x-memb-viewer") != Some(access_key) {
                 return reject(stream, "403 Forbidden");
             }
-            let (status, value) = match args(query).and_then(|args| match path {
-                "/api/graph" => viewer::graph(store, &args),
-                "/api/monitor" => monitor::snapshot(store),
-                _ => viewer::snapshot(store, &args),
+            let (status, value) = match args(query).map_err(String::from).and_then(|args| match path {
+                "/api/graph" => viewer::graph(store, sw, &args),
+                "/api/pockets" => viewer::pockets(store, sw, &args),
+                "/api/forms" => viewer::forms(store, sw, &args),
+                "/api/monitor" => monitor::snapshot(store).map_err(String::from),
+                _ => viewer::snapshot(store, &args).map_err(String::from),
             }) {
                 Ok(value) => ("200 OK", value),
                 Err(message) => ("400 Bad Request", json!({"error":message})),
@@ -349,6 +356,8 @@ mod tests {
             address.port()
         )))
         .unwrap();
+        let sw = Switches::from_config(&crate::config::Config::default());
+        Store::create_pocket(store.root(), "orchard", "Orchard", "Synthetic", &["fact"]).unwrap();
         let exchange = |target: &str, extra_headers: &str| {
             let mut client = TcpStream::connect(address).unwrap();
             client.set_read_timeout(Some(SOCKET_BUDGET)).unwrap();
@@ -358,7 +367,7 @@ mod tests {
             )
             .unwrap();
             let (mut server, _) = listener.accept().unwrap();
-            handle(&mut server, &host, &origin, &store, "1").unwrap();
+            handle(&mut server, &host, &origin, &store, &sw, "1").unwrap();
             drop(server);
             let mut response = String::new();
             client.read_to_string(&mut response).unwrap();
@@ -392,6 +401,32 @@ mod tests {
         assert!(exchange("/api/graph", "X-Memb-Viewer: 1\r\n").starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(exchange("/api/snapshot?after=0", "X-Memb-Viewer: 1\r\n")
             .starts_with("HTTP/1.1 200 OK\r\n"));
+
+        // Pockets: the list, one pocket, its own graph; a missing one and a bad flag are refused.
+        for path in ["/api/pockets", "/api/forms"] {
+            assert!(exchange(path, "").starts_with("HTTP/1.1 403 Forbidden\r\n"));
+        }
+        let list = exchange("/api/pockets", "X-Memb-Viewer: 1\r\n");
+        assert!(list.starts_with("HTTP/1.1 200 OK\r\n"), "{list}");
+        assert!(list.contains("\"orchard\"") && list.contains("Memory Pocket"));
+        assert!(!list.contains("memb-web-test-"), "no folder name in the list");
+        assert!(exchange("/api/pockets?id=orchard", "X-Memb-Viewer: 1\r\n")
+            .starts_with("HTTP/1.1 200 OK\r\n"));
+        let own = exchange("/api/graph?pocket=orchard", "X-Memb-Viewer: 1\r\n");
+        assert!(own.starts_with("HTTP/1.1 200 OK\r\n"), "{own}");
+        assert!(own.contains("\"pocket\":\"orchard\""));
+        assert!(exchange("/api/graph?pocket=nope", "X-Memb-Viewer: 1\r\n")
+            .starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        assert!(exchange("/api/graph?retired=2", "X-Memb-Viewer: 1\r\n")
+            .starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        assert!(exchange("/api/graph?retired=1", "X-Memb-Viewer: 1\r\n")
+            .starts_with("HTTP/1.1 200 OK\r\n"));
+        let forms = exchange("/api/forms", "X-Memb-Viewer: 1\r\n");
+        assert!(forms.contains("\"fact\"") && forms.contains("\"attached_to\""), "{forms}");
+        let one = exchange("/api/forms?form=fact", "X-Memb-Viewer: 1\r\n");
+        assert!(one.contains("\"definition\"") && one.contains("\"instruction\""));
+        assert!(!one.contains("\"template\""), "the template is not sent: {one}");
+        assert!(!one.contains("memb-web-test-"), "no folder name in a form");
 
         // There is one page (the memory graph with the monitor data in it); /monitor is gone.
         assert!(exchange("/monitor", "").starts_with("HTTP/1.1 404 Not Found\r\n"));

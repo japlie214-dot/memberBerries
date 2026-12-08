@@ -583,8 +583,11 @@ fn main() {
             _ => None,
         };
         if let Some(port) = port {
-            if settings()
-                .and_then(|store| web::serve(store, port).map_err(|_| "web failure".to_string()))
+            if settings_with_config()
+                .and_then(|(store, cfg)| {
+                    web::serve(store, switches::Switches::from_config(&cfg), port)
+                        .map_err(|_| "web failure".to_string())
+                })
                 .is_ok()
             {
                 return;

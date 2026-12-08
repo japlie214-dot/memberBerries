@@ -106,6 +106,16 @@ pre{margin:10px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.55
 .status{color:var(--muted);font-size:12.5px;margin:18px 2px 0}.status.error{color:var(--bad)}
 .none{color:var(--muted);padding:6px 0}
 .reveal{animation:fadeup .5s ease both}@keyframes fadeup{from{opacity:0;transform:translateY(8px)}}
+.pockets{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 14px}
+.pockets button{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:9px 14px;border-radius:14px;background:var(--surface);border:1px solid var(--line);text-align:left;min-width:150px}
+.pockets button[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 30%,transparent)}
+.pockets button.off,.pockets button.damaged,.pockets button.busy{opacity:.65}
+.pockets span,.pockets small{color:var(--muted);font-size:12px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:8px 0 0;font-size:13px}.kv dt{color:var(--muted)}.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}.chips span{padding:2px 10px;border-radius:99px;background:var(--surface2);border:1px solid var(--line);font-size:12px}
+.chk{display:flex;align-items:center;gap:6px;padding:0 10px;font-size:12.5px;border-radius:8px;background:color-mix(in srgb,var(--surface) 88%,transparent);backdrop-filter:blur(6px)}
+.ftree{list-style:none;margin:4px 0 0;padding-left:14px;border-left:2px solid var(--line);font-size:12.5px}.ftree li{margin:2px 0;overflow-wrap:anywhere}.ftree b{font-weight:600}
+.fm summary{cursor:pointer;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.fm small{color:var(--muted)}
 @media(min-width:1100px){.top{position:sticky;top:0}}
 @media(max-width:1099px){.pills{flex:1 1 100%;order:9}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
@@ -120,20 +130,27 @@ pre{margin:10px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.55
 <button id="refresh" type="button">Refresh</button><span class="updated" id="updated" role="status" aria-live="polite">Connecting…</span>
 </header>
 <main>
+<nav class="pockets" id="pockets" aria-label="Pockets"></nav>
 <section class="hero" id="hero" aria-label="Memory graph">
 <canvas id="g" tabindex="0" aria-label="Memory graph. Drag to pan, scroll to zoom, click a node to open it. Use the find box to reach any node by keyboard."></canvas>
 <div class="empty" id="empty"><strong>Loading the graph</strong><span>Reading nodes…</span></div>
 <div class="legend" id="legend" aria-label="Forms, click to show or hide"></div>
 <div class="gstats" id="gstats"></div>
-<div class="controls"><button id="zin" type="button" aria-label="Zoom in">+</button><button id="zout" type="button" aria-label="Zoom out">−</button><button id="fit" type="button">Fit</button><button id="settle" type="button" aria-pressed="false">Shake</button></div>
+<div class="controls"><button id="zin" type="button" aria-label="Zoom in">+</button><button id="zout" type="button" aria-label="Zoom out">−</button><button id="fit" type="button">Fit</button><button id="settle" type="button" aria-pressed="false">Shake</button><label class="chk"><input type="checkbox" id="retired">Retired</label></div>
 <aside class="drawer" id="drawer" aria-label="Node details"></aside>
 </section>
+<div class="band"><h2 id="pk-title">Pocket</h2><span id="pk-sub"></span></div>
+<div class="cards" id="pocketinfo"></div>
+<div class="band"><h2>Forms</h2><span>what an agent writes against; open one for its fields and edge rules</span></div>
+<div class="cards" id="forms"></div>
+<div id="memonly">
 <div class="band"><h2>Pulse</h2><span id="pulse-sub"></span></div>
 <div class="cards" id="pulse"></div>
 <div id="waiting"></div>
 <div class="band"><h2>Activity</h2><span>latest curator work and node versions</span></div>
 <div class="cards" id="activity"></div>
 <details><summary>Curator report, last 7 days</summary><pre id="report"></pre></details>
+</div>
 <p class="status" id="status"></p>
 <p class="status">This page only reads. Decide with <code>memb proposals apply|reject &lt;id&gt;</code>, undo with <code>memb proposals rollback &lt;id&gt;</code>, restore a version with <code>memb restore --node &lt;id&gt; --rev &lt;revision&gt;</code>.</p>
 </main>
@@ -410,12 +427,77 @@ function renderPulse(d){
 /* ======================================================
    LOAD
    ====================================================== */
+/* ======================================================
+   POCKETS AND FORMS
+   ====================================================== */
+const P={id:'memory',retired:false,pockets:[]};
+function gq(){return 'graph?pocket='+encodeURIComponent(P.id)+(P.retired?'&retired=1':'');}
+function resetGraph(){G.nodes=[];G.byId=new Map();G.links=[];G.adj=new Map();G.hidden=new Set();G.sel=null;G.hover=null;G.match=null;select(null);G.dirty=true;}
+function setPocket(id){if(id===P.id)return;P.id=id;resetGraph();load();}
+function stateText(p){const t=[p.state];if(p.mode==='read-only')t.push('read-only');if(p.built_in)t.push('built in');return t.join(' · ');}
+function renderPockets(trashed){
+  $('pockets').replaceChildren(...P.pockets.map(p=>{
+    const b=h('button',{type:'button','aria-pressed':String(p.id===P.id),class:p.state},h('strong',{},p.title||p.id),h('span',{},stateText(p)),
+      h('small',{},p.nodes!==undefined?num(p.active)+' active · '+num(p.nodes)+' nodes':'not read'));
+    b.addEventListener('click',()=>setPocket(p.id));return b;}),
+    trashed>0?h('small',{class:'none'},num(trashed)+' pocket(s) in the trash'):'');
+}
+function kv(rows){return h('dl',{class:'kv'},...rows.filter(r=>r[1]!==undefined&&r[1]!==null&&r[1]!=='').flatMap(r=>[h('dt',{},r[0]),h('dd',{},r[1])]));}
+function chips(list){return h('div',{class:'chips'},...list.map(x=>h('span',{},x)));}
+function countList(o){return Object.entries(o||{}).filter(e=>e[1]>0).map(e=>e[0]+' '+num(e[1])).join(' · ');}
+function renderPocketInfo(p){
+  $('pk-title').textContent=p.title||p.id;$('pk-sub').textContent=stateText(p);
+  const cards=[];
+  cards.push(card('About',h('p',{},p.description||''),
+    kv([['State',stateText(p)],['Why',p.off_reason||p.mode_reason],['Created',p.created_ms?when(p.created_ms):''],['Last change',p.last_write_ms?when(p.last_write_ms)+' ('+ago(p.last_write_ms)+')':''],['Size',p.size],
+      ['Limit',p.limits&&p.limits.nodes?num(p.limits.nodes)+' nodes':'']]),
+    h('small',{},'Forms that can be written here'),chips(p.attached||[])));
+  if(p.nodes!==undefined){
+    cards.push(card('Contents',kv([['Nodes',num(p.nodes)+' ('+num(p.active)+' active)'],['By status',countList(p.by_status)],['By form',countList(p.by_form)],['Edges',num(p.edges)],
+      ['Vector index',p.vectors?p.vectors.index+' · '+num(p.vectors.saved)+' saved':'']])));}
+  const sh=p.shape;
+  if(sh){
+    cards.push(card('Shape',h('small',{},'Edge labels in use'),sh.labels.length?chips(sh.labels.map(l=>l.label+' ×'+num(l.count))):h('div',{class:'none'},'No edges yet.'),
+      h('small',{},'Arrows'),sh.arrows.length?h('ul',{class:'ftree'},...sh.arrows.map(a=>h('li',{},a.from+' —'+a.label+'→ '+a.to+' ×'+num(a.count)))):h('div',{class:'none'},'None.'),
+      h('small',{},'Properties'),sh.properties.length?h('ul',{class:'ftree'},...sh.properties.map(x=>h('li',{},h('b',{},x.key),' · '+num(x.nodes)+' nodes · '+(x.types||[]).join(', ')))):h('div',{class:'none'},'None.')));
+    const anchors=(list)=>list.length?h('ul',{class:'ftree'},...list.map(a=>{const li=h('li',{},h('b',{},a.title),' · '+a.form+' · '+a.in+' in, '+a.out+' out');li.style.setProperty('cursor','pointer');li.addEventListener('click',()=>{select(String(a.id));});return li;})):h('div',{class:'none'},'None.');
+    cards.push(card('Roots and hubs',h('small',{},'Roots (point at nothing)'),anchors(sh.roots||[]),h('small',{},'Hubs (most connected)'),anchors(sh.hubs||[])));}
+  $('pocketinfo').replaceChildren(...cards);
+}
+function tree(v,depth){
+  if(v===null||typeof v!=='object')return document.createTextNode(String(v));
+  if(depth>6)return document.createTextNode('…');
+  const ul=h('ul',{class:'ftree'});
+  for(const[k,x]of(Array.isArray(v)?v.map((y,i)=>[i,y]):Object.entries(v))){
+    const leaf=x===null||typeof x!=='object';
+    ul.append(h('li',{},h('b',{},Array.isArray(v)?'':k+': '),leaf?String(x):tree(x,depth+1)));}
+  return ul;
+}
+function renderForms(list){
+  $('forms').replaceChildren(...list.map(f=>{
+    const body=h('div',{});let loaded=false;
+    const d=h('details',{class:'fm'},h('summary',{},h('strong',{},f.form),h('small',{},'v'+f.version+(f.builtin?' · built in':'')+(f.retired?' · retired':'')),
+      h('small',{},f.attached_to.length?'in '+f.attached_to.join(', '):'attached nowhere')),body);
+    d.addEventListener('toggle',async()=>{if(!d.open||loaded)return;loaded=true;body.textContent='Loading…';
+      try{const x=await api('forms?form='+encodeURIComponent(f.form));body.replaceChildren(h('small',{},'Definition'),tree(x.definition,0),
+        h('small',{},'Used by'),x.pockets.length?h('ul',{class:'ftree'},...x.pockets.map(p=>h('li',{},p.pocket+' · '+p.state+(p.nodes!=null?' · '+num(p.nodes)+' nodes':'')))):h('div',{class:'none'},'No pocket.'));}
+      catch(e){loaded=false;body.textContent=e.message||String(e);}});
+    return h('div',{class:'card reveal'},d);}));
+}
+$('retired').addEventListener('change',e=>{P.retired=e.target.checked;resetGraph();load();});
+
 let timer=null,loading=false;
 async function load(){
   if(loading)return;loading=true;clearTimeout(timer);const st=$('status');
   try{
-    const[g,m]=await Promise.all([api('graph'),api('monitor')]);
-    G.monitorVersions=m.versions.recent;readPalette();mergeGraph(g);renderLegend();if(G.sel)select(G.sel);pills(m);renderPulse(m);
+    const pk=await api('pockets');P.pockets=pk.pockets;
+    let cur=P.pockets.find(p=>p.id===P.id);if(!cur){P.id='memory';resetGraph();cur=P.pockets[0];}
+    const on=cur.state==='on',mem=P.id==='memory';
+    const[g,m,info,forms]=await Promise.all([on?api(gq()):Promise.resolve({nodes:[]}),mem?api('monitor'):Promise.resolve(null),api('pockets?id='+encodeURIComponent(P.id)),api('forms')]);
+    $('memonly').hidden=!mem;renderPockets(pk.trashed);renderPocketInfo(info.pocket);renderForms(forms.forms);
+    readPalette();mergeGraph(g);renderLegend();if(G.sel)select(G.sel);
+    if(m){G.monitorVersions=m.versions.recent;pills(m);renderPulse(m);}else{G.monitorVersions=[];$('pills').replaceChildren(h('span',{class:'pill'},stateText(cur)));}
+    if(!on)$('empty').replaceChildren(h('strong',{},'This pocket is '+cur.state),h('span',{},cur.off_reason||'Its nodes are not read.')),$('empty').hidden=false;
     $('updated').textContent='Updated '+fmtDate.format(Date.now());st.className='status';st.textContent='Refreshes every 30 seconds while this tab is open.';
   }catch(e){st.className='status error';st.textContent=e.message||String(e);$('updated').textContent='Not connected';$('empty').hidden=G.nodes.length>0;}
   finally{loading=false;timer=setTimeout(()=>{if(!document.hidden)load();else timer=setTimeout(load,30000);},30000);}

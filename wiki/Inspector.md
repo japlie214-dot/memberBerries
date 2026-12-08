@@ -12,7 +12,7 @@ Run the Windows executable from a directory you control:
 
 Open the entire URL printed in the terminal, including its private fragment. Use `web --port 0` to select an available port. Stop the process with Ctrl+C. Do not share the URL, proxy the server, or expose its port. The server binds to IPv4 loopback, checks host and origin, and requires a random per-process access key for API reads. `MEMB_DATA_DIR` selects the local data directory; `MEMB_PROJECT` no longer restricts access.
 
-Since 0.37.0 the page is the whole memory graph on one canvas with the daemon, curator, proposal and version charts under it (see [Operations](Operations.md)); it is still read-only.
+Since 0.37.0 the page is the whole memory graph on one canvas with the daemon, curator, proposal and version charts under it (see [Operations](Operations.md)); it is still read-only. Since 0.38.0 a row of pockets above the graph switches it to any pocket's own graph, a pocket card shows its state, forms, contents and shape, a Forms section lists every form with its definition, and a Retired switch adds superseded and retracted nodes.
 
 Opening a legacy data directory initiates a schema migration. Stop all old Memb clients and make a verified backup first. The migration preserves the legacy table and records legacy project and ID metadata, but IDs in the unified graph may differ. Older clients must not write the old table afterward: the new store detects legacy changes and refuses access rather than silently diverging. Test recovery using copies before relying on a migration.
 

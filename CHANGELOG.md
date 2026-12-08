@@ -5,6 +5,20 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.38.0 (2026-12-08)
+
+`memb web` shows the pockets and the forms, auto-apply decides old pending proposals, and `memb doctor` says "no limit" when there is no cap.
+
+- **Pockets in the page.** A row of pockets sits above the graph (the Memory Pocket first, then each custom pocket with its state, read-only mark and node counts; the number of pockets in the trash is shown too). Click one and the graph below becomes that pocket's own graph, with its own legend. Under the graph a pocket card shows what `list_pockets` knows: the description, state and why (a switch or the pocket's own setting), when it was created and last changed, its size class and node limit, the forms that can be written in it, its contents (nodes by status and by form, edges, vector index state) and its shape (edge labels, arrows, properties, roots and hubs; click a root or hub to open it). A pocket that is switched off or damaged is not read: the graph says so instead.
+- **Forms in the page.** Every form is listed with its version, whether it is built in or retired and the pockets it is attached to; open one for its full definition (fields, limits, edge rules, instruction) and the pockets that use it.
+- **Retired nodes.** A Retired switch on the graph adds the superseded and retracted nodes.
+- The Pulse, Activity and report sections still describe the Memory Pocket and are hidden while another pocket is shown. New read-only routes, same access key: `/api/pockets` (and `?id=`), `/api/forms` (and `?form=`), `/api/graph?pocket=<id>&retired=1`. They reuse the replies of `list_pockets` and `describe_form`, so no path is in them; a form's definition includes its `instruction`, the text its author wrote for agents (shown as plain text, never run), and the ready-made template is left out.
+- **A run with auto-apply on also decides the proposals that are already pending.** Auto-apply used to look only at the proposals its own run had just saved, so a proposal saved while `curator.auto_apply` was off, or held by an earlier run, waited for `memb proposals apply` forever (found on the real store: 19 proposals from two runs stayed pending after auto-apply was turned on). The run now takes every pending proposal, oldest first so one that hangs under another follows it, and applies them under the same rails (the per-run limit, no cascading retraction, the secret check, `memb proposals pause`).
+- `memb doctor` prints "no limit per run" for `curator.max_auto_edits = 0` (it printed "max 0 per run").
+- Still not in the page: the captured sessions and their chunks, health checks (doctor), real memb search (the find box only matches titles and descriptions in the browser), curator run drill-down and proposal diffs, a version compare. They are the next iteration.
+- Test for the sweep: a proposal saved while auto-apply is off stays pending; after it is turned on, the next run applies it together with its own.
+- Tests: the web test covers the pocket list, one pocket, a pocket's own graph, a missing pocket, a bad retired flag, the forms list and one definition, with and without the key.
+
 ## 0.37.0 (2026-12-08)
 
 No limit on auto-apply, ten past versions per node, and a rebuilt `memb web`: the memory graph with the monitor charts under it.

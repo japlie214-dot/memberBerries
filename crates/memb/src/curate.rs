@@ -1001,10 +1001,22 @@ pub fn run_curate(
     cited.sort();
     cited.dedup();
     store.with_db(|db| memb_scroll::mark_chunks_curated(db, &cited))?;
-    if cfg.curator.auto_apply && !summary.proposals.is_empty() {
-        let (applied, held) = auto_apply(store, cfg, &summary.proposals, now, notice)?;
-        summary.auto_applied = applied;
-        summary.held_for_review = held;
+    if cfg.curator.auto_apply {
+        // Proposals that were saved while auto-apply was off, or held by an earlier run, are
+        // decided now too, in id order so a proposal that hangs under another follows it.
+        let mut ids: Vec<u64> = store
+            .with_db(|db| ledger::list(db, Some(&Status::Pending), 200))?
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        ids.extend(summary.proposals.iter().copied());
+        ids.sort_unstable();
+        ids.dedup();
+        if !ids.is_empty() {
+            let (applied, held) = auto_apply(store, cfg, &ids, now, notice)?;
+            summary.auto_applied = applied;
+            summary.held_for_review = held;
+        }
     }
     Ok(summary)
 }

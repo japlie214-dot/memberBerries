@@ -840,6 +840,63 @@ fn auto_apply_applies_within_limits_and_every_edit_can_be_rolled_back_by_proposa
         .success());
 }
 
+/// A proposal saved while auto-apply was off waited for `proposals apply` forever; a later run
+/// with auto-apply on now decides it too (found with the real store, 0.38.0).
+#[test]
+fn a_run_with_auto_apply_on_also_decides_proposals_saved_while_it_was_off() {
+    let dir = Dir::new("sweep", "");
+    let topic = dir.seed();
+    dir.reply(&json!([
+        {"action":"KNOWLEDGE_UPSERT","title":"Saved while off","desc":"Waits for a person","parents":[topic],"source_chunks":[CHUNK]}
+    ]));
+    let out = dir.run(&["curate"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(json_line(&out.stdout)["proposals"], json!([1]));
+    let status = |dir: &Dir| -> Vec<String> {
+        text(&dir.run(&["proposals"], "").stdout)
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap()["status"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(status(&dir), ["pending"], "auto-apply is off by default");
+
+    // The owner turns auto-apply on; the next run brings new evidence and one new proposal.
+    let config = dir.0.join("config.toml");
+    let mut text_now = std::fs::read_to_string(&config).unwrap();
+    text_now.push_str("auto_apply = true\n");
+    std::fs::write(&config, text_now).unwrap();
+    let store = dir.store();
+    let limits = ScrollLimits {
+        max_messages: 10,
+        retain_tail: 2,
+        ..ScrollLimits::default()
+    };
+    for i in 0..10 {
+        let first = if i == 0 {
+            "Remember that releases need a second reviewer".to_string()
+        } else {
+            format!("another message {i}")
+        };
+        store
+            .with_db(|db| {
+                memb_scroll::append_message_with(db, "sess2", "cc", Role::User, first, true, &limits)
+            })
+            .unwrap();
+    }
+    drop(store);
+    dir.reply(&json!([
+        {"action":"KNOWLEDGE_UPSERT","title":"Second reviewer","desc":"Releases need one","parents":[topic],"source_chunks":["chk_sess2_0000"]}
+    ]));
+    let summary = json_line(&dir.run(&["curate"], "").stdout);
+    assert_eq!(summary["proposals"], json!([2]));
+    assert_eq!(
+        summary["auto_applied"],
+        json!([1, 2]),
+        "the old pending proposal is decided with the new one: {summary}"
+    );
+    assert_eq!(status(&dir), ["applied", "applied"]);
+}
+
 #[test]
 fn the_kill_switch_and_cascade_rule_hold_back_automatic_edits() {
     let dir = Dir::new("rails", "auto_apply = true\n");
@@ -929,14 +986,18 @@ fn the_kill_switch_and_cascade_rule_hold_back_automatic_edits() {
         {"action":"RETRACT","id":claim.id,"source_chunks":["chk_sess2_0000"]}
     ]));
     let summary = json_line(&dir.run(&["curate"], "").stdout);
+    // The run also decides the four proposals left pending: in id order the first run's claim
+    // retraction (2) applies, which makes the second run's retraction of the fact (3) a plain
+    // one; the first run's retraction of the fact (1), still a cascade when it was looked at,
+    // stays held, and the second claim retraction (4) finds the claim already retracted.
     assert_eq!(
         summary["held_for_review"], 1,
         "retracting a node that has active claims is a cascade: {summary}"
     );
-    assert_eq!(summary["auto_applied"].as_array().unwrap().len(), 1);
+    assert_eq!(summary["auto_applied"], json!([2, 3]), "{summary}");
     let nodes = dir.store().load_all_nodes().unwrap();
     assert_eq!(nodes[&claim.id].status, memb_core::NodeStatus::Retracted);
-    assert_eq!(nodes[&know.id].status, memb_core::NodeStatus::Active);
+    assert_eq!(nodes[&know.id].status, memb_core::NodeStatus::Retracted);
 }
 
 /// Stage 1 of the curator battle test: a real model quoted node ids (`"parents": ["3"]`) and

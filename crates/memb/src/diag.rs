@@ -613,14 +613,18 @@ pub fn doctor(
                 ));
             }
             let mut curation = format!(
-                "daemon curation {}, auto-apply {} (max {} per run)",
+                "daemon curation {}, auto-apply {} ({})",
                 if cfg.curator.daemon_enabled {
                     "ON"
                 } else {
                     "off"
                 },
                 if cfg.curator.auto_apply { "ON" } else { "off" },
-                cfg.curator.max_auto_edits
+                if cfg.curator.max_auto_edits == 0 {
+                    "no limit per run".to_string()
+                } else {
+                    format!("max {} per run", cfg.curator.max_auto_edits)
+                }
             );
             if let Some(store) = store {
                 let slots = 1 + cfg.curator.fallbacks().len();
