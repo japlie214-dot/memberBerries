@@ -1,6 +1,7 @@
 mod config;
 mod curate;
 mod curator_mcp;
+mod curator_report;
 mod diag;
 mod embed_service;
 mod errlog;
@@ -285,6 +286,33 @@ fn main() {
         eprintln!("Usage: memb rollback --rev <positive-revision-id>");
         std::process::exit(2);
     }
+    if args.first().is_some_and(|a| a == "curate") && args.get(1).is_some_and(|a| a == "report") {
+        let span = match &args[2..] {
+            [] => curator_report::parse_since(None),
+            [flag, value] if flag == "--since" => curator_report::parse_since(Some(value)),
+            _ => None,
+        };
+        let Some(span) = span else {
+            eprintln!("{}", curator_report::REPORT_USAGE);
+            std::process::exit(2);
+        };
+        let result = settings_with_config().and_then(|(store, _cfg)| {
+            let now = now_ms()?;
+            let since = now.saturating_sub(span);
+            let records = curator_report::read_records(&store.root().join("logs"), since);
+            let proposals = store.with_db(|db| memb_curator::ledger::list(db, None, 200))?;
+            print!(
+                "{}",
+                curator_report::render(&records, &proposals, since, now)
+            );
+            Ok(())
+        });
+        if let Err(reason) = result {
+            eprintln!("memb: curate report failed: {reason}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.first().is_some_and(|a| a == "curate") {
         if switches::all_off() {
             eprintln!("memb: {}", switches::ALL_OFF);
@@ -330,6 +358,7 @@ fn main() {
             curate::ProposalsCommand::Apply(_)
                 | curate::ProposalsCommand::Reject(_)
                 | curate::ProposalsCommand::Rollback(_)
+                | curate::ProposalsCommand::RollbackRun(_)
                 | curate::ProposalsCommand::Pause
                 | curate::ProposalsCommand::Resume
         ) && env::var("MEMB_INTERNAL").ok().as_deref() == Some("1")
@@ -367,6 +396,19 @@ fn main() {
                 curate::ProposalsCommand::Rollback(id) => curate::rollback_interactive(
                     &store,
                     id,
+                    now,
+                    &mut io::stdin().lock(),
+                    &mut io::stdout().lock(),
+                ),
+                curate::ProposalsCommand::ListRun(run) => {
+                    for row in curate::list_run(&store, &run)? {
+                        println!("{row}");
+                    }
+                    Ok(true)
+                }
+                curate::ProposalsCommand::RollbackRun(run) => curate::rollback_run_interactive(
+                    &store,
+                    &run,
                     now,
                     &mut io::stdin().lock(),
                     &mut io::stdout().lock(),

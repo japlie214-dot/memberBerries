@@ -579,12 +579,13 @@ impl Curator {
             format!("memb's checks refused it: {why}")
         })?;
         let id = self.store.with_db(|db| {
-            ledger::add_after(
+            ledger::add_run(
                 db,
                 now_ms(),
                 proposed.action_json.clone(),
                 pairs,
                 proposed.after.clone(),
+                Some(self.spec.run_id.clone()),
             )
         })?;
         let kind = proposed

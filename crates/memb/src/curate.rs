@@ -72,8 +72,48 @@ pub struct AgenticPass {
     pub resume_at: Option<u64>,
 }
 
-const KEEP_CALL_FILES: usize = 60;
+/// Call copies, run logs and rotated call logs are kept this many days (0.36.0), and never more
+/// than [`KEEP_LOG_FILES`] of one kind. `MEMB_LOG_KEEP_DAYS` (1 to 3650) changes the days.
+const KEEP_LOG_DAYS: u64 = 30;
+const KEEP_LOG_FILES: usize = 5000;
 const CALL_LOG_ROTATE_BYTES: u64 = 2 * 1024 * 1024;
+
+fn keep_log_days() -> u64 {
+    std::env::var("MEMB_LOG_KEEP_DAYS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|d| (1..=3650).contains(d))
+        .unwrap_or(KEEP_LOG_DAYS)
+}
+
+/// Removes the files of `dir` (whose names start with `prefix`) that are older than the keep
+/// time, then the oldest ones beyond [`KEEP_LOG_FILES`]. Best effort.
+fn prune_logs(dir: &std::path::Path, prefix: &str, keep_days: u64) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let limit = std::time::Duration::from_secs(keep_days * 86_400);
+    let mut kept: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(prefix) {
+            continue;
+        }
+        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+            continue;
+        };
+        if modified.elapsed().is_ok_and(|age| age > limit) {
+            let _ = std::fs::remove_file(entry.path());
+        } else {
+            kept.push((modified, entry.path()));
+        }
+    }
+    kept.sort();
+    let extra = kept.len().saturating_sub(KEEP_LOG_FILES);
+    for (_, old) in kept.into_iter().take(extra) {
+        let _ = std::fs::remove_file(old);
+    }
+}
 
 /// `2026-12-07T08:59:11Z` from epoch milliseconds (no time zone database needed).
 fn utc_stamp(ms: u64) -> String {
@@ -166,8 +206,8 @@ impl Models {
     /// this call. The next model in the list is tried instead. If none can answer the
     /// error says so, and for quota it says when to come back.
     /// Writes one record of an agent call to `logs/agent-calls.jsonl` (no conversation
-    /// text) and keeps a copy of the prompt and reply in `logs/agent-calls/` (the newest
-    /// 60; `MEMB_NO_CALL_TRANSCRIPTS=1` keeps none). Best effort: a log that cannot be
+    /// text) and keeps a copy of the prompt and reply in `logs/agent-calls/` (kept 30 days,
+    /// `MEMB_LOG_KEEP_DAYS` changes that; `MEMB_NO_CALL_TRANSCRIPTS=1` keeps none). Best effort: a log that cannot be
     /// written never fails the call.
     fn record_call(
         &self,
@@ -200,20 +240,14 @@ impl Models {
                 if std::fs::write(&path, body).is_ok() {
                     copy_path = Some(path.display().to_string());
                 }
-                if let Ok(rd) = std::fs::read_dir(&calls) {
-                    let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
-                    files.sort();
-                    let extra = files.len().saturating_sub(KEEP_CALL_FILES);
-                    for old in files.into_iter().take(extra) {
-                        let _ = std::fs::remove_file(old);
-                    }
-                }
+                prune_logs(&calls, "", keep_log_days());
             }
         }
         let log = dir.join("agent-calls.jsonl");
         if std::fs::metadata(&log).is_ok_and(|m| m.len() > CALL_LOG_ROTATE_BYTES) {
-            let _ = std::fs::rename(&log, dir.join("agent-calls.jsonl.1"));
+            let _ = std::fs::rename(&log, dir.join(format!("agent-calls.jsonl.{now}")));
         }
+        prune_logs(dir, "agent-calls.jsonl.", keep_log_days());
         let record = json!({
             "time_utc": utc_stamp(now), "ts_ms": now, "purpose": purpose, "slot": slot,
             "slot_role": if slot == 0 { "primary" } else { "fallback" },
@@ -462,14 +496,7 @@ impl Models {
                 let keep = logs.join("curator-runs");
                 if std::fs::create_dir_all(&keep).is_ok() {
                     let _ = std::fs::rename(&events_file, keep.join(format!("{run_id}.jsonl")));
-                    if let Ok(rd) = std::fs::read_dir(&keep) {
-                        let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
-                        files.sort();
-                        let extra = files.len().saturating_sub(KEEP_CALL_FILES);
-                        for old in files.into_iter().take(extra) {
-                            let _ = std::fs::remove_file(old);
-                        }
-                    }
+                    prune_logs(&keep, "", keep_log_days());
                 }
             } else {
                 let _ = std::fs::remove_file(&events_file);
@@ -492,8 +519,13 @@ impl Models {
             for reason in seen.deferred.values() {
                 *pass.deferred.entry(reason.clone()).or_default() += 1;
             }
+            let mut defer_reasons = std::collections::BTreeMap::<String, usize>::new();
+            for reason in seen.deferred.values() {
+                *defer_reasons.entry(reason.clone()).or_default() += 1;
+            }
             info.agentic = Some(json!({
                 "run_id": run_id, "packets": todo.len(), "settled": settled_local.len(),
+                "defer_reasons": defer_reasons,
                 "tool_calls": seen.tool_calls, "tools": seen.tools,
                 "tool_errors": seen.tool_errors, "first_errors": seen.first_errors,
                 "proposals": seen.proposals, "deferred_chunks": seen.deferred.len(),
@@ -922,8 +954,16 @@ pub fn run_curate(
             skipped.push(format!("a proposal failed memb's checks: {why}"));
             continue;
         }
-        let id =
-            store.with_db(|db| ledger::add(db, now, p.action_json.clone(), p.sources.clone()))?;
+        let id = store.with_db(|db| {
+            ledger::add_run(
+                db,
+                now,
+                p.action_json.clone(),
+                p.sources.clone(),
+                Vec::new(),
+                Some(format!("t{now}")),
+            )
+        })?;
         summary.proposals.push(id);
         cited.extend(p.sources.iter().map(|(_, chunk)| chunk.clone()));
     }
@@ -1177,6 +1217,66 @@ pub fn rollback_interactive(
     Ok(true)
 }
 
+/// The proposals one curation run queued (newest 200 of the ledger), whatever their status.
+pub fn list_run(store: &Store, run: &str) -> Result<Vec<Value>, String> {
+    let rows = store.with_db(|db| ledger::list(db, None, 200))?;
+    Ok(rows
+        .iter()
+        .filter(|p| p.run.as_deref() == Some(run))
+        .map(brief)
+        .collect())
+}
+
+/// Reverses everything one curation run applied (newest proposal first, so what hangs under
+/// another goes first), after one typed `ROLLBACK RUN <run>`. Returns false when the user did
+/// not confirm. Proposals of the run that were never applied are left as they are.
+pub fn rollback_run_interactive(
+    store: &Store,
+    run: &str,
+    now: u64,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<bool, String> {
+    let rows = store.with_db(|db| ledger::list(db, None, 200))?;
+    let mut applied: Vec<&StoredProposal> = rows
+        .iter()
+        .filter(|p| p.run.as_deref() == Some(run) && p.status == Status::Applied)
+        .collect();
+    if applied.is_empty() {
+        return Err("no applied proposal belongs to that run".into());
+    }
+    applied.sort_by_key(|a| std::cmp::Reverse(a.id));
+    let without_edits = applied.iter().filter(|p| p.revisions.is_empty()).count();
+    let display = serde_json::to_string(&json!({
+        "run": run,
+        "will_undo": applied.iter().filter(|p| !p.revisions.is_empty()).map(|p| brief(p)).collect::<Vec<_>>(),
+        "applied_without_edit_records": without_edits,
+    }))
+    .map_err(|_| "preview failed")?;
+    writeln!(
+        output,
+        "{display}\nType ROLLBACK RUN {run} to confirm, or anything else to cancel:"
+    )
+    .map_err(|_| "output failed")?;
+    output.flush().map_err(|_| "output failed")?;
+    let mut line = String::new();
+    input.read_line(&mut line).map_err(|_| "input failed")?;
+    if line.trim_end_matches(['\r', '\n']) != format!("ROLLBACK RUN {run}") {
+        return Ok(false);
+    }
+    let mut done = 0;
+    for p in applied.iter().filter(|p| !p.revisions.is_empty()) {
+        store
+            .rollback_revisions(&p.revisions)
+            .map_err(|e| format!("stopped after {done} proposal(s); proposal {}: {e}", p.id))?;
+        store.with_db(|db| ledger::mark_rolled_back(db, p.id, now))?;
+        done += 1;
+    }
+    writeln!(output, "Rolled back {done} proposal(s) of run {run}.")
+        .map_err(|_| "output failed")?;
+    Ok(true)
+}
+
 /// Uncurated chunks (staged or not) that make a curation run due between the daily
 /// routines.
 pub const THRESHOLD_CHUNKS: usize = 3;
@@ -1365,7 +1465,7 @@ fn brief(p: &StoredProposal) -> Value {
         .unwrap_or(Value::Null);
     json!({"id": p.id, "status": p.status, "created_ms": p.created_ms,
            "action": action_name(&p.action), "node": target, "sources": p.sources.len(),
-           "applied_node": p.node_id})
+           "applied_node": p.node_id, "run": p.run})
 }
 
 pub fn list(store: &Store, status: Option<Status>, limit: usize) -> Result<Vec<Value>, String> {
@@ -1472,8 +1572,9 @@ fn parse_status(name: &str) -> Option<Status> {
     }
 }
 
-pub const CURATE_USAGE: &str = "Usage: memb curate [--dry-run | --retry-now]";
-pub const PROPOSALS_USAGE: &str = "Usage: memb proposals [--status pending|applying|applied|rejected|expired] [--limit <1-200>] | memb proposals show <id> | memb proposals apply <id> | memb proposals reject <id> | memb proposals rollback <id> | memb proposals audit [<limit>] | memb proposals pause | memb proposals resume";
+pub const CURATE_USAGE: &str =
+    "Usage: memb curate [--dry-run | --retry-now] | memb curate report [--since <N>d|<N>h]";
+pub const PROPOSALS_USAGE: &str = "Usage: memb proposals [--status pending|applying|applied|rejected|expired] [--limit <1-200>] | memb proposals show <id> | memb proposals apply <id> | memb proposals reject <id> | memb proposals rollback <id> | memb proposals rollback --run <run> | memb proposals --run <run> | memb proposals audit [<limit>] | memb proposals pause | memb proposals resume";
 
 /// What a `proposals` command line asks for.
 #[derive(Debug, PartialEq)]
@@ -1484,11 +1585,24 @@ pub enum ProposalsCommand {
     Reject(u64),
     /// Undo every node edit of an applied proposal (typed confirmation).
     Rollback(u64),
+    /// The proposals one curation run queued, whatever their status (0.36.0).
+    ListRun(String),
+    /// Undo every proposal a curation run applied, with one typed confirmation (0.36.0).
+    RollbackRun(String),
     /// What memb applied by itself, newest first.
     Audit(usize),
     /// Kill switch for auto-apply, and its release.
     Pause,
     Resume,
+}
+
+/// A run id as `memb` writes it: letters, digits, `-` and `_`, 1 to 64 characters.
+fn run_id(s: &str) -> Option<String> {
+    (!s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    .then(|| s.to_string())
 }
 
 pub fn parse_proposals(args: &[String]) -> Option<ProposalsCommand> {
@@ -1500,6 +1614,10 @@ pub fn parse_proposals(args: &[String]) -> Option<ProposalsCommand> {
         [c, i] if c == "apply" => id(i).map(ProposalsCommand::Apply),
         [c, i] if c == "reject" => id(i).map(ProposalsCommand::Reject),
         [c, i] if c == "rollback" => id(i).map(ProposalsCommand::Rollback),
+        [c, f, r] if c == "rollback" && f == "--run" => {
+            run_id(r).map(ProposalsCommand::RollbackRun)
+        }
+        [f, r] if f == "--run" => run_id(r).map(ProposalsCommand::ListRun),
         [c] if c == "audit" => Some(ProposalsCommand::Audit(20)),
         [c, n] if c == "audit" => limit(n).map(ProposalsCommand::Audit),
         [c] if c == "pause" => Some(ProposalsCommand::Pause),
@@ -1516,6 +1634,69 @@ pub fn parse_proposals(args: &[String]) -> Option<ProposalsCommand> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_commands_are_parsed_strictly() {
+        let s = |parts: &[&str]| parts.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            parse_proposals(&s(&["--run", "r17-0_abc"])),
+            Some(ProposalsCommand::ListRun("r17-0_abc".into()))
+        );
+        assert_eq!(
+            parse_proposals(&s(&["rollback", "--run", "t42"])),
+            Some(ProposalsCommand::RollbackRun("t42".into()))
+        );
+        for bad in [
+            s(&["--run"]),
+            s(&["--run", ""]),
+            s(&["--run", "a/b"]),
+            s(&["--run", "a b"]),
+            s(&["rollback", "--run"]),
+            s(&["rollback", "--run", "x".repeat(65).as_str()]),
+            s(&["rollback", "--run", "r1", "extra"]),
+        ] {
+            assert_eq!(parse_proposals(&bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn logs_older_than_the_keep_time_go_and_the_rest_stay() {
+        let dir = std::env::temp_dir().join(format!("memb-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["agent-calls.jsonl.1", "agent-calls.jsonl.2", "other.txt"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86_400);
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("agent-calls.jsonl.1"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("other.txt"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        prune_logs(&dir, "agent-calls.jsonl.", 30);
+        assert!(!dir.join("agent-calls.jsonl.1").exists());
+        assert!(dir.join("agent-calls.jsonl.2").exists());
+        // A file that does not start with the prefix is never touched.
+        assert!(dir.join("other.txt").exists());
+        // With a longer keep time the old one stays.
+        std::fs::write(dir.join("agent-calls.jsonl.3"), "x").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("agent-calls.jsonl.3"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        prune_logs(&dir, "agent-calls.jsonl.", 60);
+        assert!(dir.join("agent-calls.jsonl.3").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn strings(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|s| s.to_string()).collect()

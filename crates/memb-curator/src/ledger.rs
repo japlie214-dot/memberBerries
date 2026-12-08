@@ -53,6 +53,10 @@ pub struct StoredProposal {
     /// Proposals that must be applied first; their nodes become parents of this one (spike T080).
     #[serde(default)]
     pub after: Vec<u64>,
+    /// The curation run that queued it (0.36.0): an agent run id, or `t<time>` for a text pass.
+    /// `memb proposals rollback --run <id>` undoes everything one run applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
 }
 
 fn load(raw: &[u8]) -> Result<StoredProposal, String> {
@@ -84,6 +88,18 @@ pub fn add_after(
     action: Value,
     sources: Vec<(String, String)>,
     after: Vec<u64>,
+) -> Result<u64, String> {
+    add_run(db, now_ms, action, sources, after, None)
+}
+
+/// Like [`add_after`], tagged with the curation run that queued the proposal.
+pub fn add_run(
+    db: &Database,
+    now_ms: u64,
+    action: Value,
+    sources: Vec<(String, String)>,
+    after: Vec<u64>,
+    run: Option<String>,
 ) -> Result<u64, String> {
     if serde_json::to_vec(&action)
         .map_err(|e| e.to_string())?
@@ -121,6 +137,7 @@ pub fn add_after(
                 revisions: Vec::new(),
                 auto: false,
                 after,
+                run,
             },
         )?;
         id
@@ -301,6 +318,28 @@ pub fn expire(db: &Database, now_ms: u64, ttl_ms: u64) -> Result<usize, String> 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_record_from_before_the_run_field_still_loads_and_a_new_one_keeps_its_run() {
+        let old = br#"{"id":4,"status":"applied","created_ms":1,"decided_ms":2,"action":{"action":"RETRACT","id":3},"sources":[["s","c"]],"note_id":3,"revisions":[9],"auto":true}"#;
+        let p = load(old).unwrap();
+        assert_eq!(
+            (p.id, p.run.clone(), p.after.clone()),
+            (4, None, Vec::new())
+        );
+        // No run: the key is not written, so an older memb reads the record as it always did.
+        assert!(!serde_json::to_string(&p).unwrap().contains("\"run\""));
+        let with_run = StoredProposal {
+            run: Some("r1-0-abc".into()),
+            ..p
+        };
+        let text = serde_json::to_string(&with_run).unwrap();
+        assert!(text.contains("\"run\":\"r1-0-abc\""), "{text}");
+        assert_eq!(
+            load(text.as_bytes()).unwrap().run.as_deref(),
+            Some("r1-0-abc")
+        );
+    }
 
     fn db() -> (Database, std::path::PathBuf) {
         // A counter, not the clock: two tests started in the same clock tick must not

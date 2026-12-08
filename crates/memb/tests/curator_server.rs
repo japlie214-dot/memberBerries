@@ -627,3 +627,139 @@ fn a_defer_remark_is_kept_in_the_run_log_only_as_its_length_when_transcripts_are
         "{log}"
     );
 }
+
+fn cli(run: &Run, args: &[&str], stdin: &str) -> (String, String, bool) {
+    use std::io::Write as _;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_memb"))
+        .args(args)
+        .current_dir(&run.root)
+        .env("MEMB_DATA_DIR", &run.root)
+        .env_remove("MEMB_INTERNAL")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+        out.status.success(),
+    )
+}
+
+#[test]
+fn a_run_tags_its_proposals_lists_them_and_can_be_rolled_back_as_one() {
+    let run = Run::new("runroll", 16, 600_000);
+    let mut a = run.agent();
+    let (t, err) = a.tool(
+        "propose",
+        json!({"action": "UPDATE", "id": run.fact, "patch": {"desc": "Runs before every tag"},
+               "source_chunks": [CHUNK]}),
+    );
+    assert!(!err, "{t}");
+    let update = serde_json::from_str::<Value>(&t).unwrap()["proposal_id"]
+        .as_u64()
+        .unwrap();
+    let (t, err) = a.tool(
+        "propose",
+        json!({"action": "KNOWLEDGE_UPSERT", "title": "Release email goes out Friday", "desc": "The release email is sent on Friday",
+               "parents": [run.topic], "source_chunks": [CHUNK]}),
+    );
+    assert!(!err, "{t}");
+    let fact = serde_json::from_str::<Value>(&t).unwrap()["proposal_id"]
+        .as_u64()
+        .unwrap();
+    drop(a);
+    // Every proposal of the run carries its id; the run can be listed.
+    let (out, _, ok) = cli(&run, &["proposals", "--run", "r1"], "");
+    assert!(ok && out.lines().count() == 2, "{out}");
+    assert!(out.lines().all(|l| l.contains("\"run\":\"r1\"")), "{out}");
+    let (out, _, ok) = cli(&run, &["proposals", "--run", "nothing"], "");
+    assert!(ok && out.trim().is_empty(), "{out}");
+    // Nothing is applied yet, so there is nothing to roll back.
+    let (_, err, ok) = cli(
+        &run,
+        &["proposals", "rollback", "--run", "r1"],
+        "ROLLBACK RUN r1\n",
+    );
+    assert!(
+        !ok && err.contains("no applied proposal belongs to that run"),
+        "{err}"
+    );
+    for id in [update, fact] {
+        let (_, err, ok) = cli(
+            &run,
+            &["proposals", "apply", &id.to_string()],
+            &format!("APPLY {id}\n"),
+        );
+        assert!(ok, "{err}");
+    }
+    let store = Store::open(&run.root).unwrap();
+    assert_eq!(
+        store.inspect(run.fact).unwrap().unwrap().desc,
+        "Runs before every tag"
+    );
+    let nodes_before = store.load_all_nodes().unwrap().len();
+    drop(store);
+    // A wrong confirmation changes nothing.
+    let (_, err, ok) = cli(&run, &["proposals", "rollback", "--run", "r1"], "no\n");
+    assert!(!ok && err.contains("nothing was changed"), "{err}");
+    let store = Store::open(&run.root).unwrap();
+    assert_eq!(
+        store.inspect(run.fact).unwrap().unwrap().desc,
+        "Runs before every tag"
+    );
+    drop(store);
+    // One typed confirmation undoes the whole run: the edit is reversed and the new node retracted.
+    let (out, err, ok) = cli(
+        &run,
+        &["proposals", "rollback", "--run", "r1"],
+        "ROLLBACK RUN r1\n",
+    );
+    assert!(
+        ok && out.contains("Rolled back 2 proposal(s) of run r1."),
+        "{out}{err}"
+    );
+    let store = Store::open(&run.root).unwrap();
+    assert_ne!(
+        store.inspect(run.fact).unwrap().unwrap().desc,
+        "Runs before every tag"
+    );
+    let active = store
+        .load_all_nodes()
+        .unwrap()
+        .values()
+        .filter(|n| n.status == memb_core::NodeStatus::Active)
+        .count();
+    assert_eq!(active, nodes_before - 1);
+    let rolled = store
+        .with_db(|db| {
+            memb_curator::ledger::list(db, Some(&memb_curator::ledger::Status::RolledBack), 50)
+        })
+        .unwrap();
+    assert_eq!(rolled.len(), 2);
+    drop(store);
+    // A run id with other characters is a usage error, and the curator cannot roll back by itself.
+    let (_, err, ok) = cli(&run, &["proposals", "rollback", "--run", "a/b"], "");
+    assert!(!ok && err.contains("Usage: memb proposals"), "{err}");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_memb"));
+    let out = c
+        .args(["proposals", "rollback", "--run", "r1"])
+        .env("MEMB_DATA_DIR", &run.root)
+        .env("MEMB_INTERNAL", "1")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("refusing to decide a proposal"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
