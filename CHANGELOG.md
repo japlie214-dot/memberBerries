@@ -5,6 +5,16 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.39.0 (2026-12-08)
+
+`memb web` shows the captured evidence and the health of memb.
+
+- **Evidence.** A section under the activity charts shows where the captured chunks are (waiting for the curator, staged for it, curated) as one bar with the three counts, and the sessions behind them: client, a shortened session id, chunks made, messages still open and when the session last moved, with one square per chunk coloured by its state (point at one for its number, message count, time, whether it has a summary and whether it carried an explicit request). It shows the newest 100 sessions and 300 chunks; the counts cover every chunk. It never shows conversation text: reading a chunk stays with `memb chunk read`.
+- **Health.** The same checks as `memb doctor` as a list, failing and warning ones first, each with its state and sentence: version, database, config, embeddings, vector index, curation and its model chain, switches, pockets, resources, hook files, scheduled task, error log. Every Windows path in the text is replaced (`<data folder>`, `<home>`, `<path>`): drive paths with either slash and network paths (`\\server\share`). A path runs to the next `;`, the end of the line, or the quote it was opened with, whatever spaces, commas or brackets its folder names hold (`Program Files (x86)`), so the words after a path in the same clause go with it and no part of a path is left. Limits: a relative path, a Unix-style path or a path shape the checks do not print today is not recognised.
+- New read-only routes, same access key: `/api/evidence` and `/api/health` (neither takes an argument). Evidence and health describe the Memory Pocket and the whole install, so they are hidden while another pocket is shown.
+- Still not in the page: real memb search (the find box only matches titles and descriptions in the browser), curator run drill-down and proposal diffs, a version compare.
+- Tests: the scroll crate's overview (counts, states, caps, no text, staging moves a chunk from waiting to staged); the path scrub (a data folder, a home folder, drive paths in both slash styles, the file name after a folder); the web test (403 without the key, 400 with an argument, evidence totals, health has the database and scheduled task checks and no path).
+
 ## 0.38.0 (2026-12-08)
 
 `memb web` shows the pockets and the forms, auto-apply decides old pending proposals, and `memb doctor` says "no limit" when there is no cap.

@@ -243,7 +243,8 @@ fn handle(
             );
             respond(stream, "200 OK", HTML, page.as_bytes(), &policy)
         }
-        "/api/snapshot" | "/api/graph" | "/api/monitor" | "/api/pockets" | "/api/forms" => {
+        "/api/snapshot" | "/api/graph" | "/api/monitor" | "/api/pockets" | "/api/forms"
+        | "/api/evidence" | "/api/health" => {
             if request.header("x-memb-viewer") != Some(access_key) {
                 return reject(stream, "403 Forbidden");
             }
@@ -251,6 +252,8 @@ fn handle(
                 "/api/graph" => viewer::graph(store, sw, &args),
                 "/api/pockets" => viewer::pockets(store, sw, &args),
                 "/api/forms" => viewer::forms(store, sw, &args),
+                "/api/evidence" => viewer::evidence(store, &args),
+                "/api/health" => viewer::health(store, &args),
                 "/api/monitor" => monitor::snapshot(store).map_err(String::from),
                 _ => viewer::snapshot(store, &args).map_err(String::from),
             }) {
@@ -427,6 +430,23 @@ mod tests {
         assert!(one.contains("\"definition\"") && one.contains("\"instruction\""));
         assert!(!one.contains("\"template\""), "the template is not sent: {one}");
         assert!(!one.contains("memb-web-test-"), "no folder name in a form");
+
+        // Evidence and health: counts and states only, no path, no conversation text.
+        for path in ["/api/evidence", "/api/health"] {
+            assert!(exchange(path, "").starts_with("HTTP/1.1 403 Forbidden\r\n"));
+            assert!(exchange(&format!("{path}?query=x"), "X-Memb-Viewer: 1\r\n")
+                .starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        }
+        let evidence = exchange("/api/evidence", "X-Memb-Viewer: 1\r\n");
+        assert!(evidence.starts_with("HTTP/1.1 200 OK\r\n"), "{evidence}");
+        assert!(evidence.contains("\"totals\"") && evidence.contains("\"sessions\""));
+        let health = exchange("/api/health", "X-Memb-Viewer: 1\r\n");
+        assert!(health.starts_with("HTTP/1.1 200 OK\r\n"), "{health}");
+        assert!(health.contains("\"database\"") && health.contains("\"scheduled task\""));
+        assert!(
+            !health.contains("memb-web-test-") && !health.contains("Users") && !health.contains(":\\\\"),
+            "no path in the health reply: {health}"
+        );
 
         // There is one page (the memory graph with the monitor data in it); /monitor is gone.
         assert!(exchange("/monitor", "").starts_with("HTTP/1.1 404 Not Found\r\n"));

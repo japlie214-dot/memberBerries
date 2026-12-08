@@ -70,6 +70,123 @@ pub fn forms(store: &Store, sw: &Switches, args: &Value) -> Result<Value, String
     Ok(reply)
 }
 
+/// What the captured sessions hold (`memb_scroll::evidence_overview`): counts, times and states,
+/// never any conversation text. Reading a chunk stays with `memb chunk read`.
+pub fn evidence(store: &Store, args: &Value) -> Result<Value, String> {
+    if !args.as_object().ok_or("invalid arguments")?.is_empty() {
+        return Err("unexpected argument".into());
+    }
+    store
+        .with_db(|db| memb_scroll::evidence_overview(db, 100, 300))
+        .map_err(|_| "Cannot read the local store.".to_string())
+}
+
+/// The checks of `memb doctor` as data, with every folder and file path taken out of the text.
+pub fn health(store: &Store, args: &Value) -> Result<Value, String> {
+    if !args.as_object().ok_or("invalid arguments")?.is_empty() {
+        return Err("unexpected argument".into());
+    }
+    let root = store.root();
+    let config = crate::config::Config::load(root);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let checks = crate::diag::doctor(root, &config, Some(store), now);
+    let rows: Vec<Value> = checks
+        .iter()
+        .map(|c| {
+            let status = match c.status {
+                crate::diag::Status::Ok => "ok",
+                crate::diag::Status::Info => "info",
+                crate::diag::Status::Warn => "warn",
+                crate::diag::Status::Fail => "fail",
+            };
+            serde_json::json!({"name": c.name.as_ref(), "status": status, "detail": scrub_paths(&c.detail, root)})
+        })
+        .collect();
+    Ok(serde_json::json!({"checks": rows, "version": env!("CARGO_PKG_VERSION")}))
+}
+
+/// Where a path inside a sentence ends: at a `;`, a line end, or the quote the path was
+/// opened with. Nothing else ends it, not a space, a comma or a bracket inside a folder name
+/// (`Program Files (x86)`, `Gemma Model (Quantized Build)`), so no part of a path is left behind;
+/// the words after a path in the same clause go with it, which is the price of that guarantee.
+fn path_ends_at(chars: &[char], i: usize, closer: Option<char>) -> bool {
+    matches!(chars[i], ';' | '\n' | '\t') || closer == Some(chars[i])
+}
+
+/// The quote that closes what opened right before a path, if one did. A bracket is not used: a
+/// folder name can hold brackets, so a path that follows one runs to the end of its clause.
+fn closer_for(chars: &[char], start: usize) -> Option<char> {
+    match start.checked_sub(1).map(|k| chars[k]) {
+        Some('`') => Some('`'),
+        Some('"') => Some('"'),
+        Some('\'') => Some('\''),
+        _ => None,
+    }
+}
+
+/// Replaces the data folder, the user's folders and any other Windows path (`X:\...`, `X:/...` or
+/// `\\server\share`) with a marker, so a health line never says where anything lives.
+fn scrub_paths(text: &str, root: &std::path::Path) -> String {
+    const MARKERS: [&str; 2] = ["<data folder>", "<home>"];
+    let mut s = text.to_string();
+    let mut known = vec![(root.display().to_string(), MARKERS[0])];
+    for var in ["LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME"] {
+        if let Ok(v) = std::env::var(var) {
+            if v.len() > 3 {
+                known.push((v, MARKERS[1]));
+            }
+        }
+    }
+    known.sort_by_key(|(p, _)| std::cmp::Reverse(p.len()));
+    for (path, marker) in known {
+        s = s.replace(&path, marker);
+        s = s.replace(&path.replace('\\', "/"), marker);
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let starts = |i: usize, pat: &str| pat.chars().enumerate().all(|(k, c)| chars.get(i + k) == Some(&c));
+    let (mut out, mut i) = (String::new(), 0);
+    'outer: while i < chars.len() {
+        // A marker keeps its own text but takes whatever path continues after it.
+        for marker in MARKERS {
+            if starts(i, marker) {
+                let closer = closer_for(&chars, i);
+                out.push_str(marker);
+                i += marker.chars().count();
+                if matches!(chars.get(i), Some('\\') | Some('/')) {
+                    while i < chars.len() && !path_ends_at(&chars, i, closer) {
+                        i += 1;
+                    }
+                }
+                continue 'outer;
+            }
+        }
+        let lone = i == 0 || !chars[i - 1].is_ascii_alphanumeric();
+        let drive = lone
+            && i + 2 < chars.len()
+            && chars[i].is_ascii_alphabetic()
+            && chars[i + 1] == ':'
+            && (chars[i + 2] == '\\' || chars[i + 2] == '/');
+        let unc = lone
+            && chars[i] == '\\'
+            && chars.get(i + 1) == Some(&'\\')
+            && chars.get(i + 2).is_some_and(|c| c.is_ascii_alphanumeric());
+        if drive || unc {
+            let closer = closer_for(&chars, i);
+            out.push_str("<path>");
+            i += if drive { 3 } else { 2 };
+            while i < chars.len() && !path_ends_at(&chars, i, closer) {
+                i += 1;
+            }
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 pub fn snapshot(store: &Store, args: &Value) -> Result<Value, &'static str> {
     let args = args.as_object().ok_or("invalid arguments")?;
     if args
@@ -155,6 +272,39 @@ mod tests {
         assert_eq!(search["nodes"][0]["id"], "13");
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn health_text_never_names_a_path() {
+        let root = std::path::Path::new(r"C:\Users\someone\.memberBerries\data");
+        let text = r"memory.redb opens in C:\Users\someone\.memberBerries\data; found at D:\tools\bin\agy.exe, runs E:/x/memb.exe (ok) and C:\Users\someone\.memberBerries\data\memb.log";
+        let clean = scrub_paths(text, root);
+        for leak in ["someone", "tools", "agy.exe", "memb.exe", "memb.log", "C:\\", "D:\\", "E:/"] {
+            assert!(!clean.contains(leak), "{leak} in {clean}");
+        }
+        assert!(clean.contains("<data folder>") && clean.contains("<path>"), "{clean}");
+        assert_eq!(scrub_paths("version memb 0.39.0, 3 of 19 nodes", root), "version memb 0.39.0, 3 of 19 nodes");
+        // A folder name with a space, a bracket, or a network path goes whole; a `;` ends the clause.
+        let spaced = r"found at C:\Program Files\nodejs\npx.cmd, then \\server\share\tools\x.exe and D:\My Tools\bin\a.exe; done";
+        let clean = scrub_paths(spaced, root);
+        for leak in ["Program", "nodejs", "npx", "server", "share", "tools", "My Tools", "a.exe", "x.exe"] {
+            assert!(!clean.contains(leak), "{leak} in {clean}");
+        }
+        assert!(clean.ends_with("; done"), "{clean}");
+        for (input, leaks) in [
+            (r"shim for C:\Program Files (x86)\nodejs\npx.cmd (ok); done", vec!["x86", "nodejs", "npx"]),
+            (r"model files present in D:\models\Gemma Model (Quantized Build 2026)", vec!["Gemma", "Quantized", "2026", "models"]),
+            (r"MEMB_GEMMA_MODEL_DIR=D:\models\Gemma Model (Quantized Build 2026) lacks tokenizer.json, next; done", vec!["Gemma", "Quantized", "models"]),
+            (r"at C:\Program Files (x86)", vec!["x86", "Program"]),
+            (r"found `C:\Tools (old)\a.exe` on PATH", vec!["Tools", "old", "a.exe"]),
+            (r"(see D:\a b (c)\d.exe) then", vec!["a b", "d.exe"]),
+        ] {
+            let got = scrub_paths(input, root);
+            for leak in leaks {
+                assert!(!got.contains(leak), "{leak} in {got} (from {input})");
+            }
+        }
+        assert!(scrub_paths(r"found `C:\x\y.exe` on PATH", root).ends_with("` on PATH"));
     }
 
     #[test]

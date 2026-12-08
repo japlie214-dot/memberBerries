@@ -115,6 +115,9 @@ pre{margin:10px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.55
 .chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}.chips span{padding:2px 10px;border-radius:99px;background:var(--surface2);border:1px solid var(--line);font-size:12px}
 .chk{display:flex;align-items:center;gap:6px;padding:0 10px;font-size:12.5px;border-radius:8px;background:color-mix(in srgb,var(--surface) 88%,transparent);backdrop-filter:blur(6px)}
 .ftree{list-style:none;margin:4px 0 0;padding-left:14px;border-left:2px solid var(--line);font-size:12.5px}.ftree li{margin:2px 0;overflow-wrap:anywhere}.ftree b{font-weight:600}
+.strip{display:flex;gap:3px;flex-wrap:wrap;margin:5px 0 4px}.sq{display:block;width:11px;height:11px;border-radius:3px;background:var(--c-other)}.sq.waiting{background:var(--warn)}.sq.staged{background:var(--info)}.sq.curated{background:var(--ok)}
+.hrow{display:grid;grid-template-columns:18px 170px 1fr;gap:10px;align-items:baseline;padding:7px 0;border-top:1px solid var(--line);font-size:13px}.hrow:first-of-type{border-top:0}.hrow .hd{color:var(--muted);overflow-wrap:anywhere}
+@media(max-width:700px){.hrow{grid-template-columns:18px 1fr}.hrow .hd{grid-column:2}}
 .fm summary{cursor:pointer;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.fm small{color:var(--muted)}
 @media(min-width:1100px){.top{position:sticky;top:0}}
 @media(max-width:1099px){.pills{flex:1 1 100%;order:9}}
@@ -149,6 +152,10 @@ pre{margin:10px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.55
 <div id="waiting"></div>
 <div class="band"><h2>Activity</h2><span>latest curator work and node versions</span></div>
 <div class="cards" id="activity"></div>
+<div class="band"><h2>Evidence</h2><span id="ev-sub">captured sessions and what became of them</span></div>
+<div class="cards" id="evidence"></div>
+<div class="band"><h2>Health</h2><span id="hl-sub"></span></div>
+<div class="cards" id="health"></div>
 <details><summary>Curator report, last 7 days</summary><pre id="report"></pre></details>
 </div>
 <p class="status" id="status"></p>
@@ -378,9 +385,9 @@ function runBars(runs){
     const rect=s('rect',{class:'bar',x:i*bw+2,y:H-hh,width:bw-4,height:hh,rx:3,fill:c});rect.style.setProperty('--i',i);
     hot(rect,when(r.time_utc)+' · '+dur(r.duration_ms),prettyTimes(r.terminal||r.outcome||'')+' · '+(r.tool_calls??0)+' tool calls · '+(r.proposals??0)+' proposals · '+(r.refusals??0)+' refused');svg.append(rect);});
   if(!list.length)svg.append(s('text',{x:W/2,y:H/2,'text-anchor':'middle',fill:css('--muted'),'font-size':12},'No runs in the call log yet'));return svg;}
-function statusColor(st){return {pending:css('--warn'),applied:css('--ok'),rejected:css('--muted'),rolledback:css('--bad'),expired:css('--c-other'),failed:css('--bad')}[st]||css('--info');}
-function stackBar(by){
-  const items=Object.entries(by).filter(([,v])=>v>0),total=items.reduce((a,[,v])=>a+v,0)||1,W=340,svg=s('svg',{viewBox:'0 0 '+W+' 34',role:'img','aria-label':'Proposals by status'});let x=0;
+function statusColor(st){return {waiting:css('--warn'),staged:css('--info'),curated:css('--ok'),pending:css('--warn'),applied:css('--ok'),rejected:css('--muted'),rolledback:css('--bad'),expired:css('--c-other'),failed:css('--bad')}[st]||css('--info');}
+function stackBar(by,label){
+  const items=Object.entries(by).filter(([,v])=>v>0),total=items.reduce((a,[,v])=>a+v,0)||1,W=340,svg=s('svg',{viewBox:'0 0 '+W+' 34',role:'img','aria-label':label||'Proposals by status'});let x=0;
   svg.append(s('rect',{x:0,y:4,width:W,height:22,rx:11,fill:css('--surface2'),stroke:css('--line')}));
   items.forEach(([k,v],i)=>{const w=v/total*W,r=s('rect',{class:'hbar',x,y:4,width:Math.max(2,w-2),height:22,rx:6,fill:statusColor(k)});r.style.setProperty('--i',i);hot(r,k,num(v)+' proposal(s)');svg.append(r);x+=w;});return svg;}
 function stages(d){
@@ -484,6 +491,27 @@ function renderForms(list){
       catch(e){loaded=false;body.textContent=e.message||String(e);}});
     return h('div',{class:'card reveal'},d);}));
 }
+function shortId(id){const m=String(id).replace(/^[a-z]+_/,'');return m.length>13?m.slice(0,8)+'…'+m.slice(-4):m;}
+function renderEvidence(d){
+  const t=d.totals,now=Date.now();
+  $('ev-sub').textContent=num(t.chunks)+' chunks from '+num(d.sessions.length)+' session(s)';
+  const flow=card('Where the chunks are',stackBar({waiting:t.waiting,staged:t.staged,curated:t.curated},'Chunks by state'),
+    h('div',{class:'chips'},h('span',{},'waiting '+num(t.waiting)),h('span',{},'staged '+num(t.staged)),h('span',{},'curated '+num(t.curated))),
+    h('small',{},'Waiting: captured, not yet queued for the curator. Staged: queued. Curated: judged. Reading a chunk stays with memb chunk read.'));
+  const by=new Map();for(const c of d.chunks){if(!by.has(c.session))by.set(c.session,[]);by.get(c.session).push(c);}
+  const rows=d.sessions.slice(0,12).map(x=>{
+    const strip=h('div',{class:'strip'},...(by.get(x.session)||[]).slice().sort((a,b)=>a.index-b.index).map(c=>{const sq=h('i',{class:'sq '+c.state});
+      return hot(sq,'chunk '+c.index+' · '+c.state,num(c.messages)+' messages · '+when(c.created_ms)+(c.summarized?' · summarized':'')+(c.explicit_signal?' · explicit request':''));}));
+    return h('li',{},h('b',{},x.cli),' '+shortId(x.session)+' · '+num(x.chunks)+' chunk(s) · '+num(x.open_messages)+' open message(s) · '+ago(x.last_active_ms,now),strip);});
+  $('evidence').replaceChildren(flow,card('Sessions',rows.length?h('ul',{class:'tl'},...rows):h('div',{class:'none'},'No captured sessions yet. Capture is on once the hooks are installed.')));
+}
+function renderHealth(d){
+  const order={fail:0,warn:1,info:2,ok:3},list=d.checks.slice().sort((a,b)=>order[a.status]-order[b.status]);
+  const bad=list.filter(c=>c.status==='fail').length,warn=list.filter(c=>c.status==='warn').length;
+  $('hl-sub').textContent=bad?bad+' failing':warn?warn+' warning(s)':'all checks pass';
+  const c=card('Checks (the same as memb doctor, without any path)',...list.map(x=>h('div',{class:'hrow'},h('span',{class:'dot '+({ok:'ok',info:'info',warn:'warn',fail:'bad'}[x.status])}),h('b',{},x.name),h('span',{class:'hd'},x.detail))));
+  c.style.setProperty('grid-column','1/-1');$('health').replaceChildren(c);
+}
 $('retired').addEventListener('change',e=>{P.retired=e.target.checked;resetGraph();load();});
 
 let timer=null,loading=false;
@@ -493,7 +521,8 @@ async function load(){
     const pk=await api('pockets');P.pockets=pk.pockets;
     let cur=P.pockets.find(p=>p.id===P.id);if(!cur){P.id='memory';resetGraph();cur=P.pockets[0];}
     const on=cur.state==='on',mem=P.id==='memory';
-    const[g,m,info,forms]=await Promise.all([on?api(gq()):Promise.resolve({nodes:[]}),mem?api('monitor'):Promise.resolve(null),api('pockets?id='+encodeURIComponent(P.id)),api('forms')]);
+    const[g,m,info,forms,ev]=await Promise.all([on?api(gq()):Promise.resolve({nodes:[]}),mem?api('monitor'):Promise.resolve(null),api('pockets?id='+encodeURIComponent(P.id)),api('forms'),mem?api('evidence'):Promise.resolve(null)]);
+    if(ev)renderEvidence(ev);if(mem)api('health').then(renderHealth).catch(()=>{});
     $('memonly').hidden=!mem;renderPockets(pk.trashed);renderPocketInfo(info.pocket);renderForms(forms.forms);
     readPalette();mergeGraph(g);renderLegend();if(G.sel)select(G.sel);
     if(m){G.monitorVersions=m.versions.recent;pills(m);renderPulse(m);}else{G.monitorVersions=[];$('pills').replaceChildren(h('span',{class:'pill'},stateText(cur)));}

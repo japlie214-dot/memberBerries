@@ -654,6 +654,101 @@ fn update_chunk(
     Ok(changed)
 }
 
+/// What the captured sessions hold, without any conversation text: per session its client, how
+/// many messages are still open, how many chunks it made and when it last moved; per chunk (the
+/// newest `max_chunks`) its place in the session, size and state (`waiting` = captured and not
+/// yet staged for the curator, `staged`, `curated`), and whether it has a summary and a vector.
+/// `totals` counts every chunk, not only the newest ones.
+pub fn evidence_overview(
+    db: &Database,
+    max_sessions: usize,
+    max_chunks: usize,
+) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    let r = db.begin_read().map_err(|e| e.to_string())?;
+    let mut sessions: Vec<(u64, serde_json::Value)> = Vec::new();
+    match r.open_table(SCROLLS_TABLE) {
+        Ok(table) => {
+            let metas = match r.open_table(SESSION_META_TABLE) {
+                Ok(t) => Some(t),
+                Err(redb::TableError::TableDoesNotExist(_)) => None,
+                Err(e) => return Err(e.to_string()),
+            };
+            for entry in table.iter().map_err(|e| e.to_string())? {
+                let (key, value) = entry.map_err(|e| e.to_string())?;
+                let scroll: ChatScroll =
+                    serde_json::from_slice(value.value()).map_err(|e| e.to_string())?;
+                let meta = match &metas {
+                    Some(t) => t
+                        .get(key.value())
+                        .map_err(|e| e.to_string())?
+                        .and_then(|v| serde_json::from_slice::<SessionMeta>(v.value()).ok()),
+                    None => None,
+                };
+                let (chunks, last) = meta.map_or((0, scroll.updated_at_ms), |m| {
+                    (m.total_chunks, m.last_active_ms.max(scroll.updated_at_ms))
+                });
+                sessions.push((
+                    last,
+                    json!({"session": key.value(), "cli": scroll.cli, "open_messages": scroll.messages.len(), "chunks": chunks, "last_active_ms": last}),
+                ));
+            }
+        }
+        Err(redb::TableError::TableDoesNotExist(_)) => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    sessions.sort_by(|a, b| b.0.cmp(&a.0));
+    sessions.truncate(max_sessions);
+
+    let (mut waiting, mut staged_n, mut curated_n) = (0usize, 0usize, 0usize);
+    let mut chunks: Vec<(u64, serde_json::Value)> = Vec::new();
+    match r.open_table(CHUNKS_TABLE) {
+        Ok(table) => {
+            let staged = match r.open_table(EVIDENCE_TABLE) {
+                Ok(t) => Some(t),
+                Err(redb::TableError::TableDoesNotExist(_)) => None,
+                Err(e) => return Err(e.to_string()),
+            };
+            for entry in table.iter().map_err(|e| e.to_string())? {
+                let (key, value) = entry.map_err(|e| e.to_string())?;
+                let chunk: ScrollChunk =
+                    serde_json::from_slice(value.value()).map_err(|e| e.to_string())?;
+                let is_staged = match &staged {
+                    Some(t) => t.get(key.value()).map_err(|e| e.to_string())?.is_some(),
+                    None => false,
+                };
+                let state = if chunk.curated {
+                    curated_n += 1;
+                    "curated"
+                } else if is_staged {
+                    staged_n += 1;
+                    "staged"
+                } else {
+                    waiting += 1;
+                    "waiting"
+                };
+                chunks.push((
+                    chunk.created_at_ms,
+                    json!({"chunk": chunk.chunk_id, "session": chunk.session_id, "index": chunk.chunk_index,
+                           "messages": chunk.messages.len(), "created_ms": chunk.created_at_ms, "state": state,
+                           "summarized": chunk.summary.is_some(), "embedded": chunk.summary_vec.is_some(),
+                           "explicit_signal": chunk.explicit_signal.unwrap_or(false)}),
+                ));
+            }
+        }
+        Err(redb::TableError::TableDoesNotExist(_)) => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    let total = chunks.len();
+    chunks.sort_by(|a, b| b.0.cmp(&a.0));
+    chunks.truncate(max_chunks);
+    Ok(json!({
+        "sessions": sessions.into_iter().map(|s| s.1).collect::<Vec<_>>(),
+        "chunks": chunks.into_iter().map(|c| c.1).collect::<Vec<_>>(),
+        "totals": {"chunks": total, "waiting": waiting, "staged": staged_n, "curated": curated_n},
+    }))
+}
+
 /// Read-only view of one live (not yet chunked) scroll. Used by hooks to avoid
 /// recording the same turn twice when a host fires its stop event repeatedly.
 pub fn read_scroll(db: &Database, session_id: &str) -> Result<Option<ChatScroll>, String> {
@@ -1003,6 +1098,49 @@ mod tests {
         drop(r);
         // The pruned session's injection records are gone, so a fresh start is clean.
         assert!(should_inject_and_mark(&db, "cc_thin_old", 9, 7).unwrap());
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn the_evidence_overview_counts_sessions_and_chunks_and_carries_no_text() {
+        let path = std::env::temp_dir().join(format!("memb_scroll_overview_{}.redb", now_ms()));
+        let db = Database::create(&path).unwrap();
+        let empty = evidence_overview(&db, 10, 10).unwrap();
+        assert_eq!(empty["totals"]["chunks"], 0);
+        let limits = ScrollLimits {
+            max_messages: 4,
+            retain_tail: 1,
+            ..ScrollLimits::default()
+        };
+        for i in 0..9 {
+            append_message_with(
+                &db,
+                "cc_a",
+                "cc",
+                Role::User,
+                format!("private words {i}"),
+                true,
+                &limits,
+            )
+            .unwrap();
+        }
+        append_message_with(&db, "cc_b", "cc", Role::User, "one open message".into(), true, &limits)
+            .unwrap();
+        let all = evidence_overview(&db, 10, 10).unwrap();
+        assert_eq!(all["sessions"].as_array().unwrap().len(), 2);
+        let n = all["totals"]["chunks"].as_u64().unwrap();
+        assert!(n >= 2, "{all}");
+        assert_eq!(all["totals"]["waiting"], n);
+        assert!(all["chunks"][0]["state"] == "waiting" && all["chunks"][0]["messages"].as_u64().unwrap() > 0);
+        assert!(!all.to_string().contains("private words"), "no conversation text");
+        assert!(stage_chunk_evidence(&db, "chk_cc_a_0000").unwrap());
+        let staged = evidence_overview(&db, 10, 10).unwrap();
+        assert_eq!(staged["totals"]["staged"], 1, "{staged}");
+        let capped = evidence_overview(&db, 1, 1).unwrap();
+        assert_eq!(capped["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(capped["chunks"].as_array().unwrap().len(), 1);
+        assert_eq!(capped["totals"]["chunks"], n, "totals count every chunk");
         drop(db);
         let _ = std::fs::remove_file(path);
     }
