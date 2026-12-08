@@ -6,6 +6,7 @@ mod diag;
 mod embed_service;
 mod errlog;
 mod models;
+mod monitor;
 mod pocket_cli;
 mod pockets;
 mod search_view;
@@ -209,6 +210,60 @@ fn main() {
             }
             Err(_) => {
                 eprintln!("memb: could not read the store; run `memb doctor`");
+                std::process::exit(1);
+            }
+        }
+    }
+    if args == ["history", "prune"] {
+        match settings().and_then(|store| store.prune_revisions(memb_store::MAX_NODE_VERSIONS)) {
+            Ok(n) => {
+                println!(
+                    "Removed {n} past version(s); the newest {} of each node are kept.",
+                    memb_store::MAX_NODE_VERSIONS
+                );
+                return;
+            }
+            Err(_) => {
+                eprintln!("memb: could not prune the history; run `memb doctor`");
+                std::process::exit(1);
+            }
+        }
+    }
+    if args.first().is_some_and(|a| a == "restore") {
+        let parsed = match args.as_slice() {
+            [_, n, id, r, rev] if n == "--node" && r == "--rev" => id
+                .parse::<u64>()
+                .ok()
+                .filter(|v| *v > 0)
+                .zip(rev.parse::<u64>().ok().filter(|v| *v > 0)),
+            _ => None,
+        };
+        let Some((node, rev)) = parsed else {
+            eprintln!("Usage: memb restore --node <id> --rev <revision>   (memb history --node <id> lists the versions)");
+            std::process::exit(2);
+        };
+        if env::var("MEMB_INTERNAL").ok().as_deref() == Some("1") {
+            eprintln!(
+                "memb: restore failed: refusing to restore a node from inside a curation session"
+            );
+            std::process::exit(1);
+        }
+        match settings().and_then(|store| {
+            restore_interactive(
+                &store,
+                node,
+                rev,
+                &mut io::stdin().lock(),
+                &mut io::stdout().lock(),
+            )
+        }) {
+            Ok(true) => return,
+            Ok(false) => {
+                eprintln!("memb: cancelled; nothing was changed");
+                std::process::exit(1);
+            }
+            Err(reason) => {
+                eprintln!("memb: restore failed: {reason}");
                 std::process::exit(1);
             }
         }
@@ -548,7 +603,7 @@ fn main() {
     }
     if args != ["mcp"] {
         eprintln!(
-            "Usage: memb mcp | memb mcp --curator (used by memb curate) | memb search [--json] <query> | memb web [--port PORT] | memb mirror --out <dir> | memb revisions [--node <id>] | memb rollback --rev <id> | memb daemon [--mirror-out <dir>] | memb pocket ... | memb form ... | memb curate [--dry-run | --retry-now] | memb proposals [...] | memb doctor | memb config list|get|set|unset | memb setup [status|config|task|model|migrate|all] | memb uninstall [--yes] | memb inspect session <id> | memb chunk read <id> | memb history [--node <id>] | memb routine run-now | memb --version"
+            "Usage: memb mcp | memb mcp --curator (used by memb curate) | memb search [--json] <query> | memb web [--port PORT] | memb mirror --out <dir> | memb revisions [--node <id>] | memb history prune | memb restore --node <id> --rev <revision> | memb rollback --rev <id> | memb daemon [--mirror-out <dir>] | memb pocket ... | memb form ... | memb curate [--dry-run | --retry-now] | memb proposals [...] | memb doctor | memb config list|get|set|unset | memb setup [status|config|task|model|migrate|all] | memb uninstall [--yes] | memb inspect session <id> | memb chunk read <id> | memb history [--node <id>] | memb routine run-now | memb --version"
         );
         std::process::exit(2);
     }
@@ -587,6 +642,93 @@ fn revision_summary(r: &memb_store::Revision) -> Value {
     };
     json!({"revision": r.rev_id, "ts_ms": r.ts_ms, "op": r.op, "node": r.node_id,
            "changed": changed, "rollback": if r.op == "update" { "single-node update (preview and confirm)" } else { "not supported" }})
+}
+
+/// Puts an active node back to the version it had after revision `rev` (title, description,
+/// edges and properties), after a typed `RESTORE <node> <rev>`. The restore is an ordinary update,
+/// so it is itself a new version and can be undone the same way. Returns false when not confirmed.
+fn restore_interactive(
+    store: &Store,
+    node_id: u64,
+    rev_id: u64,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<bool, String> {
+    let revision = store
+        .revision(rev_id)?
+        .ok_or("that version is not kept (only the newest 10 of a node are)")?;
+    if revision.node_id != node_id {
+        return Err("that revision belongs to another node".into());
+    }
+    let target = revision
+        .after
+        .ok_or("that revision has no node image to restore")?;
+    let current = store
+        .inspect(node_id)?
+        .filter(|n| n.status == memb_core::NodeStatus::Active)
+        .ok_or("node not found or not active")?;
+    let mut changed: Vec<&str> = [
+        ("title", current.title != target.title),
+        ("desc", current.desc != target.desc),
+        ("edges", current.edges != target.edges),
+        ("properties", current.properties != target.properties),
+    ]
+    .into_iter()
+    .filter_map(|(name, differs)| differs.then_some(name))
+    .collect();
+    if changed.is_empty() {
+        return Err("the node already is that version".into());
+    }
+    changed.sort_unstable();
+    let preview = json!({
+        "node": node_id, "restore_to_revision": rev_id, "changed": changed,
+        "now": {"title": current.title, "desc": current.desc},
+        "restored": {"title": target.title, "desc": target.desc},
+        "notice": "The restore is an update: it becomes a new version of the node and can be restored again."
+    });
+    writeln!(
+        output,
+        "{preview}
+Type RESTORE {node_id} {rev_id} to confirm, or anything else to cancel:"
+    )
+    .map_err(|_| "output failed")?;
+    output.flush().map_err(|_| "output failed")?;
+    let mut line = String::new();
+    input.read_line(&mut line).map_err(|_| "input failed")?;
+    if line.trim_end_matches(['\r', '\n']) != format!("RESTORE {node_id} {rev_id}") {
+        return Ok(false);
+    }
+    // Properties merge into the node, and a null removes a key: keys the version did not have go.
+    let mut properties = target.properties.clone();
+    for key in current.properties.keys() {
+        properties
+            .entry(key.clone())
+            .or_insert(serde_json::Value::Null);
+    }
+    let edges = target
+        .edges
+        .iter()
+        .map(|e| memb_core::EdgeSpec {
+            to: e.to,
+            label: Some(e.label.clone()),
+            dir: e.dir,
+        })
+        .collect();
+    store.update(
+        node_id,
+        memb_core::NodePatch {
+            title: Some(target.title.clone()),
+            desc: Some(target.desc.clone()),
+            edges: Some(edges),
+            properties: Some(properties),
+        },
+    )?;
+    writeln!(
+        output,
+        "Restored node {node_id} to the version of revision {rev_id}."
+    )
+    .map_err(|_| "output failed")?;
+    Ok(true)
 }
 
 /// Returned when the rollback was committed but its confirmation message could not be written.
@@ -753,6 +895,8 @@ fn daemon_once_report(
             mirror_snapshot(store, &dir)?;
         }
         curate::expire_old(store, cfg, now)?;
+        // Past versions of a node: the newest 10 of each are kept.
+        let _ = store.prune_revisions(memb_store::MAX_NODE_VERSIONS);
         // Phase 4 storage hygiene: a scroll that never reached the idle-sweep floor (or is
         // what is left of a session after its chunks were saved) is dropped after 14 days.
         // Nodes and chunks are never touched.
@@ -1142,7 +1286,17 @@ fn acquire_daemon_lock(root: &Path) -> Result<Option<std::fs::File>, String> {
             return Ok(None);
         }
     };
-    match file.try_lock() {
+    // A few short retries: the web page probes this lock for a moment, and that must not
+    // make a daemon that is starting give up.
+    let mut attempt = file.try_lock();
+    for _ in 0..10 {
+        if !matches!(attempt, Err(TryLockError::WouldBlock)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        attempt = file.try_lock();
+    }
+    match attempt {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Err(
             "another memb daemon already runs on this data folder; this one did not start".into(),

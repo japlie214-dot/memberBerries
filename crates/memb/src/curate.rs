@@ -1106,8 +1106,8 @@ fn is_cascade(store: &Store, action: &CuratorAction) -> Result<bool, String> {
 }
 
 /// Applies the proposals of one run by itself, within the rails: not while paused, at most
-/// `curator.max_auto_edits` per run, never a cascading retraction, and a secret check on
-/// the exact action. Anything held stays pending for `proposals apply`. Returns the ids
+/// `curator.max_auto_edits` per run (0, the default, is no limit), never a cascading
+/// retraction, and a secret check on the exact action. Anything held stays pending for `proposals apply`. Returns the ids
 /// applied and the number held.
 fn auto_apply(
     store: &Store,
@@ -1125,7 +1125,10 @@ fn auto_apply(
         .map_err(|_| "output failed")?;
         return Ok((Vec::new(), ids.len()));
     }
-    let limit = cfg.curator.max_auto_edits as usize;
+    let limit = match cfg.curator.max_auto_edits {
+        0 => usize::MAX,
+        n => n as usize,
+    };
     let (mut applied, mut held) = (Vec::new(), 0);
     for &id in ids {
         let Some(p) = store.with_db(|db| ledger::get(db, id))? else {

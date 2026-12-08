@@ -106,7 +106,7 @@ daemon_enabled = true        # on by default, and only when agy or codex is foun
 auto_apply = false           # true: valid proposals are applied without a typed confirmation (full auto-apply, decided
                              # 2026-11-25). Safety net: every edit is recorded and `memb proposals rollback <id>`
                              # reverses it; `memb proposals pause` is the kill switch; `memb proposals audit` lists them.
-max_auto_edits = 5           # 1..=50: most proposals one run applies by itself; the rest wait for review
+max_auto_edits = 0           # 0..=50: most proposals one run applies by itself, the rest wait for review; 0 (the default since 0.37.0) is no limit
 
 [scheduler]                  # used by `memb daemon`
 routine_wib_hour = 15        # 0..=23, Western Indonesia Time (UTC+7)

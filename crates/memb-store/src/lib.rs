@@ -61,6 +61,9 @@ pub fn full_scan_count() -> usize {
     FULL_SCANS.with(|c| c.get())
 }
 pub const REVISIONS_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("revisions_v2");
+/// Revisions (past versions) kept for each node since 0.37.0; older ones are removed by
+/// [`Store::prune_revisions`].
+pub const MAX_NODE_VERSIONS: usize = 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Revision {
@@ -723,6 +726,42 @@ impl Store {
         }
         w.commit().map_err(|e| e.to_string())?;
         Ok(after)
+    }
+
+    /// Keeps the newest `keep` revisions of every node (at least one) and removes the older ones,
+    /// in one write. The newest revision of a node is never removed. Returns how many were
+    /// removed. A proposal whose revisions were removed can no longer be rolled back.
+    pub fn prune_revisions(&self, keep: usize) -> Result<usize, String> {
+        #[derive(Deserialize)]
+        struct Owner {
+            #[serde(rename = "note_id", alias = "node_id")]
+            node_id: u64,
+        }
+        let keep = keep.max(1);
+        let _lock = acquire_os_lock(&self.root)?;
+        let db = self.open_db()?;
+        let w = db.begin_write().map_err(|e| e.to_string())?;
+        let removed = {
+            let mut revs = w.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
+            let mut per_node: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+            for entry in revs.iter().map_err(|e| e.to_string())? {
+                let (key, value) = entry.map_err(|e| e.to_string())?;
+                let owner: Owner =
+                    serde_json::from_slice(value.value()).map_err(|e| e.to_string())?;
+                per_node.entry(owner.node_id).or_default().push(key.value());
+            }
+            let mut doomed: Vec<u64> = Vec::new();
+            for ids in per_node.values() {
+                // Keys ascend, so the first ones are the oldest.
+                doomed.extend(ids.iter().copied().take(ids.len().saturating_sub(keep)));
+            }
+            for id in &doomed {
+                revs.remove(*id).map_err(|e| e.to_string())?;
+            }
+            doomed.len()
+        };
+        w.commit().map_err(|e| e.to_string())?;
+        Ok(removed)
     }
 
     /// Read one revision without changing the store. Any preview composed with

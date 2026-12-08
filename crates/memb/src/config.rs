@@ -110,7 +110,8 @@ pub struct Curator {
     /// Apply valid proposals without a typed confirmation, with rollback as the safety net.
     /// Off by default; `memb proposals pause` is the kill switch.
     pub auto_apply: bool,
-    /// Most proposals one run may apply automatically; the rest wait for review.
+    /// Most proposals one run may apply automatically; the rest wait for review. 0 (the default
+    /// since 0.37.0) means no limit.
     pub max_auto_edits: u32,
 }
 
@@ -284,7 +285,7 @@ impl Default for Curator {
             staging_ttl_days: 30,
             daemon_enabled: true,
             auto_apply: false,
-            max_auto_edits: 5,
+            max_auto_edits: 0,
         }
     }
 }
@@ -496,7 +497,7 @@ impl Config {
             );
         }
         within("curator.staging_ttl_days", c.staging_ttl_days, 1, 365)?;
-        within("curator.max_auto_edits", c.max_auto_edits, 1, 50)?;
+        within("curator.max_auto_edits", c.max_auto_edits, 0, 50)?;
         let r = &self.retrieval;
         within("retrieval.max_inject_tokens", r.max_inject_tokens, 50, 8000)?;
         within("retrieval.top_k", r.top_k, 1, 20)?;
@@ -1169,7 +1170,7 @@ cli_command = \"{default}\"
             .is_ok(),
             "the default command must itself be valid"
         );
-        for bad in [0, 51] {
+        for bad in [51, 1000] {
             let e = Config::parse(&format!("[curator]\nmax_auto_edits = {bad}\n")).unwrap_err();
             assert!(e.contains("curator.max_auto_edits"), "{e}");
         }

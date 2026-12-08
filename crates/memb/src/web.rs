@@ -1,6 +1,6 @@
 //! Read-only, loopback-only HTTP transport for the shared inspector.
 
-use super::viewer;
+use super::{monitor, viewer};
 use memb_store::Store;
 use serde_json::{json, Map, Value};
 use std::{
@@ -238,12 +238,13 @@ fn handle(
             );
             respond(stream, "200 OK", HTML, page.as_bytes(), &policy)
         }
-        "/api/snapshot" | "/api/graph" => {
+        "/api/snapshot" | "/api/graph" | "/api/monitor" => {
             if request.header("x-memb-viewer") != Some(access_key) {
                 return reject(stream, "403 Forbidden");
             }
             let (status, value) = match args(query).and_then(|args| match path {
                 "/api/graph" => viewer::graph(store, &args),
+                "/api/monitor" => monitor::snapshot(store),
                 _ => viewer::snapshot(store, &args),
             }) {
                 Ok(value) => ("200 OK", value),
@@ -391,6 +392,30 @@ mod tests {
         assert!(exchange("/api/graph", "X-Memb-Viewer: 1\r\n").starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(exchange("/api/snapshot?after=0", "X-Memb-Viewer: 1\r\n")
             .starts_with("HTTP/1.1 200 OK\r\n"));
+
+        // There is one page (the memory graph with the monitor data in it); /monitor is gone.
+        assert!(exchange("/monitor", "").starts_with("HTTP/1.1 404 Not Found\r\n"));
+        assert!(exchange("/api/monitor", "").starts_with("HTTP/1.1 403 Forbidden\r\n"));
+        let api = exchange("/api/monitor", "X-Memb-Viewer: 1\r\n");
+        assert!(api.starts_with("HTTP/1.1 200 OK\r\n"), "{api}");
+        let body: Value = serde_json::from_str(api.split_once("\r\n\r\n").unwrap().1).unwrap();
+        for key in [
+            "version",
+            "daemon",
+            "curator",
+            "nodes",
+            "evidence",
+            "proposals",
+            "runs",
+            "report",
+            "versions",
+        ] {
+            assert!(body.get(key).is_some(), "{key}");
+        }
+        assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(body["curator"]["max_auto_edits"], 0);
+        // No folder name and no command line in the answer.
+        assert!(!api.contains("memb-web-test-") && !api.contains("--format"));
     }
 
     #[test]
