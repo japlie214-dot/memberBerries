@@ -14,3 +14,5 @@ jobs:
       - run: cargo build --release --locked
       - run: python -I scripts/package.py
       - run: python -I scripts/smoke-packages.py
+      - run: python -I scripts/package.py --check
+      - run: python -I -m unittest discover -s scripts -p "test_package.py"

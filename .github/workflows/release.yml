@@ -1,0 +1,42 @@
+name: Release
+# Pushing a tag vX.Y.Z builds the packages from that commit, publishes them as a GitHub release and
+# points the Claude Code marketplace (.claude-plugin/marketplace.json on the default branch) at the
+# new memb-X.Y.Z.zip. The build fails unless the tag, plugin.json and marketplace.json agree.
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable
+      - run: cargo build --release --locked
+      - run: python -I scripts/package.py --tag ${{ github.ref_name }}
+      - run: python -I scripts/smoke-packages.py
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          gh release create "${{ github.ref_name }}" `
+            dist/memb.plugin "dist/memb-$version.zip" dist/memb-agy.zip dist/memb-codex.zip dist/SHA256SUMS.txt `
+            --title "memb $version" --notes-file dist/RELEASE.md --verify-tag
+      - name: Point the marketplace at the release
+        shell: pwsh
+        run: |
+          $branch = "${{ github.event.repository.default_branch }}"
+          Copy-Item .claude-plugin/marketplace.json "$env:RUNNER_TEMP/marketplace.json"
+          git checkout -- .
+          git fetch origin $branch
+          git checkout -B $branch "origin/$branch"
+          Copy-Item "$env:RUNNER_TEMP/marketplace.json" .claude-plugin/marketplace.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .claude-plugin/marketplace.json
+          if (git diff --cached --quiet) { Write-Host "marketplace.json already current"; exit 0 }
+          git commit -m "Marketplace: memb ${{ github.ref_name }} release asset"
+          git push origin $branch

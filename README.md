@@ -6,6 +6,15 @@ A Windows-first, local memory graph shared across assistants. Save a reviewed no
 
 Use `memb.plugin` for Claude Cowork; no `.mcpb` is needed. Separate AGY and Codex archives remain available for those clients. Run `memb.exe web` for the local read-only [Memory Inspector](wiki/Inspector.md); the MCP App panel was dropped. See [installation and smoke tests](wiki/Install.md) for manual stdio setup and the verification status of each host. Native import is not implied by a working MCP runtime.
 
+**Claude Code (plugin marketplace).** This repository is a Claude Code plugin marketplace named `memberberries`; each release publishes the plugin as a GitHub release asset and points the marketplace at it, so Claude Code can install and update it:
+
+```powershell
+claude plugin marketplace add japlie214-dot/memberBerries
+claude plugin install memb@memberberries
+```
+
+Update to the newest release with `claude plugin update memb@memberberries` (or `/plugin marketplace update memberberries` inside a session). To receive updates in the background, open `/plugin`, choose Marketplaces, select `memberberries` and turn on auto-update (that switch is the user's; a marketplace cannot set it). `claude plugin details memb` shows what was loaded and `claude mcp list` should show the `memb` server as Connected. A release is made by pushing a tag `vX.Y.Z`: the Release workflow builds the packages from that commit, fails unless the tag, `plugin.json` and `marketplace.json` agree on the version, uploads `memb.plugin`, `memb-X.Y.Z.zip` (the same bytes, which the marketplace entry downloads), the AGY and Codex archives and `SHA256SUMS.txt`, and commits the new `.claude-plugin/marketplace.json`. `memb.plugin` stays the file for Claude Desktop. Not yet verified against a published release: the download of the release asset and the update step above have been checked only up to a local marketplace (it validates with `claude plugin validate`, installs, and the memb server shows Connected); the first tagged release is their first real test.
+
 Start with a user-approved topic node, then add facts linked to a topic and claims linked to facts. Search, inspect, update, supersede or retract nodes in the one unified graph. Nodes live in pockets: the built-in Memory Pocket, and custom pockets an agent can create with forms of its own, each siloed with its own search. You stay in control: `MEMB_OFF=1` switches everything off, `MEMB_POCKETS=0` and `MEMB_POCKET_OFF=a,b` switch custom pockets off, and `memb pocket` and `memb form` manage pockets and forms from the command line (a deleted pocket goes to a trash that only you can empty); `memb doctor` checks every pocket and its vector index, and `memb uninstall` removes the pockets with everything else. See the [tool guide](wiki/Memory.md) for examples and privacy limits, and [Configuration](wiki/Configuration.md#switches-in-the-environment) for the switches.
 
 ## Build on Windows

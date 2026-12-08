@@ -70,6 +70,166 @@ pub fn forms(store: &Store, sw: &Switches, args: &Value) -> Result<Value, String
     Ok(reply)
 }
 
+/// The custom pocket named by `pocket`, opened; `None` for the Memory Pocket (the store itself). A
+/// pocket the owner switched off is not opened.
+fn open_pocket_of(store: &Store, sw: &Switches, pocket: Option<&str>) -> Result<Option<Store>, String> {
+    let Some(id) = pocket.filter(|p| *p != MEMORY_POCKET) else {
+        return Ok(None);
+    };
+    check_pocket_id(id).map_err(|_| "no such pocket".to_string())?;
+    if sw.pockets_off_reason().is_some() || sw.pocket_off_reason(id).is_some() {
+        return Err("that pocket is switched off by the owner".into());
+    }
+    let (opened, meta) =
+        Store::open_pocket(store.root(), id).map_err(|_| "no such pocket".to_string())?;
+    if !meta.enabled {
+        return Err("that pocket is switched off by the owner".into());
+    }
+    Ok(Some(opened))
+}
+
+/// `memb search` for the page: the grouped reply of `memb search --json` (hits with how they
+/// matched and their score, related nodes with the edge that led to them, and the notice when the
+/// answer is partial), for the Memory Pocket or one pocket.
+pub fn search(store: &Store, sw: &Switches, args: &Value) -> Result<Value, String> {
+    let args = args.as_object().ok_or("invalid arguments")?;
+    if args.keys().any(|k| !matches!(k.as_str(), "query" | "pocket")) {
+        return Err("unexpected argument".into());
+    }
+    if sw.is_all_off() {
+        return Err(crate::switches::ALL_OFF.into());
+    }
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|q| !q.is_empty() && q.len() <= 512)
+        .ok_or("query is 1 to 512 bytes")?;
+    let pocket = args
+        .get("pocket")
+        .map(|v| v.as_str().ok_or("invalid pocket"))
+        .transpose()?;
+    let opened = open_pocket_of(store, sw, pocket)?;
+    let target = opened.as_ref().unwrap_or(store);
+    let view = crate::run_search(target, query).map_err(|_| "search failed".to_string())?;
+    serde_json::from_str(&view.json()).map_err(|_| "search failed".to_string())
+}
+
+fn id_arg(args: &serde_json::Map<String, Value>) -> Result<u64, String> {
+    args.get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| "id is a number".to_string())
+}
+
+/// The proposals of the curator, newest first, optionally of one status.
+pub fn proposals(store: &Store, args: &Value) -> Result<Value, String> {
+    let args = args.as_object().ok_or("invalid arguments")?;
+    if args.keys().any(|k| k != "status") {
+        return Err("unexpected argument".into());
+    }
+    let status = match args.get("status").and_then(Value::as_str) {
+        None => None,
+        Some(s) => Some(
+            serde_json::from_value::<memb_curator::ledger::Status>(Value::String(s.to_string()))
+                .map_err(|_| "status is pending, applying, applied, rejected, expired or rolledback".to_string())?,
+        ),
+    };
+    let rows = crate::curate::list(store, status, 200).map_err(|_| "Cannot read the local store.".to_string())?;
+    Ok(serde_json::json!({"proposals": rows}))
+}
+
+/// A node as a before or after image: its own fields only.
+fn node_image(node: &memb_core::Node) -> Value {
+    let mut v = serde_json::to_value(node).unwrap_or(Value::Null);
+    if let Some(o) = v.as_object_mut() {
+        o.retain(|k, _| matches!(k.as_str(), "title" | "desc" | "form" | "status" | "edges" | "properties"));
+    }
+    v
+}
+
+/// One proposal in full: the exact action, its sources (ids only), the current node it touches and,
+/// once applied, the before and after of every node edit it made.
+pub fn proposal(store: &Store, args: &Value) -> Result<Value, String> {
+    let args = args.as_object().ok_or("invalid arguments")?;
+    if args.keys().any(|k| k != "id") {
+        return Err("unexpected argument".into());
+    }
+    let id = id_arg(args)?;
+    let mut shown = crate::curate::show(store, id).map_err(|e| {
+        if e == "proposal not found" {
+            e
+        } else {
+            "Cannot read the local store.".to_string()
+        }
+    })?;
+    let stored = store
+        .with_db(|db| memb_curator::ledger::get(db, id))
+        .ok()
+        .flatten();
+    let mut edits = Vec::new();
+    if let Some(p) = stored {
+        for rev in p.revisions.iter().take(20) {
+            if let Ok(Some(r)) = store.revision(*rev) {
+                edits.push(serde_json::json!({
+                    "revision": r.rev_id, "op": r.op, "node": r.node_id, "ts_ms": r.ts_ms,
+                    "before": r.before.as_ref().map(node_image),
+                    "after": r.after.as_ref().map(node_image),
+                }));
+            }
+        }
+    }
+    shown["edits"] = Value::Array(edits);
+    Ok(shown)
+}
+
+/// One curator run, read from its event log: what the agent called, what was refused, which
+/// proposals it queued and which chunks it set aside. The log holds tool names, ids and fixed
+/// sentences, never chunk text.
+pub fn run(store: &Store, args: &Value) -> Result<Value, String> {
+    let args = args.as_object().ok_or("invalid arguments")?;
+    if args.keys().any(|k| k != "id") {
+        return Err("unexpected argument".into());
+    }
+    let id = args
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| s.len() <= 64 && s.starts_with('r') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .ok_or("invalid run id")?;
+    let path = store.root().join("logs").join("curator-runs").join(format!("{id}.jsonl"));
+    match std::fs::metadata(&path) {
+        Ok(m) if m.is_file() && m.len() <= 2 * 1024 * 1024 => {}
+        _ => return Err("no log of that run".into()),
+    }
+    let text = std::fs::read_to_string(&path).map_err(|_| "no log of that run".to_string())?;
+    let outcome = memb_curator::agentic::Outcome::read(&text);
+    let keep = ["ts_ms", "tool", "ok", "error", "proposal", "kind", "chunks", "after", "withdrawn", "reason", "remark"];
+    let events: Vec<Value> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .take(400)
+        .map(|v| {
+            let mut o = serde_json::Map::new();
+            for k in keep {
+                if let Some(x) = v.get(k) {
+                    o.insert(k.to_string(), x.clone());
+                }
+            }
+            Value::Object(o)
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "run": id,
+        "events": events,
+        "summary": {
+            "tool_calls": outcome.tool_calls, "tools": outcome.tools, "tool_errors": outcome.tool_errors,
+            "first_errors": outcome.first_errors, "proposals": outcome.proposals, "withdrawn": outcome.withdrawn,
+            "deferred": outcome.deferred, "cited_chunks": outcome.cited.len(), "finished": outcome.finished,
+        },
+    }))
+}
+
 /// What the captured sessions hold (`memb_scroll::evidence_overview`): counts, times and states,
 /// never any conversation text. Reading a chunk stays with `memb chunk read`.
 pub fn evidence(store: &Store, args: &Value) -> Result<Value, String> {
@@ -270,6 +430,39 @@ mod tests {
         assert!(second["next"].is_null());
         let search = snapshot(&store, &json!({"query":"Node 12"})).unwrap();
         assert_eq!(search["nodes"][0]["id"], "13");
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_run_log_is_read_whole_and_only_by_a_plain_run_id() {
+        let root = std::env::temp_dir().join(format!(
+            "memb-viewer-run-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let store = Store::open(&root).unwrap();
+        let dir = root.join("logs").join("curator-runs");
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = [
+            r#"{"ts_ms":1,"tool":"curator_packets","ok":true}"#,
+            r#"{"ts_ms":2,"tool":"propose","ok":true,"proposal":7,"kind":"KNOWLEDGE_UPSERT","chunks":["chk_a_0000"],"secret_field":"left out"}"#,
+            r#"{"ts_ms":3,"tool":"scroll_chunk_read","ok":false,"error":"the chunk holds something that looks like a credential; it is not shown"}"#,
+            r#"{"ts_ms":4,"tool":"finish","ok":true}"#,
+        ]
+        .join("\n");
+        std::fs::write(dir.join("r1-0-abcd1234.jsonl"), log).unwrap();
+        let got = run(&store, &json!({"id":"r1-0-abcd1234"})).unwrap();
+        assert_eq!(got["events"].as_array().unwrap().len(), 4);
+        assert!(got["events"][1].get("secret_field").is_none(), "only known fields are passed on");
+        assert_eq!(got["summary"]["tool_calls"], 4);
+        assert_eq!(got["summary"]["tool_errors"], 1);
+        assert_eq!(got["summary"]["proposals"], json!([7]));
+        assert_eq!(got["summary"]["finished"], true);
+        for bad in ["../x", "r1/..", "x1", "r1-0-missing0", ""] {
+            assert!(run(&store, &json!({"id":bad})).is_err(), "{bad}");
+        }
+        assert!(run(&store, &json!({})).is_err() && run(&store, &json!({"id":"r1","x":"y"})).is_err());
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }

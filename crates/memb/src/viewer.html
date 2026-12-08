@@ -118,6 +118,12 @@ pre{margin:10px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.55
 .strip{display:flex;gap:3px;flex-wrap:wrap;margin:5px 0 4px}.sq{display:block;width:11px;height:11px;border-radius:3px;background:var(--c-other)}.sq.waiting{background:var(--warn)}.sq.staged{background:var(--info)}.sq.curated{background:var(--ok)}
 .hrow{display:grid;grid-template-columns:18px 170px 1fr;gap:10px;align-items:baseline;padding:7px 0;border-top:1px solid var(--line);font-size:13px}.hrow:first-of-type{border-top:0}.hrow .hd{color:var(--muted);overflow-wrap:anywhere}
 @media(max-width:700px){.hrow{grid-template-columns:18px 1fr}.hrow .hd{grid-column:2}}
+.chips button[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 28%,transparent)}.chips button{padding:2px 10px;border-radius:99px;font-size:12px}
+.rowbtn{cursor:pointer;border-radius:8px}.rowbtn:hover,.rowbtn:focus-visible{background:var(--surface2)}
+.dt{display:grid;grid-template-columns:84px 1fr 1fr;gap:6px 10px;font-size:12.5px;margin-top:8px}.dt .hd2{color:var(--muted);font-size:12px}.dt .c{padding:4px 7px;border-radius:6px;background:var(--surface2);overflow-wrap:anywhere;white-space:pre-wrap}.dt .c.chg{background:color-mix(in srgb,var(--warn) 20%,var(--surface2))}
+.score{height:5px;border-radius:3px;background:var(--line);overflow:hidden;margin:5px 0 3px;max-width:220px}.score i{display:block;height:100%;background:var(--accent)}
+.badge{display:inline-block;padding:1px 8px;border-radius:99px;font-size:11.5px;background:var(--surface2);border:1px solid var(--line);margin-left:6px}
+.ask{color:var(--accent);font-weight:600}
 .fm summary{cursor:pointer;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.fm small{color:var(--muted)}
 @media(min-width:1100px){.top{position:sticky;top:0}}
 @media(max-width:1099px){.pills{flex:1 1 100%;order:9}}
@@ -129,7 +135,7 @@ pre{margin:10px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.55
 <header class="top">
 <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="9" r="5" fill="var(--c-topic)"/><circle cx="8" cy="22" r="4" fill="var(--c-fact)"/><circle cx="24" cy="22" r="4" fill="var(--c-claim)"/><path d="M16 9 8 22M16 9l8 13" stroke="var(--edge)" stroke-width="1.6" fill="none"/></svg>memberBerries</div>
 <div class="pills" id="pills" aria-label="Status"></div>
-<div class="search"><input id="q" type="search" maxlength="512" placeholder="Find a node…" aria-label="Find a node" autocomplete="off"><div class="results" id="results" hidden role="listbox"></div></div>
+<div class="search"><input id="q" type="search" maxlength="512" placeholder="Find a node (Shift+Enter asks memb)" aria-label="Find a node" autocomplete="off"><div class="results" id="results" hidden role="listbox"></div></div>
 <button id="refresh" type="button">Refresh</button><span class="updated" id="updated" role="status" aria-live="polite">Connecting…</span>
 </header>
 <main>
@@ -142,6 +148,7 @@ pre{margin:10px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.55
 <div class="controls"><button id="zin" type="button" aria-label="Zoom in">+</button><button id="zout" type="button" aria-label="Zoom out">−</button><button id="fit" type="button">Fit</button><button id="settle" type="button" aria-pressed="false">Shake</button><label class="chk"><input type="checkbox" id="retired">Retired</label></div>
 <aside class="drawer" id="drawer" aria-label="Node details"></aside>
 </section>
+<div id="searchpanel" hidden><div class="band"><h2 id="sr-title">Search</h2><span id="sr-sub"></span></div><div class="cards" id="sr"></div></div>
 <div class="band"><h2 id="pk-title">Pocket</h2><span id="pk-sub"></span></div>
 <div class="cards" id="pocketinfo"></div>
 <div class="band"><h2>Forms</h2><span>what an agent writes against; open one for its fields and edge rules</span></div>
@@ -152,6 +159,9 @@ pre{margin:10px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.55
 <div id="waiting"></div>
 <div class="band"><h2>Activity</h2><span>latest curator work and node versions</span></div>
 <div class="cards" id="activity"></div>
+<div class="band"><h2>Curator</h2><span id="cu-sub">runs and proposals; open one to see what happened</span></div>
+<div class="cards" id="curator"></div>
+<div class="cards" id="cu-detail"></div>
 <div class="band"><h2>Evidence</h2><span id="ev-sub">captured sessions and what became of them</span></div>
 <div class="cards" id="evidence"></div>
 <div class="band"><h2>Health</h2><span id="hl-sub"></span></div>
@@ -352,10 +362,12 @@ const q=$('q'),results=$('results');let rsel=0;
 function runSearch(){const t=q.value.trim().toLowerCase();if(!t){G.match=null;results.hidden=true;G.dirty=true;return;}
   const hits=G.nodes.filter(n=>visible(n)&&((n.title+' '+n.desc).toLowerCase().includes(t)));G.match=new Set(hits.map(n=>n.id));G.dirty=true;rsel=0;
   results.replaceChildren(...(hits.length?hits.slice(0,8).map((n,i)=>{const b=h('button',{type:'button',role:'option','aria-selected':String(i===0)},swatch(n.form),h('span',{},n.title||'Untitled node'));b.addEventListener('click',()=>{results.hidden=true;select(n.id);});return b;}):[h('div',{class:'none'},'No node matches.')]));
+  const ask=h('button',{type:'button',class:'ask',role:'option','aria-selected':'false'},'Ask memb to search “'+q.value.trim()+'”  (Shift+Enter)');
+  ask.addEventListener('click',()=>{results.hidden=true;askMemb(q.value.trim());});results.append(ask);
   results.hidden=false;}
 q.addEventListener('input',runSearch);
 q.addEventListener('keydown',e=>{const items=[...results.querySelectorAll('button')];if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();rsel=(rsel+(e.key==='ArrowDown'?1:-1)+items.length)%Math.max(1,items.length);items.forEach((b,i)=>b.setAttribute('aria-selected',String(i===rsel)));}
-  else if(e.key==='Enter'&&items[rsel]){items[rsel].click();}else if(e.key==='Escape'){q.value='';runSearch();q.blur();}});
+  else if(e.key==='Enter'&&e.shiftKey&&q.value.trim()){results.hidden=true;askMemb(q.value.trim());}else if(e.key==='Enter'&&items[rsel]){items[rsel].click();}else if(e.key==='Escape'){q.value='';runSearch();q.blur();}});
 document.addEventListener('click',e=>{if(!e.target.closest('.search'))results.hidden=true;});
 document.addEventListener('keydown',e=>{if(e.key==='/'&&document.activeElement!==q&&!(document.activeElement&&document.activeElement.tagName==='INPUT')){e.preventDefault();q.focus();}if(e.key==='Escape'&&document.activeElement===document.body)select(null);});
 
@@ -466,7 +478,7 @@ function renderPocketInfo(p){
   if(sh){
     cards.push(card('Shape',h('small',{},'Edge labels in use'),sh.labels.length?chips(sh.labels.map(l=>l.label+' ×'+num(l.count))):h('div',{class:'none'},'No edges yet.'),
       h('small',{},'Arrows'),sh.arrows.length?h('ul',{class:'ftree'},...sh.arrows.map(a=>h('li',{},a.from+' —'+a.label+'→ '+a.to+' ×'+num(a.count)))):h('div',{class:'none'},'None.'),
-      h('small',{},'Properties'),sh.properties.length?h('ul',{class:'ftree'},...sh.properties.map(x=>h('li',{},h('b',{},x.key),' · '+num(x.nodes)+' nodes · '+(x.types||[]).join(', ')))):h('div',{class:'none'},'None.')));
+      h('small',{},'Properties'),sh.properties.length?h('ul',{class:'ftree'},...sh.properties.map(x=>h('li',{},h('b',{},x.key),' · '+num(x.nodes)+' nodes · '+Object.entries(x.types||{}).map(([k,v])=>k+' ×'+num(v)).join(', ')))):h('div',{class:'none'},'None.')));
     const anchors=(list)=>list.length?h('ul',{class:'ftree'},...list.map(a=>{const li=h('li',{},h('b',{},a.title),' · '+a.form+' · '+a.in+' in, '+a.out+' out');li.style.setProperty('cursor','pointer');li.addEventListener('click',()=>{select(String(a.id));});return li;})):h('div',{class:'none'},'None.');
     cards.push(card('Roots and hubs',h('small',{},'Roots (point at nothing)'),anchors(sh.roots||[]),h('small',{},'Hubs (most connected)'),anchors(sh.hubs||[])));}
   $('pocketinfo').replaceChildren(...cards);
@@ -512,6 +524,83 @@ function renderHealth(d){
   const c=card('Checks (the same as memb doctor, without any path)',...list.map(x=>h('div',{class:'hrow'},h('span',{class:'dot '+({ok:'ok',info:'info',warn:'warn',fail:'bad'}[x.status])}),h('b',{},x.name),h('span',{class:'hd'},x.detail))));
   c.style.setProperty('grid-column','1/-1');$('health').replaceChildren(c);
 }
+/* ======================================================
+   MEMB SEARCH AND THE CURATOR'S RECORDS
+   ====================================================== */
+const CU={status:'all'};
+const enc=encodeURIComponent;
+function shortRun(id){id=String(id);return id.length>16?id.slice(0,16)+'…':id;}
+function shortChunk(id){id=String(id);return id.length>28?'…'+id.slice(-24):id;}
+function btn(text,fn){const b=h('button',{type:'button'},text);b.addEventListener('click',fn);return b;}
+function clickable(li,fn){li.addEventListener('click',fn);li.addEventListener('keydown',e=>{if(e.key==='Enter')fn();});return li;}
+function jump(id){const n=G.byId.get(String(id));if(n){$('hero').scrollIntoView({block:'start'});select(n.id);}}
+async function askMemb(text){
+  const box=$('searchpanel');box.hidden=false;$('sr-title').textContent='Search: '+text;$('sr-sub').textContent='asking memb…';
+  try{renderSearch(await api('search?query='+enc(text)+(P.id!=='memory'?'&pocket='+enc(P.id):'')));}
+  catch(e){$('sr-sub').textContent=e.message||String(e);$('sr').replaceChildren();}
+  box.scrollIntoView({behavior:RM?'auto':'smooth',block:'start'});
+}
+function renderSearch(d){
+  $('sr-sub').textContent=d.summary||'';
+  G.match=new Set([...d.hits,...d.related].map(x=>String(x.id)));G.dirty=true;
+  const warn=(d.notices||[]).map(t=>h('div',{class:'chips'},h('span',{},'Partial · '+t)));
+  const hits=d.hits.length?h('ul',{class:'tl'},...d.hits.map(x=>{
+    const fill=h('i',{}),bar=h('div',{class:'score'},fill);fill.style.setProperty('width',Math.round(x.score*100)+'%');
+    return clickable(h('li',{class:'rowbtn',tabindex:'0'},swatch(x.form),h('b',{},' '+(x.title||'Untitled node')),h('span',{class:'badge'},x.match),h('span',{class:'badge'},'#'+x.id),bar,h('small',{},x.desc),
+      ...(x.edges||[]).map(e=>h('small',{},(e.dir==='in'?'← ':e.dir==='both'?'↔ ':'→ ')+e.label+' '+e.title)),
+      x.edges_more?h('small',{},'+'+x.edges_more+' more edges'):null),()=>jump(x.id));}))
+    :h('div',{class:'none'},'No node matched.');
+  const rel=d.related.length?h('ul',{class:'tl'},...d.related.map(x=>clickable(h('li',{class:'rowbtn',tabindex:'0'},swatch(x.form),h('b',{},' '+(x.title||'Untitled node')),
+      x.via?h('small',{},'through #'+x.via.id+' · '+x.via.label+' '+(x.via.dir==='in'?'←':x.via.dir==='both'?'↔':'→')):null),()=>jump(x.id)))):h('div',{class:'none'},'Nothing related through edges.');
+  $('sr').replaceChildren(card('How memb answers',...warn,h('small',{},'Score is relative to the best direct hit. Match says how it was found: keyword, meaning or both. Click a hit to open it in the graph.'),hits),card('Related through edges',rel));
+}
+function renderCurator(m,props){
+  const runs=(m.runs||[]).filter(r=>r.run).slice(0,12);
+  const runCard=card('Runs',runs.length?h('ul',{class:'tl'},...runs.map(r=>clickable(h('li',{class:'rowbtn',tabindex:'0'},[r.program,r.model].filter(Boolean).join(' ')+' · '+prettyTimes(r.terminal||r.outcome||''),
+    h('small',{},when(r.time_utc)+' · '+dur(r.duration_ms)+' · '+(r.tool_calls??0)+' tool calls · '+(r.proposals??0)+' proposals')),()=>showRun(r.run)))):h('div',{class:'none'},'No agent runs with a log yet.'));
+  const by={};for(const p of props)by[p.status]=(by[p.status]||0)+1;
+  const row=h('div',{class:'chips'},...['all',...Object.keys(by).sort()].map(st=>{const b=btn(st+' '+(st==='all'?props.length:by[st]),()=>{CU.status=st;renderCurator(m,props);});b.setAttribute('aria-pressed',String(CU.status===st));return b;}));
+  const shown=props.filter(p=>CU.status==='all'||p.status===CU.status).slice(0,40);
+  const list=shown.length?h('ul',{class:'tl'},...shown.map(p=>clickable(h('li',{class:'rowbtn',tabindex:'0'},'#'+p.id+' '+p.action+' · '+p.status+(p.applied_node?' → node '+p.applied_node:''),
+    h('small',{},ago(p.created_ms)+' · '+p.sources+' source chunk(s)'+(p.run?' · run '+shortRun(p.run):''))),()=>showProposal(p.id)))):h('div',{class:'none'},'No proposals.');
+  $('curator').replaceChildren(runCard,card('Proposals',row,list));
+  $('cu-sub').textContent=num(props.length)+' proposals · '+runs.length+' runs with a log';
+}
+function nodeVal(o,f){const v=o[f];if(v===undefined||v===null)return '';
+  if(f==='edges')return v.map(x=>(x.dir==='in'?'← ':x.dir==='both'?'↔ ':'→ ')+x.label+' #'+x.to).join('\n');
+  return typeof v==='object'?JSON.stringify(v,null,1):String(v);}
+function editDiff(e){
+  const b=e.before||{},a=e.after||{},rows=[h('div',{class:'hd2'},''),h('div',{class:'hd2'},'Before'),h('div',{class:'hd2'},'After')];
+  for(const f of ['title','desc','status','edges','properties']){const x=nodeVal(b,f),y=nodeVal(a,f);if(x===''&&y==='')continue;const c='c'+(x!==y?' chg':'');rows.push(h('div',{class:'hd2'},f),h('div',{class:c},x||'—'),h('div',{class:c},y||'—'));}
+  return h('div',{},h('b',{},e.op+' · node #'+e.node),h('small',{},' '+when(e.ts_ms)+' · revision '+e.revision),h('div',{class:'dt'},...rows));
+}
+async function showProposal(id){
+  const box=$('cu-detail');box.replaceChildren(card('Proposal #'+id,h('div',{class:'none'},'Loading…')));
+  try{
+    const d=await api('proposal?id='+enc(id)),p=d.proposal;
+    const parts=[card('Proposal #'+p.id,kv([['Status',p.status],['Action',p.action],['Created',when(p.created_ms)+' ('+ago(p.created_ms)+')'],['Applied as node',p.applied_node],['Sources',num(p.sources)+' chunk(s)']]),
+      p.run&&String(p.run).startsWith('r')?h('div',{class:'chips'},btn('Open run '+shortRun(p.run),()=>showRun(p.run))):null,
+      h('small',{},'Source chunks (read one with memb chunk read)'),chips((d.sources||[]).slice(0,12).map(s=>shortChunk(s.chunk_id)))),
+      card('What it proposes',tree(d.action||{},0))];
+    if(d.edits&&d.edits.length)parts.push(card('What it changed',...d.edits.map(editDiff)));
+    else if(d.current_node)parts.push(card('The node it touches now',tree(d.current_node,0)));
+    box.replaceChildren(...parts);box.scrollIntoView({behavior:RM?'auto':'smooth',block:'nearest'});
+  }catch(e){box.replaceChildren(card('Proposal #'+id,h('div',{class:'none'},e.message||String(e))));}
+}
+function evDetail(ev){const t=[];if(ev.proposal!==undefined)t.push('proposal #'+ev.proposal);if(ev.kind)t.push(ev.kind);if(Array.isArray(ev.chunks))t.push(ev.chunks.length+' chunk(s)');
+  if(ev.reason)t.push(ev.reason);if(ev.remark)t.push(ev.remark);if(ev.error)t.push(ev.error);return t.length?' · '+t.join(' · '):'';}
+async function showRun(id){
+  const box=$('cu-detail');box.replaceChildren(card('Run',h('div',{class:'none'},'Loading…')));
+  try{
+    const d=await api('run?id='+enc(id)),s=d.summary,tools=Object.entries(s.tools||{}).map(([k,v])=>k+' ×'+v).join(', ');
+    const head=card('Run '+shortRun(id),kv([['Tool calls',num(s.tool_calls)+(tools?' ('+tools+')':'')],['Refused',s.tool_errors],['Finished',s.finished?'yes':'no'],['Chunks cited',num(s.cited_chunks)],['Withdrawn',(s.withdrawn||[]).map(i=>'#'+i).join(', ')]]),
+      (s.proposals||[]).length?h('small',{},'Proposals queued'):null,(s.proposals||[]).length?h('div',{class:'chips'},...s.proposals.map(i=>btn('#'+i,()=>showProposal(i)))):null,
+      (s.first_errors||[]).length?h('small',{},'First refusals'):null,...(s.first_errors||[]).map(t=>h('div',{class:'none'},t)),
+      Object.keys(s.deferred||{}).length?h('small',{},'Set aside'):null,...Object.entries(s.deferred||{}).map(([c,r])=>h('div',{class:'none'},shortChunk(c)+' · '+r)));
+    const tl=card('Timeline',d.events.length?h('ul',{class:'tl'},...d.events.map(ev=>h('li',{},(ev.ok===false?'✕ ':'✓ ')+ev.tool,h('small',{},new Date(ev.ts_ms).toLocaleTimeString()+evDetail(ev))))):h('div',{class:'none'},'The log is empty.'));
+    box.replaceChildren(head,tl);box.scrollIntoView({behavior:RM?'auto':'smooth',block:'nearest'});
+  }catch(e){box.replaceChildren(card('Run',h('div',{class:'none'},e.message||String(e))));}
+}
 $('retired').addEventListener('change',e=>{P.retired=e.target.checked;resetGraph();load();});
 
 let timer=null,loading=false;
@@ -521,11 +610,11 @@ async function load(){
     const pk=await api('pockets');P.pockets=pk.pockets;
     let cur=P.pockets.find(p=>p.id===P.id);if(!cur){P.id='memory';resetGraph();cur=P.pockets[0];}
     const on=cur.state==='on',mem=P.id==='memory';
-    const[g,m,info,forms,ev]=await Promise.all([on?api(gq()):Promise.resolve({nodes:[]}),mem?api('monitor'):Promise.resolve(null),api('pockets?id='+encodeURIComponent(P.id)),api('forms'),mem?api('evidence'):Promise.resolve(null)]);
+    const[g,m,info,forms,ev,pr]=await Promise.all([on?api(gq()):Promise.resolve({nodes:[]}),mem?api('monitor'):Promise.resolve(null),api('pockets?id='+encodeURIComponent(P.id)),api('forms'),mem?api('evidence'):Promise.resolve(null),mem?api('proposals'):Promise.resolve(null)]);
     if(ev)renderEvidence(ev);if(mem)api('health').then(renderHealth).catch(()=>{});
     $('memonly').hidden=!mem;renderPockets(pk.trashed);renderPocketInfo(info.pocket);renderForms(forms.forms);
     readPalette();mergeGraph(g);renderLegend();if(G.sel)select(G.sel);
-    if(m){G.monitorVersions=m.versions.recent;pills(m);renderPulse(m);}else{G.monitorVersions=[];$('pills').replaceChildren(h('span',{class:'pill'},stateText(cur)));}
+    if(m){G.monitorVersions=m.versions.recent;pills(m);renderPulse(m);if(pr)renderCurator(m,pr.proposals);}else{G.monitorVersions=[];$('pills').replaceChildren(h('span',{class:'pill'},stateText(cur)));}
     if(!on)$('empty').replaceChildren(h('strong',{},'This pocket is '+cur.state),h('span',{},cur.off_reason||'Its nodes are not read.')),$('empty').hidden=false;
     $('updated').textContent='Updated '+fmtDate.format(Date.now());st.className='status';st.textContent='Refreshes every 30 seconds while this tab is open.';
   }catch(e){st.className='status error';st.textContent=e.message||String(e);$('updated').textContent='Not connected';$('empty').hidden=G.nodes.length>0;}

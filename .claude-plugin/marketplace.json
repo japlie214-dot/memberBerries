@@ -1,0 +1,19 @@
+{
+  "name": "memberberries",
+  "description": "memberBerries: a local memory graph shared across assistants.",
+  "owner": {
+    "name": "japlie214-dot"
+  },
+  "plugins": [
+    {
+      "name": "memb",
+      "description": "Unified local memory graph with a read-only web inspector. Requires access to the Windows runtime.",
+      "version": "0.40.0",
+      "source": {
+        "source": "archive",
+        "url": "https://github.com/japlie214-dot/memberBerries/releases/download/v0.40.0/memb-0.40.0.zip",
+        "sha256": "638a0b4e720c10905613e7d3f0206fd7ae6e2124d21479e19a8587353f5dbf1e"
+      }
+    }
+  ]
+}

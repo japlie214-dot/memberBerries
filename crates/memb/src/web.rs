@@ -169,7 +169,7 @@ fn args(query: &str) -> Result<Value, &'static str> {
             let name = decode(name)?;
             if !matches!(
                 name.as_str(),
-                "after" | "query" | "pocket" | "retired" | "id" | "form"
+                "after" | "query" | "pocket" | "retired" | "id" | "form" | "status"
             ) {
                 return Err("unexpected query parameter");
             }
@@ -244,7 +244,8 @@ fn handle(
             respond(stream, "200 OK", HTML, page.as_bytes(), &policy)
         }
         "/api/snapshot" | "/api/graph" | "/api/monitor" | "/api/pockets" | "/api/forms"
-        | "/api/evidence" | "/api/health" => {
+        | "/api/evidence" | "/api/health" | "/api/search" | "/api/proposals" | "/api/proposal"
+        | "/api/run" => {
             if request.header("x-memb-viewer") != Some(access_key) {
                 return reject(stream, "403 Forbidden");
             }
@@ -252,6 +253,10 @@ fn handle(
                 "/api/graph" => viewer::graph(store, sw, &args),
                 "/api/pockets" => viewer::pockets(store, sw, &args),
                 "/api/forms" => viewer::forms(store, sw, &args),
+                "/api/search" => viewer::search(store, sw, &args),
+                "/api/proposals" => viewer::proposals(store, &args),
+                "/api/proposal" => viewer::proposal(store, &args),
+                "/api/run" => viewer::run(store, &args),
                 "/api/evidence" => viewer::evidence(store, &args),
                 "/api/health" => viewer::health(store, &args),
                 "/api/monitor" => monitor::snapshot(store).map_err(String::from),
@@ -430,6 +435,28 @@ mod tests {
         assert!(one.contains("\"definition\"") && one.contains("\"instruction\""));
         assert!(!one.contains("\"template\""), "the template is not sent: {one}");
         assert!(!one.contains("memb-web-test-"), "no folder name in a form");
+
+        // Search and the curator's records: 403 without the key; refusals for bad input.
+        for path in ["/api/search?query=x", "/api/proposals", "/api/proposal?id=1", "/api/run?id=r1"] {
+            assert!(exchange(path, "").starts_with("HTTP/1.1 403 Forbidden\r\n"), "{path}");
+        }
+        let hdr = "X-Memb-Viewer: 1\r\n";
+        assert!(exchange("/api/search", hdr).starts_with("HTTP/1.1 400 Bad Request\r\n"), "a query is required");
+        assert!(exchange("/api/search?query=x&pocket=nope", hdr).starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        let found = exchange("/api/search?query=Orchard", hdr);
+        assert!(found.starts_with("HTTP/1.1 200 OK\r\n"), "{found}");
+        assert!(found.contains("\"hits\"") && found.contains("\"summary\""), "{found}");
+        assert!(exchange("/api/search?query=Soup&pocket=orchard", hdr).starts_with("HTTP/1.1 200 OK\r\n"));
+        let list = exchange("/api/proposals", hdr);
+        assert!(list.starts_with("HTTP/1.1 200 OK\r\n") && list.contains("\"proposals\":[]"), "{list}");
+        assert!(exchange("/api/proposals?status=bogus", hdr).starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        assert!(exchange("/api/proposals?status=pending", hdr).starts_with("HTTP/1.1 200 OK\r\n"));
+        let missing = exchange("/api/proposal?id=999", hdr);
+        assert!(missing.starts_with("HTTP/1.1 400 Bad Request\r\n") && missing.contains("proposal not found"), "{missing}");
+        assert!(exchange("/api/proposal?id=abc", hdr).starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        for bad in ["/api/run?id=..%5Cmemory", "/api/run?id=x1", "/api/run?id=r1-0-aaaaaaaa", "/api/run"] {
+            assert!(exchange(bad, hdr).starts_with("HTTP/1.1 400 Bad Request\r\n"), "{bad}");
+        }
 
         // Evidence and health: counts and states only, no path, no conversation text.
         for path in ["/api/evidence", "/api/health"] {

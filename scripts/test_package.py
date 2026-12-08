@@ -1,0 +1,81 @@
+"""The release checks of scripts/package.py: the tag, plugin.json and marketplace.json must agree.
+
+    python -I -m unittest discover -s scripts -p "test_package.py"
+"""
+import copy
+import importlib.util
+import json
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("package", HERE / "package.py")
+package = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(package)
+
+SHA = "a" * 64
+
+
+class MarketplaceChecks(unittest.TestCase):
+    def setUp(self):
+        self.version = package.workspace_version()
+        self.doc = package.marketplace_doc(self.version, SHA)
+
+    def refuses(self, doc, text, **kwargs):
+        with self.assertRaises(ValueError) as caught:
+            package.verify_marketplace(doc, self.version, **kwargs)
+        self.assertIn(text, str(caught.exception))
+
+    def test_a_consistent_release_passes(self):
+        package.verify_marketplace(self.doc, self.version, tag=f"v{self.version}", sha256=SHA)
+
+    def test_the_entry_takes_its_version_from_the_plugin_manifest(self):
+        manifest = json.loads(package.COWORK_MANIFEST.read_text(encoding="utf-8"))
+        self.assertEqual(self.doc["plugins"][0]["version"], manifest["version"])
+        self.assertEqual(manifest["version"], self.version)
+
+    def test_a_wrong_tag_fails(self):
+        for tag in ("v0.0.1", self.version, f"V{self.version}", f"v{self.version}-rc1"):
+            self.refuses(self.doc, "release tag", tag=tag)
+
+    def test_an_edited_marketplace_version_fails(self):
+        doc = copy.deepcopy(self.doc)
+        doc["plugins"][0]["version"] = "0.0.1"
+        self.refuses(doc, "marketplace entry version")
+
+    def test_a_url_for_another_version_fails(self):
+        doc = copy.deepcopy(self.doc)
+        doc["plugins"][0]["source"]["url"] = package.release_url("0.0.1")
+        self.refuses(doc, "marketplace entry url")
+
+    def test_a_bad_sha_shape_fails(self):
+        for bad in ("", "abc", "A" * 64, "g" * 64, "a" * 63, None):
+            doc = copy.deepcopy(self.doc)
+            doc["plugins"][0]["source"]["sha256"] = bad
+            self.refuses(doc, "sha256")
+
+    def test_a_sha_that_is_not_the_built_zip_fails(self):
+        self.refuses(self.doc, "does not match the zip", sha256="b" * 64)
+
+    def test_a_renamed_marketplace_or_plugin_fails(self):
+        doc = copy.deepcopy(self.doc)
+        doc["name"] = "other"
+        self.refuses(doc, "marketplace name")
+        doc = copy.deepcopy(self.doc)
+        doc["plugins"][0]["name"] = "other"
+        self.refuses(doc, "entry name")
+
+    def test_the_source_must_be_an_archive(self):
+        doc = copy.deepcopy(self.doc)
+        doc["plugins"][0]["source"] = "./plugins/memb"
+        self.refuses(doc, "archive source")
+
+
+class CommittedFile(unittest.TestCase):
+    def test_the_committed_marketplace_file_is_sound(self):
+        self.assertTrue(package.MARKETPLACE_FILE.is_file(), "run the release build once to create it")
+        package.check_committed()
+
+
+if __name__ == "__main__":
+    unittest.main()
