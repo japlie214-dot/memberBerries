@@ -72,7 +72,11 @@ pub fn forms(store: &Store, sw: &Switches, args: &Value) -> Result<Value, String
 
 /// The custom pocket named by `pocket`, opened; `None` for the Memory Pocket (the store itself). A
 /// pocket the owner switched off is not opened.
-fn open_pocket_of(store: &Store, sw: &Switches, pocket: Option<&str>) -> Result<Option<Store>, String> {
+fn open_pocket_of(
+    store: &Store,
+    sw: &Switches,
+    pocket: Option<&str>,
+) -> Result<Option<Store>, String> {
     let Some(id) = pocket.filter(|p| *p != MEMORY_POCKET) else {
         return Ok(None);
     };
@@ -93,7 +97,10 @@ fn open_pocket_of(store: &Store, sw: &Switches, pocket: Option<&str>) -> Result<
 /// answer is partial), for the Memory Pocket or one pocket.
 pub fn search(store: &Store, sw: &Switches, args: &Value) -> Result<Value, String> {
     let args = args.as_object().ok_or("invalid arguments")?;
-    if args.keys().any(|k| !matches!(k.as_str(), "query" | "pocket")) {
+    if args
+        .keys()
+        .any(|k| !matches!(k.as_str(), "query" | "pocket"))
+    {
         return Err("unexpected argument".into());
     }
     if sw.is_all_off() {
@@ -133,10 +140,14 @@ pub fn proposals(store: &Store, args: &Value) -> Result<Value, String> {
         None => None,
         Some(s) => Some(
             serde_json::from_value::<memb_curator::ledger::Status>(Value::String(s.to_string()))
-                .map_err(|_| "status is pending, applying, applied, rejected, expired or rolledback".to_string())?,
+                .map_err(|_| {
+                    "status is pending, applying, applied, rejected, expired or rolledback"
+                        .to_string()
+                })?,
         ),
     };
-    let rows = crate::curate::list(store, status, 200).map_err(|_| "Cannot read the local store.".to_string())?;
+    let rows = crate::curate::list(store, status, 200)
+        .map_err(|_| "Cannot read the local store.".to_string())?;
     Ok(serde_json::json!({"proposals": rows}))
 }
 
@@ -144,7 +155,12 @@ pub fn proposals(store: &Store, args: &Value) -> Result<Value, String> {
 fn node_image(node: &memb_core::Node) -> Value {
     let mut v = serde_json::to_value(node).unwrap_or(Value::Null);
     if let Some(o) = v.as_object_mut() {
-        o.retain(|k, _| matches!(k.as_str(), "title" | "desc" | "form" | "status" | "edges" | "properties"));
+        o.retain(|k, _| {
+            matches!(
+                k.as_str(),
+                "title" | "desc" | "form" | "status" | "edges" | "properties"
+            )
+        });
     }
     v
 }
@@ -195,16 +211,36 @@ pub fn run(store: &Store, args: &Value) -> Result<Value, String> {
     let id = args
         .get("id")
         .and_then(Value::as_str)
-        .filter(|s| s.len() <= 64 && s.starts_with('r') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .filter(|s| {
+            s.len() <= 64
+                && s.starts_with('r')
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
         .ok_or("invalid run id")?;
-    let path = store.root().join("logs").join("curator-runs").join(format!("{id}.jsonl"));
+    let path = store
+        .root()
+        .join("logs")
+        .join("curator-runs")
+        .join(format!("{id}.jsonl"));
     match std::fs::metadata(&path) {
         Ok(m) if m.is_file() && m.len() <= 2 * 1024 * 1024 => {}
         _ => return Err("no log of that run".into()),
     }
     let text = std::fs::read_to_string(&path).map_err(|_| "no log of that run".to_string())?;
     let outcome = memb_curator::agentic::Outcome::read(&text);
-    let keep = ["ts_ms", "tool", "ok", "error", "proposal", "kind", "chunks", "after", "withdrawn", "reason", "remark"];
+    let keep = [
+        "ts_ms",
+        "tool",
+        "ok",
+        "error",
+        "proposal",
+        "kind",
+        "chunks",
+        "after",
+        "withdrawn",
+        "reason",
+        "remark",
+    ];
     let events: Vec<Value> = text
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
@@ -305,7 +341,11 @@ fn scrub_paths(text: &str, root: &std::path::Path) -> String {
         s = s.replace(&path.replace('\\', "/"), marker);
     }
     let chars: Vec<char> = s.chars().collect();
-    let starts = |i: usize, pat: &str| pat.chars().enumerate().all(|(k, c)| chars.get(i + k) == Some(&c));
+    let starts = |i: usize, pat: &str| {
+        pat.chars()
+            .enumerate()
+            .all(|(k, c)| chars.get(i + k) == Some(&c))
+    };
     let (mut out, mut i) = (String::new(), 0);
     'outer: while i < chars.len() {
         // A marker keeps its own text but takes whatever path continues after it.
@@ -439,7 +479,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!(
             "memb-viewer-run-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         let store = Store::open(&root).unwrap();
         let dir = root.join("logs").join("curator-runs");
@@ -454,7 +497,10 @@ mod tests {
         std::fs::write(dir.join("r1-0-abcd1234.jsonl"), log).unwrap();
         let got = run(&store, &json!({"id":"r1-0-abcd1234"})).unwrap();
         assert_eq!(got["events"].as_array().unwrap().len(), 4);
-        assert!(got["events"][1].get("secret_field").is_none(), "only known fields are passed on");
+        assert!(
+            got["events"][1].get("secret_field").is_none(),
+            "only known fields are passed on"
+        );
         assert_eq!(got["summary"]["tool_calls"], 4);
         assert_eq!(got["summary"]["tool_errors"], 1);
         assert_eq!(got["summary"]["proposals"], json!([7]));
@@ -462,7 +508,9 @@ mod tests {
         for bad in ["../x", "r1/..", "x1", "r1-0-missing0", ""] {
             assert!(run(&store, &json!({"id":bad})).is_err(), "{bad}");
         }
-        assert!(run(&store, &json!({})).is_err() && run(&store, &json!({"id":"r1","x":"y"})).is_err());
+        assert!(
+            run(&store, &json!({})).is_err() && run(&store, &json!({"id":"r1","x":"y"})).is_err()
+        );
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -472,24 +520,46 @@ mod tests {
         let root = std::path::Path::new(r"C:\Users\someone\.memberBerries\data");
         let text = r"memory.redb opens in C:\Users\someone\.memberBerries\data; found at D:\tools\bin\agy.exe, runs E:/x/memb.exe (ok) and C:\Users\someone\.memberBerries\data\memb.log";
         let clean = scrub_paths(text, root);
-        for leak in ["someone", "tools", "agy.exe", "memb.exe", "memb.log", "C:\\", "D:\\", "E:/"] {
+        for leak in [
+            "someone", "tools", "agy.exe", "memb.exe", "memb.log", "C:\\", "D:\\", "E:/",
+        ] {
             assert!(!clean.contains(leak), "{leak} in {clean}");
         }
-        assert!(clean.contains("<data folder>") && clean.contains("<path>"), "{clean}");
-        assert_eq!(scrub_paths("version memb 0.39.0, 3 of 19 nodes", root), "version memb 0.39.0, 3 of 19 nodes");
+        assert!(
+            clean.contains("<data folder>") && clean.contains("<path>"),
+            "{clean}"
+        );
+        assert_eq!(
+            scrub_paths("version memb 0.39.0, 3 of 19 nodes", root),
+            "version memb 0.39.0, 3 of 19 nodes"
+        );
         // A folder name with a space, a bracket, or a network path goes whole; a `;` ends the clause.
         let spaced = r"found at C:\Program Files\nodejs\npx.cmd, then \\server\share\tools\x.exe and D:\My Tools\bin\a.exe; done";
         let clean = scrub_paths(spaced, root);
-        for leak in ["Program", "nodejs", "npx", "server", "share", "tools", "My Tools", "a.exe", "x.exe"] {
+        for leak in [
+            "Program", "nodejs", "npx", "server", "share", "tools", "My Tools", "a.exe", "x.exe",
+        ] {
             assert!(!clean.contains(leak), "{leak} in {clean}");
         }
         assert!(clean.ends_with("; done"), "{clean}");
         for (input, leaks) in [
-            (r"shim for C:\Program Files (x86)\nodejs\npx.cmd (ok); done", vec!["x86", "nodejs", "npx"]),
-            (r"model files present in D:\models\Gemma Model (Quantized Build 2026)", vec!["Gemma", "Quantized", "2026", "models"]),
-            (r"MEMB_GEMMA_MODEL_DIR=D:\models\Gemma Model (Quantized Build 2026) lacks tokenizer.json, next; done", vec!["Gemma", "Quantized", "models"]),
+            (
+                r"shim for C:\Program Files (x86)\nodejs\npx.cmd (ok); done",
+                vec!["x86", "nodejs", "npx"],
+            ),
+            (
+                r"model files present in D:\models\Gemma Model (Quantized Build 2026)",
+                vec!["Gemma", "Quantized", "2026", "models"],
+            ),
+            (
+                r"MEMB_GEMMA_MODEL_DIR=D:\models\Gemma Model (Quantized Build 2026) lacks tokenizer.json, next; done",
+                vec!["Gemma", "Quantized", "models"],
+            ),
             (r"at C:\Program Files (x86)", vec!["x86", "Program"]),
-            (r"found `C:\Tools (old)\a.exe` on PATH", vec!["Tools", "old", "a.exe"]),
+            (
+                r"found `C:\Tools (old)\a.exe` on PATH",
+                vec!["Tools", "old", "a.exe"],
+            ),
             (r"(see D:\a b (c)\d.exe) then", vec!["a b", "d.exe"]),
         ] {
             let got = scrub_paths(input, root);

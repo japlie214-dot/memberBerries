@@ -697,7 +697,7 @@ pub fn evidence_overview(
         Err(redb::TableError::TableDoesNotExist(_)) => {}
         Err(e) => return Err(e.to_string()),
     }
-    sessions.sort_by(|a, b| b.0.cmp(&a.0));
+    sessions.sort_by_key(|s| std::cmp::Reverse(s.0));
     sessions.truncate(max_sessions);
 
     let (mut waiting, mut staged_n, mut curated_n) = (0usize, 0usize, 0usize);
@@ -740,7 +740,7 @@ pub fn evidence_overview(
         Err(e) => return Err(e.to_string()),
     }
     let total = chunks.len();
-    chunks.sort_by(|a, b| b.0.cmp(&a.0));
+    chunks.sort_by_key(|c| std::cmp::Reverse(c.0));
     chunks.truncate(max_chunks);
     Ok(json!({
         "sessions": sessions.into_iter().map(|s| s.1).collect::<Vec<_>>(),
@@ -1125,15 +1125,29 @@ mod tests {
             )
             .unwrap();
         }
-        append_message_with(&db, "cc_b", "cc", Role::User, "one open message".into(), true, &limits)
-            .unwrap();
+        append_message_with(
+            &db,
+            "cc_b",
+            "cc",
+            Role::User,
+            "one open message".into(),
+            true,
+            &limits,
+        )
+        .unwrap();
         let all = evidence_overview(&db, 10, 10).unwrap();
         assert_eq!(all["sessions"].as_array().unwrap().len(), 2);
         let n = all["totals"]["chunks"].as_u64().unwrap();
         assert!(n >= 2, "{all}");
         assert_eq!(all["totals"]["waiting"], n);
-        assert!(all["chunks"][0]["state"] == "waiting" && all["chunks"][0]["messages"].as_u64().unwrap() > 0);
-        assert!(!all.to_string().contains("private words"), "no conversation text");
+        assert!(
+            all["chunks"][0]["state"] == "waiting"
+                && all["chunks"][0]["messages"].as_u64().unwrap() > 0
+        );
+        assert!(
+            !all.to_string().contains("private words"),
+            "no conversation text"
+        );
         assert!(stage_chunk_evidence(&db, "chk_cc_a_0000").unwrap());
         let staged = evidence_overview(&db, 10, 10).unwrap();
         assert_eq!(staged["totals"]["staged"], 1, "{staged}");

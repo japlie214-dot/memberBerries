@@ -855,7 +855,12 @@ fn a_run_with_auto_apply_on_also_decides_proposals_saved_while_it_was_off() {
     let status = |dir: &Dir| -> Vec<String> {
         text(&dir.run(&["proposals"], "").stdout)
             .lines()
-            .map(|l| serde_json::from_str::<Value>(l).unwrap()["status"].as_str().unwrap().to_string())
+            .map(|l| {
+                serde_json::from_str::<Value>(l).unwrap()["status"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
             .collect()
     };
     assert_eq!(status(&dir), ["pending"], "auto-apply is off by default");
@@ -879,7 +884,15 @@ fn a_run_with_auto_apply_on_also_decides_proposals_saved_while_it_was_off() {
         };
         store
             .with_db(|db| {
-                memb_scroll::append_message_with(db, "sess2", "cc", Role::User, first, true, &limits)
+                memb_scroll::append_message_with(
+                    db,
+                    "sess2",
+                    "cc",
+                    Role::User,
+                    first,
+                    true,
+                    &limits,
+                )
             })
             .unwrap();
     }
