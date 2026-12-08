@@ -5,6 +5,14 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.36.1 (2026-12-08)
+
+Only one daemon can live on a data folder, and a daemon that cannot start now says why and fails.
+
+- **Single daemon:** `memb daemon` takes an exclusive lock on `<data>\daemon.lock` and keeps it until it exits (the system releases it when the process ends or dies, so a crash leaves nothing stale). A second `memb daemon` on the same folder logs `another memb daemon already runs on this data folder; this one did not start` and exits with code 1; a daemon on another folder is not affected. If the lock file cannot be opened or locked for another reason (a read-only folder), the daemon runs without the guard and says so in its log. Found when a second daemon was started by hand against the real folder: nothing stopped it.
+- **Daemon errors are no longer silent:** the daemon puts itself in a job object that ends the process when it closes, so any early error (a second start, a damaged config, a store that cannot be opened) used to leave with exit code 0 and no message before `memb` could print the generic one. The reason (one of memb's fixed sentences) is now written to the daemon log and the process exits with code 1.
+- Test: two daemons on one folder (the second refuses and exits 1, the first lives on, a third starts after the first ends, another folder is unaffected).
+
 ## 0.36.0 (2026-12-08)
 
 Trial-ready: what the curator did can be read back, kept longer, and undone one run at a time. No change to what the curator proposes, to the store or to the host tools.

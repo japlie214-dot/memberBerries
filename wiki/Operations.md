@@ -106,6 +106,10 @@ With `curator.protocol = "agentic"` (the default) a model that can act (opencode
 
 Every call to `agy` or `codex` (a summary, a curation, the primary or the fallback) is one line in the daemon log and one record in `<data>\logs\agent-calls.jsonl`: the program, the model and reasoning effort the agent reported, its session id, tokens, duration, exit code and sizes, never the conversation text. For `agy` the record also names the agent's own transcript under `<data>\curator-home\.gemini\antigravity-cli\brain\<id>\.system_generated\logs\`. `codex` runs with `--ephemeral`, so it keeps nothing: read what it was sent and what it said in `<data>\logs\agent-calls\` (kept 30 days; `MEMB_NO_CALL_TRANSCRIPTS=1` keeps none). Embedding activity (the model tag, vectors stored, links made, or why nothing was) is logged in the daemon log only (not in `agent-calls.jsonl`).
 
+### One daemon per data folder (0.36.1)
+
+`memb daemon` holds an exclusive lock on `<data>\daemon.lock` while it runs. Starting a second one on the same folder logs `another memb daemon already runs on this data folder; this one did not start` and exits with code 1. The system drops the lock when the process ends, so a crashed daemon does not block the next one. An early error of the daemon (any reason) is written to its log as `memb: daemon did not start or stopped: <reason>` and the process exits with code 1.
+
 ### Reading what the curator did (0.36.0)
 
 ```powershell

@@ -1123,6 +1123,37 @@ fn daemon_banner(store: &Store, cfg: &config::Config, mirror_root: Option<&Path>
     )
 }
 
+/// Only one daemon may run on a data folder: the first takes an exclusive lock on
+/// `daemon.lock` and keeps it until it exits (the system releases it if the process dies), a
+/// second finds it taken and does not start. If the lock cannot be taken for another reason
+/// (a read-only folder), the daemon runs without the guard and says so.
+fn acquire_daemon_lock(root: &Path) -> Result<Option<std::fs::File>, String> {
+    use std::fs::{File, TryLockError};
+    let file = match File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(root.join("daemon.lock"))
+    {
+        Ok(f) => f,
+        Err(_) => {
+            daemon_log("memb: could not open daemon.lock; running without the single-daemon guard");
+            return Ok(None);
+        }
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Err(
+            "another memb daemon already runs on this data folder; this one did not start".into(),
+        ),
+        Err(TryLockError::Error(_)) => {
+            daemon_log("memb: could not take daemon.lock; running without the single-daemon guard");
+            Ok(None)
+        }
+    }
+}
+
 fn daemon(cli_mirror_root: Option<&Path>) -> Result<(), String> {
     // Best effort, like the MCP server: if the job cannot be set up (a restricted
     // environment), the daemon still runs, only without the cap.
@@ -1130,7 +1161,20 @@ fn daemon(cli_mirror_root: Option<&Path>) -> Result<(), String> {
     let _job = memb_win::attach_job_object_2gb_cap()
         .map_err(|_| eprintln!("memb: could not apply the 2 GiB job limit; continuing without it"))
         .ok();
+    let result = daemon_run(cli_mirror_root);
+    if let Err(reason) = &result {
+        // Closing the job ends this process, so the reason is said and the process leaves with
+        // a failure here, before the job is dropped (before 0.36.1 an early error left silently
+        // with exit code 0).
+        daemon_log(&format!("memb: daemon did not start or stopped: {reason}"));
+        std::process::exit(1);
+    }
+    result
+}
+
+fn daemon_run(cli_mirror_root: Option<&Path>) -> Result<(), String> {
     let (store, cfg) = settings_with_config()?;
+    let _single_daemon = acquire_daemon_lock(store.root())?;
     // A directory given on the command line wins over `scheduler.obsidian_mirror_dir`.
     let mirror_root = cfg.mirror_root(cli_mirror_root)?;
     let mirror_root = mirror_root.as_deref();
