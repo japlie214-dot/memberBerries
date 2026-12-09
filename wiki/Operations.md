@@ -140,7 +140,7 @@ Writes one Markdown file per active node (retracted and superseded nodes get no 
 
 ## Diagnostics
 
-Read-only commands for when something seems off. None of them prints node text or conversation text, except `chunk read`, and none sends anything to a model.
+Read-only commands for when something seems off. None of them prints node text or conversation text, except `chunk read` (and, since 0.41.0, the chunk reader in `memb web`, which has the same capture and memory switches), and none sends anything to a model.
 
 ```powershell
 .\memb.exe doctor                        # health check, exit code 1 if a core check fails

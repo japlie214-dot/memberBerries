@@ -120,6 +120,7 @@ pre{margin:10px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.55
 @media(max-width:700px){.hrow{grid-template-columns:18px 1fr}.hrow .hd{grid-column:2}}
 .chips button[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 28%,transparent)}.chips button{padding:2px 10px;border-radius:99px;font-size:12px}
 .rowbtn{cursor:pointer;border-radius:8px}.rowbtn:hover,.rowbtn:focus-visible{background:var(--surface2)}
+dialog.reader{width:min(760px,calc(100% - 24px));max-height:calc(100% - 48px);border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--text);box-shadow:var(--shadow);padding:16px 18px;overflow:auto}dialog.reader::backdrop{background:rgba(0,0,0,.45)}dialog.reader .rhead{display:flex;gap:10px;align-items:center;justify-content:space-between;margin-bottom:8px}dialog.reader .msg{margin:8px 0;padding:8px 10px;border-radius:10px;background:var(--surface2);white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}dialog.reader .msg small{display:block;color:var(--muted);margin-bottom:3px}dialog.reader .pager{display:flex;gap:8px;align-items:center;margin-top:8px}.sq.hot{cursor:pointer}.vpick{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:6px 0}
 .dt{display:grid;grid-template-columns:84px 1fr 1fr;gap:6px 10px;font-size:12.5px;margin-top:8px}.dt .hd2{color:var(--muted);font-size:12px}.dt .c{padding:4px 7px;border-radius:6px;background:var(--surface2);overflow-wrap:anywhere;white-space:pre-wrap}.dt .c.chg{background:color-mix(in srgb,var(--warn) 20%,var(--surface2))}
 .score{height:5px;border-radius:3px;background:var(--line);overflow:hidden;margin:5px 0 3px;max-width:220px}.score i{display:block;height:100%;background:var(--accent)}
 .badge{display:inline-block;padding:1px 8px;border-radius:99px;font-size:11.5px;background:var(--surface2);border:1px solid var(--line);margin-left:6px}
@@ -147,6 +148,7 @@ pre{margin:10px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.55
 <div class="gstats" id="gstats"></div>
 <div class="controls"><button id="zin" type="button" aria-label="Zoom in">+</button><button id="zout" type="button" aria-label="Zoom out">−</button><button id="fit" type="button">Fit</button><button id="settle" type="button" aria-pressed="false">Shake</button><label class="chk"><input type="checkbox" id="retired">Retired</label></div>
 <aside class="drawer" id="drawer" aria-label="Node details"></aside>
+<dialog class="reader" id="reader" aria-label="Reader"></dialog>
 </section>
 <div id="searchpanel" hidden><div class="band"><h2 id="sr-title">Search</h2><span id="sr-sub"></span></div><div class="cards" id="sr"></div></div>
 <div class="band"><h2 id="pk-title">Pocket</h2><span id="pk-sub"></span></div>
@@ -192,7 +194,7 @@ function dur(ms){if(!ms&&ms!==0)return '';const x=Math.round(ms/1000);return x<6
 function prettyTimes(text){return String(text).replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g,m=>when(m));}
 function num(n){return Number(n||0).toLocaleString();}
 function css(name){return getComputedStyle(document.documentElement).getPropertyValue(name).trim();}
-async function api(name){if(!/^[0-9a-f]{32}$/.test(KEY))throw new Error('Open the complete private URL printed by memb web (it ends with #<key>).');const r=await fetch('/api/'+name,{headers:{'X-Memb-Viewer':KEY},cache:'no-store'});if(!r.ok)throw new Error('memb answered '+r.status+' for '+name+'.');const d=await r.json();if(d.error)throw new Error(d.error);return d;}
+async function api(name){if(!/^[0-9a-f]{32}$/.test(KEY))throw new Error('Open the complete private URL printed by memb web (it ends with #<key>).');const r=await fetch('/api/'+name,{headers:{'X-Memb-Viewer':KEY},cache:'no-store'});let d=null;try{d=await r.json();}catch(e){}if(d&&d.error)throw new Error(d.error);if(!r.ok||!d)throw new Error('memb answered '+r.status+' for '+name+'.');return d;}
 function formColor(form){const f=String(form);if(f==='topic'||f==='fact'||f==='claim')return css('--c-'+f);let x=0;for(const c of f)x=(x*31+c.charCodeAt(0))>>>0;return 'hsl('+(x%360)+' 55% '+(matchMedia('(prefers-color-scheme: dark)').matches?'68%':'42%')+')';}
 function colorDot(c){const e=h('i',{class:'sw'});e.style.setProperty('background',c);return e;}
 function swatch(form){const e=h('span',{class:'sw '+(['topic','fact','claim'].includes(form)?form:'')});if(!['topic','fact','claim'].includes(form))e.style.setProperty('background',formColor(form));return e;}
@@ -345,6 +347,7 @@ function select(id){G.sel=id;G.dirty=true;const d=$('drawer');if(!id){d.classLis
     n.desc?h('p',{class:'desc'},n.desc):null,
     links.length?h('h3',{},'Connections ('+links.length+')'):null,links.length?h('div',{class:'links'},...links):null,
     props.length?h('h3',{},'Properties'):null,props.length?h('dl',{class:'props'},...props.flatMap(([k,v])=>[h('dt',{},k),h('dd',{},typeof v==='string'?v:JSON.stringify(v))])):null,
+    h('div',{class:'chips'},btn('Compare versions',()=>showVersions(id))),
     hist.length?h('h3',{},'Recent versions'):null,hist.length?h('ul',{class:'tl'},...hist.map(r=>h('li',{},'#'+r.revision+' '+r.op+((r.changed||[]).length?' · '+r.changed.join(', '):''),h('small',{},when(r.ts_ms))))):null].filter(Boolean));
   d.querySelector('.close').addEventListener('click',()=>select(null));d.classList.add('open');}
 
@@ -509,10 +512,10 @@ function renderEvidence(d){
   $('ev-sub').textContent=num(t.chunks)+' chunks from '+num(d.sessions.length)+' session(s)';
   const flow=card('Where the chunks are',stackBar({waiting:t.waiting,staged:t.staged,curated:t.curated},'Chunks by state'),
     h('div',{class:'chips'},h('span',{},'waiting '+num(t.waiting)),h('span',{},'staged '+num(t.staged)),h('span',{},'curated '+num(t.curated))),
-    h('small',{},'Waiting: captured, not yet queued for the curator. Staged: queued. Curated: judged. Reading a chunk stays with memb chunk read.'));
+    h('small',{},'Waiting: captured, not yet queued for the curator. Staged: queued. Curated: judged. Click a square to read the words of that chunk.'));
   const by=new Map();for(const c of d.chunks){if(!by.has(c.session))by.set(c.session,[]);by.get(c.session).push(c);}
   const rows=d.sessions.slice(0,12).map(x=>{
-    const strip=h('div',{class:'strip'},...(by.get(x.session)||[]).slice().sort((a,b)=>a.index-b.index).map(c=>{const sq=h('i',{class:'sq '+c.state});
+    const strip=h('div',{class:'strip'},...(by.get(x.session)||[]).slice().sort((a,b)=>a.index-b.index).map(c=>{const sq=h('i',{class:'sq '+c.state,tabindex:'0',role:'button','aria-label':'Read chunk '+c.index});sq.addEventListener('click',()=>readChunk(c.chunk,0));sq.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();readChunk(c.chunk,0);}});
       return hot(sq,'chunk '+c.index+' · '+c.state,num(c.messages)+' messages · '+when(c.created_ms)+(c.summarized?' · summarized':'')+(c.explicit_signal?' · explicit request':''));}));
     return h('li',{},h('b',{},x.cli),' '+shortId(x.session)+' · '+num(x.chunks)+' chunk(s) · '+num(x.open_messages)+' open message(s) · '+ago(x.last_active_ms,now),strip);});
   $('evidence').replaceChildren(flow,card('Sessions',rows.length?h('ul',{class:'tl'},...rows):h('div',{class:'none'},'No captured sessions yet. Capture is on once the hooks are installed.')));
@@ -574,13 +577,42 @@ function editDiff(e){
   for(const f of ['title','desc','status','edges','properties']){const x=nodeVal(b,f),y=nodeVal(a,f);if(x===''&&y==='')continue;const c='c'+(x!==y?' chg':'');rows.push(h('div',{class:'hd2'},f),h('div',{class:c},x||'—'),h('div',{class:c},y||'—'));}
   return h('div',{},h('b',{},e.op+' · node #'+e.node),h('small',{},' '+when(e.ts_ms)+' · revision '+e.revision),h('div',{class:'dt'},...rows));
 }
+function openReader(...kids){const d=$('reader');const x=btn('Close',()=>d.close());d.replaceChildren(h('div',{class:'rhead'},h('b',{},kids[0]),x),...kids.slice(1).filter(Boolean));if(!d.open)d.showModal();}
+const PAGE=10;
+async function readChunk(id,offset){
+  openReader('Chunk '+shortChunk(id),h('div',{class:'none'},'Loading…'));
+  try{
+    const d=await api('chunk?id='+enc(id)+'&offset='+offset+'&limit='+PAGE),n=d.total_messages,to=Math.min(n,offset+d.messages.length);
+    const prev=btn('Earlier',()=>readChunk(id,Math.max(0,offset-PAGE))),next=btn('Later',()=>readChunk(id,offset+PAGE));prev.disabled=offset<=0;next.disabled=to>=n;
+    openReader('Chunk '+d.chunk_index+' of session '+shortId(d.session_id),
+      h('small',{},'The captured words, untrusted and shown as plain text. Messages '+(n?offset+1:0)+' to '+to+' of '+num(n)+'.'),
+      d.summary?h('div',{class:'msg'},h('small',{},'Summary'),d.summary):null,
+      ...d.messages.map(m=>h('div',{class:'msg'},h('small',{},m.role+(m.ts_ms?' · '+when(m.ts_ms):'')),m.content)),
+      n?h('div',{class:'pager'},prev,next):h('div',{class:'none'},'This chunk holds no messages.'));
+  }catch(e){openReader('Chunk '+shortChunk(id),h('div',{class:'none'},e.message||String(e)));}
+}
+async function showVersions(id){
+  openReader('Versions of node '+id,h('div',{class:'none'},'Loading…'));
+  try{
+    const d=await api('versions?id='+enc(id)+(P.id!=='memory'?'&pocket='+enc(P.id):'')),v=d.versions;
+    if(!v.length){openReader('Versions of node '+id,h('div',{class:'none'},'No versions are kept for this node.'));return;}
+    const label=(r,i)=>'#'+r.revision+' · '+r.op+' · '+when(r.ts_ms);
+    const mk=sel=>h('select',{},...v.map((r,i)=>{const o=h('option',{value:String(i)},label(r,i));if(i===sel)o.selected=true;return o;}));
+    const a=mk(Math.max(0,v.length-2)),b=mk(v.length-1),out=h('div',{});
+    const draw=()=>{const x=v[a.selectedIndex],y=v[b.selectedIndex];
+      out.replaceChildren(editDiff({op:'compare',node:id,ts_ms:y.ts_ms,revision:x.revision+' to '+y.revision,before:x.node,after:y.node}));};
+    a.addEventListener('change',draw);b.addEventListener('change',draw);draw();
+    openReader('Versions of node '+id,h('small',{},'The newest '+d.kept+' versions of a node are kept. Pick any two to compare.'),
+      h('div',{class:'vpick'},'From',a,'to',b),out);
+  }catch(e){openReader('Versions of node '+id,h('div',{class:'none'},e.message||String(e)));}
+}
 async function showProposal(id){
   const box=$('cu-detail');box.replaceChildren(card('Proposal #'+id,h('div',{class:'none'},'Loading…')));
   try{
     const d=await api('proposal?id='+enc(id)),p=d.proposal;
     const parts=[card('Proposal #'+p.id,kv([['Status',p.status],['Action',p.action],['Created',when(p.created_ms)+' ('+ago(p.created_ms)+')'],['Applied as node',p.applied_node],['Sources',num(p.sources)+' chunk(s)']]),
       p.run&&String(p.run).startsWith('r')?h('div',{class:'chips'},btn('Open run '+shortRun(p.run),()=>showRun(p.run))):null,
-      h('small',{},'Source chunks (read one with memb chunk read)'),chips((d.sources||[]).slice(0,12).map(s=>shortChunk(s.chunk_id)))),
+      h('small',{},'Source chunks (click one to read it)'),h('div',{class:'chips'},...(d.sources||[]).slice(0,12).map(s=>btn(shortChunk(s.chunk_id),()=>readChunk(s.chunk_id,0))))),
       card('What it proposes',tree(d.action||{},0))];
     if(d.edits&&d.edits.length)parts.push(card('What it changed',...d.edits.map(editDiff)));
     else if(d.current_node)parts.push(card('The node it touches now',tree(d.current_node,0)));

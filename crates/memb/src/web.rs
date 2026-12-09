@@ -169,7 +169,15 @@ fn args(query: &str) -> Result<Value, &'static str> {
             let name = decode(name)?;
             if !matches!(
                 name.as_str(),
-                "after" | "query" | "pocket" | "retired" | "id" | "form" | "status"
+                "after"
+                    | "query"
+                    | "pocket"
+                    | "retired"
+                    | "id"
+                    | "form"
+                    | "status"
+                    | "offset"
+                    | "limit"
             ) {
                 return Err("unexpected query parameter");
             }
@@ -245,7 +253,7 @@ fn handle(
         }
         "/api/snapshot" | "/api/graph" | "/api/monitor" | "/api/pockets" | "/api/forms"
         | "/api/evidence" | "/api/health" | "/api/search" | "/api/proposals" | "/api/proposal"
-        | "/api/run" => {
+        | "/api/run" | "/api/versions" | "/api/chunk" => {
             if request.header("x-memb-viewer") != Some(access_key) {
                 return reject(stream, "403 Forbidden");
             }
@@ -260,6 +268,8 @@ fn handle(
                         "/api/proposals" => viewer::proposals(store, &args),
                         "/api/proposal" => viewer::proposal(store, &args),
                         "/api/run" => viewer::run(store, &args),
+                        "/api/versions" => viewer::versions(store, sw, &args),
+                        "/api/chunk" => viewer::chunk(store, &args),
                         "/api/evidence" => viewer::evidence(store, &args),
                         "/api/health" => viewer::health(store, &args),
                         "/api/monitor" => monitor::snapshot(store).map_err(String::from),
@@ -520,6 +530,28 @@ mod tests {
                 && !health.contains(":\\\\"),
             "no path in the health reply: {health}"
         );
+
+        // Versions of a node and the words of a chunk: key first, then the same argument rules.
+        const DENIED: &str = "HTTP/1.1 403 Forbidden\r\n";
+        const BAD: &str = "HTTP/1.1 400 Bad Request\r\n";
+        const KEYED: &str = "X-Memb-Viewer: 1\r\n";
+        for path in ["/api/versions?id=1", "/api/chunk?id=chk_a_0000"] {
+            assert!(exchange(path, "").starts_with(DENIED));
+        }
+        for bad in [
+            "/api/versions",
+            "/api/versions?id=x",
+            "/api/versions?id=1&pocket=nope",
+            "/api/chunk",
+            "/api/chunk?id=..%5Cx",
+            "/api/chunk?id=chk_a_0000&limit=99",
+            "/api/chunk?id=chk_a_0000&offset=-1",
+            "/api/chunk?id=chk_a_0000&after=1",
+            "/api/chunk?id=chk_nope_0000",
+        ] {
+            assert!(exchange(bad, KEYED).starts_with(BAD), "{bad}");
+        }
+        assert!(exchange("/api/versions?id=1", KEYED).starts_with("HTTP/1.1 200 OK\r\n"));
 
         // There is one page (the memory graph with the monitor data in it); /monitor is gone.
         assert!(exchange("/monitor", "").starts_with("HTTP/1.1 404 Not Found\r\n"));

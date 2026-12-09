@@ -266,8 +266,87 @@ pub fn run(store: &Store, args: &Value) -> Result<Value, String> {
     }))
 }
 
+/// Every kept version of one node, oldest first, each as the node's fields after that change (the
+/// first one, a creation, is its first state), so the page can compare any two. `pocket=<id>`
+/// reads a custom pocket. A retracted or superseded node keeps its versions.
+pub fn versions(store: &Store, sw: &Switches, args: &Value) -> Result<Value, String> {
+    let args = args.as_object().ok_or("invalid arguments")?;
+    if args.keys().any(|k| !matches!(k.as_str(), "id" | "pocket")) {
+        return Err("unexpected argument".into());
+    }
+    let id = id_arg(args)?;
+    let opened = open_pocket_of(store, sw, args.get("pocket").and_then(Value::as_str))?;
+    let target = opened.as_ref().unwrap_or(store);
+    let mut revs = target
+        .list_revisions(Some(id), 200)
+        .map_err(|_| "Cannot read the local store.".to_string())?;
+    revs.sort_by_key(|r| r.rev_id);
+    let rows: Vec<Value> = revs
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "revision": r.rev_id, "op": r.op, "ts_ms": r.ts_ms,
+                "node": r.after.as_ref().or(r.before.as_ref()).map(node_image),
+                "deleted": r.after.is_none(),
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({"node": id, "kept": memb_store::MAX_NODE_VERSIONS, "versions": rows}))
+}
+
+/// The words of one captured chunk, for the owner's own viewer: the same read as `memb chunk read`
+/// and behind the same gate (capture on, memory not switched off), with the same refusal when a
+/// credential-looking string is in the part asked for. `offset` and `limit` (1 to 50) page through
+/// its messages.
+pub fn chunk(store: &Store, args: &Value) -> Result<Value, String> {
+    let args = args.as_object().ok_or("invalid arguments")?;
+    if args
+        .keys()
+        .any(|k| !matches!(k.as_str(), "id" | "offset" | "limit"))
+    {
+        return Err("unexpected argument".into());
+    }
+    let id = args
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 160
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        })
+        .ok_or("invalid chunk id")?;
+    let number = |name: &str, default: usize, lo: usize, hi: usize| -> Result<usize, String> {
+        match args.get(name).and_then(Value::as_str) {
+            None => Ok(default),
+            Some(s) if !s.is_empty() && s.len() <= 9 && s.bytes().all(|b| b.is_ascii_digit()) => s
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (lo..=hi).contains(n))
+                .ok_or_else(|| format!("{name} is a number from {lo} to {hi}")),
+            Some(_) => Err(format!("{name} is a number from {lo} to {hi}")),
+        }
+    };
+    let offset = number("offset", 0, 0, 1_000_000)?;
+    let limit = number("limit", 10, 1, 50)?;
+    if !crate::capture_enabled() || memb_scroll::is_memory_disabled(None, &[]) {
+        return Err("scroll access is disabled (capture is off or memory is switched off)".into());
+    }
+    let chunk = store
+        .with_db(|db| memb_scroll::read_chunk(db, id, offset, limit))
+        .map_err(|_| "Cannot read the local store.".to_string())?
+        .ok_or("no such chunk")?;
+    let text = chunk.to_string();
+    if memb_core::reject_secrets(&text).is_err() {
+        return Err(
+            "the chunk holds something that looks like a credential; it is not shown".into(),
+        );
+    }
+    Ok(chunk)
+}
+
 /// What the captured sessions hold (`memb_scroll::evidence_overview`): counts, times and states,
-/// never any conversation text. Reading a chunk stays with `memb chunk read`.
+/// never any conversation text. Reading a chunk is `/api/chunk`.
 pub fn evidence(store: &Store, args: &Value) -> Result<Value, String> {
     if !args.as_object().ok_or("invalid arguments")?.is_empty() {
         return Err("unexpected argument".into());
@@ -470,6 +549,84 @@ mod tests {
         assert!(second["next"].is_null());
         let search = snapshot(&store, &json!({"query":"Node 12"})).unwrap();
         assert_eq!(search["nodes"][0]["id"], "13");
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn versions_list_every_kept_state_and_a_chunk_is_read_by_its_id_only() {
+        let root = std::env::temp_dir().join(format!(
+            "memb-viewer-versions-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = Store::open(&root).unwrap();
+        let sw = Switches::from_config(&crate::config::Config::default());
+        let draft =
+            serde_json::from_value(json!({"title":"Plum","desc":"first words","form":"topic"}))
+                .unwrap();
+        let node = store.remember(draft).unwrap();
+        let patch = serde_json::from_value(json!({"desc":"second words"})).unwrap();
+        store.update(node.id, patch).unwrap();
+        let got = versions(&store, &sw, &json!({"id": node.id.to_string()})).unwrap();
+        let rows = got["versions"].as_array().unwrap();
+        assert!(rows.len() >= 2, "{got}");
+        assert!(rows[0]["revision"].as_u64() < rows[1]["revision"].as_u64());
+        assert_eq!(rows[0]["node"]["desc"], "first words");
+        assert_eq!(rows[rows.len() - 1]["node"]["desc"], "second words");
+        assert!(versions(&store, &sw, &json!({"id":"abc"})).is_err());
+        assert!(versions(&store, &sw, &json!({"id":"1","x":"1"})).is_err());
+        assert!(versions(&store, &sw, &json!({"id":"1","pocket":"nope"})).is_err());
+        let none = versions(&store, &sw, &json!({"id":"999"})).unwrap();
+        assert!(none["versions"].as_array().unwrap().is_empty());
+
+        let limits = memb_scroll::ScrollLimits {
+            max_messages: 4,
+            retain_tail: 1,
+            ..memb_scroll::ScrollLimits::default()
+        };
+        store
+            .with_db(|db| {
+                for i in 0..9 {
+                    memb_scroll::append_message_with(
+                        db,
+                        "cc_v",
+                        "cc",
+                        memb_scroll::Role::User,
+                        format!("viewer words {i}"),
+                        true,
+                        &limits,
+                    )?;
+                }
+                Ok(())
+            })
+            .expect("scroll setup");
+        let read = chunk(&store, &json!({"id":"chk_cc_v_0000","limit":"2"})).unwrap();
+        assert_eq!(read["messages"].as_array().unwrap().len(), 2, "{read}");
+        assert!(read.to_string().contains("viewer words 0"));
+        let later = chunk(
+            &store,
+            &json!({"id":"chk_cc_v_0000","offset":"2","limit":"2"}),
+        )
+        .unwrap();
+        assert_eq!(later["offset"], 2);
+        assert_eq!(
+            chunk(&store, &json!({"id":"chk_nope_0000"})).unwrap_err(),
+            "no such chunk"
+        );
+        for bad in [
+            json!({}),
+            json!({"id":"../x"}),
+            json!({"id":"chk_cc_v_0000","limit":"0"}),
+            json!({"id":"chk_cc_v_0000","limit":"51"}),
+            json!({"id":"chk_cc_v_0000","offset":"-1"}),
+            json!({"id":"chk_cc_v_0000","extra":"1"}),
+        ] {
+            assert!(chunk(&store, &bad).is_err(), "{bad}");
+        }
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }

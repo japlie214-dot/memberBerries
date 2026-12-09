@@ -5,6 +5,17 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.41.0 (2026-12-09)
+
+`memb web` compares any two versions of a node and reads the words of a captured chunk, the two things the page still sent to the command line.
+
+- **Compare versions.** The node drawer has a "Compare versions" button. It opens a reader with every kept version of that node (the newest ten, `MAX_NODE_VERSIONS`, per node), two pickers (From and To, by default the last two) and a table of title, description, status, edges and properties with the changed rows marked. It works in any pocket (the pocket you are viewing) and for retracted and superseded nodes.
+- **Read a chunk.** Click a square in the Evidence section, or a source chunk on a proposal, to read that chunk's messages (ten at a time, with Earlier and Later), its summary and its place in its session, as plain text. This is the same read as `memb chunk read` and has the same capture and memory switches (the command line also honours `scroll.ignore_dirs` by the folder it is run in, which a page has no folder for): it is refused when capture is off (`scroll.capture = false` or `MEMB_SCROLL_CAPTURE=0`) and with `MEMB_NO_MEMORY=1`, `MEMB_OFF=1` or `MEMB_INTERNAL=1`, and a page that holds something that looks like a credential is not shown. The conversation text is untrusted and may be private; it goes only to the browser that has the private URL, and nothing is sent to a model.
+- A refusal now shows memb's own sentence in the page (before it, the page showed only `memb answered 400`).
+- New read-only routes, same access key: `/api/versions?id=&pocket=` and `/api/chunk?id=&offset=&limit=` (limit 1 to 50, offset a number, chunk ids letters, digits and `-_.`).
+- Not in the page, by design: nothing is written from it. The web app now covers everything `memb` reads except the commands that change the store.
+- Tests: versions listed oldest first with each state, a node with no versions, bad ids, an unknown pocket; a chunk read in pages, bad ids, limits and offsets, an unknown chunk; the web test (403 without the key, 400 for every malformed argument, 200 for versions).
+
 ## 0.40.0 (2026-12-08)
 
 `memb web` can run memb's own search and shows what the curator did, run by run and proposal by proposal; the repository is a Claude Code plugin marketplace; and a bug that stopped the page from loading on a store whose nodes carry properties is fixed.
