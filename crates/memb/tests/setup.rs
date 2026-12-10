@@ -9,6 +9,13 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+/// The temp folder in its real long form. On a CI runner `temp_dir()` is an 8.3 short path
+/// (`RUNNER~1`), which memb rightly refuses as an alias; that is not what these tests check.
+fn long_temp_dir() -> std::path::PathBuf {
+    let real = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+    std::path::PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"))
+}
+
 struct Profile {
     root: PathBuf,
     task: String,
@@ -17,7 +24,7 @@ struct Profile {
 
 impl Profile {
     fn new(name: &str, scheduler: bool) -> Self {
-        let root = std::env::temp_dir().join(format!("memb_setup_{name}_{}", std::process::id()));
+        let root = long_temp_dir().join(format!("memb_setup_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("profile")).unwrap();
         std::fs::create_dir_all(root.join("local")).unwrap();

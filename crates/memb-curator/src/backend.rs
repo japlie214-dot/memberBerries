@@ -1698,6 +1698,13 @@ mod tests {
         let sandbox =
             std::env::temp_dir().join(format!("memb-sandbox-test-{}", std::process::id()));
         std::fs::create_dir_all(&sandbox).unwrap();
+        // `cd` prints the real long path, so the sandbox is spelled that way too (8.3 temp folders).
+        let sandbox = std::path::PathBuf::from(
+            std::fs::canonicalize(&sandbox)
+                .unwrap()
+                .to_string_lossy()
+                .trim_start_matches(r"\\?\"),
+        );
         let in_sandbox = Backend::from_command("cmd /C cd")
             .unwrap()
             .with_cwd(sandbox.clone());

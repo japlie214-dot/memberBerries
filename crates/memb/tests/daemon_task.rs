@@ -8,6 +8,13 @@ use std::process::{Command, Output, Stdio};
 
 const EXE_NAME: &str = if cfg!(windows) { "memb.exe" } else { "memb" };
 
+/// The temp folder in its real long form. On a CI runner `temp_dir()` is an 8.3 short path
+/// (`RUNNER~1`), which memb rightly refuses as an alias; that is not what these tests check.
+fn long_temp_dir() -> std::path::PathBuf {
+    let real = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+    std::path::PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"))
+}
+
 struct Env {
     root: PathBuf,
     data: PathBuf,
@@ -16,7 +23,7 @@ struct Env {
 
 impl Env {
     fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("memb-dtask-{name}-{}", std::process::id()));
+        let root = long_temp_dir().join(format!("memb-dtask-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let data = root.join("data");
         std::fs::create_dir_all(&data).unwrap();
