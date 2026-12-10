@@ -329,15 +329,28 @@ pub fn chunk(store: &Store, args: &Value) -> Result<Value, String> {
     };
     let offset = number("offset", 0, 0, 1_000_000)?;
     let limit = number("limit", 10, 1, 50)?;
-    if !crate::capture_enabled() || memb_scroll::is_memory_disabled(None, &[]) {
-        return Err("scroll access is disabled (capture is off or memory is switched off)".into());
-    }
+    scroll_gate(
+        crate::capture_enabled(),
+        memb_scroll::is_memory_disabled(None, &[]),
+    )?;
     let chunk = store
         .with_db(|db| memb_scroll::read_chunk(db, id, offset, limit))
         .map_err(|_| "Cannot read the local store.".to_string())?
         .ok_or("no such chunk")?;
-    let text = chunk.to_string();
-    if memb_core::reject_secrets(&text).is_err() {
+    shown_if_clean(chunk)
+}
+
+/// Chunk words are shown only while capture is on and memory is not switched off.
+fn scroll_gate(capture_on: bool, memory_off: bool) -> Result<(), String> {
+    if !capture_on || memory_off {
+        return Err("scroll access is disabled (capture is off or memory is switched off)".into());
+    }
+    Ok(())
+}
+
+/// A chunk that holds something that looks like a credential is refused, never shown.
+fn shown_if_clean(chunk: Value) -> Result<Value, String> {
+    if memb_core::reject_secrets(&chunk.to_string()).is_err() {
         return Err(
             "the chunk holds something that looks like a credential; it is not shown".into(),
         );
@@ -549,6 +562,48 @@ mod tests {
         assert!(second["next"].is_null());
         let search = snapshot(&store, &json!({"query":"Node 12"})).unwrap();
         assert_eq!(search["nodes"][0]["id"], "13");
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn chunk_words_are_gated_and_credentials_are_never_shown() {
+        assert!(scroll_gate(true, false).is_ok());
+        assert!(scroll_gate(false, false).is_err());
+        assert!(scroll_gate(true, true).is_err());
+        assert!(shown_if_clean(json!({"messages":[{"text":"plain words"}]})).is_ok());
+        let key = format!("api_key = sk-{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6");
+        let refused = shown_if_clean(json!({"messages":[{"text":key}]}));
+        assert!(refused.unwrap_err().contains("credential"));
+    }
+
+    #[test]
+    fn graph_counts_cover_live_nodes_and_retired_ones_are_listed_apart() {
+        let root = std::env::temp_dir().join(format!(
+            "memb-viewer-graph-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = Store::open(&root).unwrap();
+        let sw = Switches::from_config(&crate::config::Config::default());
+        let mut ids = vec![];
+        for t in ["Plum", "Pear"] {
+            let draft =
+                serde_json::from_value(json!({"title":t,"desc":"d","form":"topic"})).unwrap();
+            ids.push(store.remember(draft).unwrap().id);
+        }
+        store.retract(ids[1], None, false).unwrap();
+        let live = graph(&store, &sw, &json!({})).unwrap();
+        assert_eq!(live["counts"]["total"], 1);
+        assert_eq!(live["retired"], 0);
+        let all = graph(&store, &sw, &json!({"retired":"1"})).unwrap();
+        assert_eq!(all["nodes"].as_array().unwrap().len(), 2);
+        assert_eq!(all["counts"]["total"], 1);
+        assert_eq!(all["counts"]["topics"], 1);
+        assert_eq!(all["retired"], 1);
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -5,6 +5,15 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.42.0 (2026-12-10)
+
+Counts that say what is live, and tests for the two refusals of the chunk reader.
+
+- **Graph counts.** With `retired=1` the graph reply and the page counted superseded and retracted nodes in `counts` and in the "nodes" figure. `counts` now covers live nodes only and the reply carries `retired`, the number of retired nodes it lists; the page shows "N nodes (+M retired)".
+- **Chunk reader tests.** The capture and memory-switch gate and the credential refusal are now separate functions with their own tests (`MEMB_OFF` and `MEMB_INTERNAL` are covered by the same gate as `MEMB_NO_MEMORY`).
+- **Docs.** `wiki/Install.md` records that `claude plugin update` from 0.40.0 to 0.41.0 was checked, and that the daemon's copy of the program moves only with `memb setup task`.
+- **Not changed:** the store, the tools, forms and pockets, search.
+
 ## 0.41.0 (2026-12-09)
 
 `memb web` compares any two versions of a node and reads the words of a captured chunk, the two things the page still sent to the command line.

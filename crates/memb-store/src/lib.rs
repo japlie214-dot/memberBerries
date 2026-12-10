@@ -1918,7 +1918,15 @@ impl Store {
             .values()
             .filter(|n| include_inactive || n.status == NodeStatus::Active)
             .collect();
-        let counts = count_nodes(&list);
+        // The counts are of live nodes only: superseded and retracted nodes shown with
+        // `include_inactive` are listed apart in `retired`.
+        let active: Vec<&Node> = list
+            .iter()
+            .copied()
+            .filter(|n| n.status == NodeStatus::Active)
+            .collect();
+        let counts = count_nodes(&active);
+        let retired = list.len() - active.len();
         let nodes: Vec<Value> = list
             .into_iter()
             .map(|n| {
@@ -1943,7 +1951,7 @@ impl Store {
                 })
             })
             .collect();
-        Ok(json!({ "nodes": nodes, "counts": counts }))
+        Ok(json!({ "nodes": nodes, "counts": counts, "retired": retired }))
     }
 }
 

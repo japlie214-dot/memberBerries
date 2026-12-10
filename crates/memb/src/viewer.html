@@ -357,7 +357,8 @@ function renderLegend(){const counts={};for(const n of G.nodes)counts[n.form]=(c
   $('legend').replaceChildren(...order.map(f=>{const b=h('button',{type:'button','aria-pressed':String(!G.hidden.has(f))},swatch(f),f,h('b',{},num(counts[f])));
     b.addEventListener('click',()=>{if(G.hidden.has(f))G.hidden.delete(f);else G.hidden.add(f);b.setAttribute('aria-pressed',String(!G.hidden.has(f)));G.alpha=Math.max(G.alpha,.5);fitSoft();});return b;}));
   const day=G.nodes.filter(n=>n.updated>Date.now()-DAY).length;
-  $('gstats').replaceChildren(h('b',{},num(G.nodes.length)),' nodes · ',h('b',{},num(G.links.length)),' edges · ',h('b',{},num(day)),' changed in the last 24 h · Ctrl + scroll to zoom');
+  const live=G.nodes.filter(n=>n.status==='active').length,gone=G.nodes.length-live;
+  $('gstats').replaceChildren(h('b',{},num(live)),' nodes'+(gone?' (+'+num(gone)+' retired)':'')+' · ',h('b',{},num(G.links.length)),' edges · ',h('b',{},num(day)),' changed in the last 24 h · Ctrl + scroll to zoom');
   $('empty').hidden=G.nodes.length>0;if(!G.nodes.length){$('empty').replaceChildren(h('strong',{},'No nodes yet'),h('span',{},'remember writes the first one.'));}}
 
 /* search */
