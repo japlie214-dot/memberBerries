@@ -317,6 +317,7 @@ mod tests {
             "unsupported or inconsistent revision; only single-node updates can be rolled back",
             "rollback conflict: current node differs from revision after-image",
             "rollback conflict: node 4 differs from revision 9 after-image",
+            "rollback conflict: node 4 and node 7, which replaced it, would both be active; undo the whole supersede",
             "before-image does not satisfy current validation",
             "give between 1 and 200 revisions",
             "revision 3 (`merge`) cannot be rolled back",

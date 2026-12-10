@@ -5,6 +5,13 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.43.0 (2026-12-10)
+
+Undoing half of a supersede is refused.
+
+- **Rollback keeps one live version.** `memb rollback` and `memb curate rollback` could undo only the old half of a supersede (the `supersede_old` revision): the old claim became active again while the claim that replaced it stayed active, so one claim had two live versions. A rollback that would leave a node and the node that replaced it both active is now refused with `rollback conflict: node N and node M, which replaced it, would both be active; undo the whole supersede`, and nothing is changed. Undoing the whole supersede (both revisions, as the curator groups them) works as before. Only pairs that involve a node the rollback changes are checked, so a pair an older version left elsewhere in the store does not block an unrelated rollback. The sentence is classified like the other rollback conflicts (an invalid request, not store damage).
+- **Not changed:** other rollback checks (the after-image must still match, edges must stay valid, a created node cannot go while an active node hangs under it); the store format; the tools.
+
 ## 0.42.0 (2026-12-10)
 
 Counts that say what is live, and tests for the two refusals of the chunk reader.

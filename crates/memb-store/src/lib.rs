@@ -583,6 +583,26 @@ impl Store {
         Self::verify_edge_targets(all, node.form, &node.edges)
     }
 
+    /// A node and the node that replaced it are never both active: undoing only the old half of a
+    /// supersede would leave two live versions of one claim. Only pairs that involve a node the
+    /// rollback changes (`touched`) are checked, so a pair left by an older version does not block
+    /// an unrelated rollback.
+    fn verify_no_live_pair(all: &BTreeMap<u64, Node>, touched: &[u64]) -> Result<(), String> {
+        for node in all.values().filter(|n| n.status == NodeStatus::Active) {
+            if let Some(old) = node.supersedes.and_then(|s| all.get(&s)) {
+                if old.status == NodeStatus::Active
+                    && (touched.contains(&node.id) || touched.contains(&old.id))
+                {
+                    return Err(format!(
+                        "rollback conflict: node {} and node {}, which replaced it, would both be active; undo the whole supersede",
+                        old.id, node.id
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn next_counter(meta: &mut redb::Table<&str, &[u8]>, key: &str) -> Result<u64, String> {
         let cur = match meta.get(key).map_err(|e| e.to_string())? {
             Some(v) => u64::from_le_bytes(
@@ -876,6 +896,7 @@ impl Store {
         for node in all.values().filter(|n| n.status == NodeStatus::Active) {
             Self::verify_stored_edges(&all, node)?;
         }
+        Self::verify_no_live_pair(&all, &[restored.id])?;
         let w = db.begin_write().map_err(|e| e.to_string())?;
         {
             let mut nodes = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
@@ -994,6 +1015,8 @@ impl Store {
         for node in all.values().filter(|n| n.status == NodeStatus::Active) {
             Self::verify_stored_edges(&all, node)?;
         }
+        let touched: Vec<u64> = steps.iter().map(|(_, _, _, to)| to.id).collect();
+        Self::verify_no_live_pair(&all, &touched)?;
         let w = db.begin_write().map_err(|e| e.to_string())?;
         {
             let mut nodes = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
@@ -2687,6 +2710,97 @@ mod tests {
             .contains("cannot be rolled back"));
         assert!(store.rollback_revisions(&[last + 5]).is_err());
         assert!(store.rollback_revisions(&[]).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn undoing_only_the_old_half_of_a_supersede_is_refused_while_the_new_node_is_active() {
+        let dir = temp_dir("half_supersede");
+        let store = Store::open(&dir).unwrap();
+        let d = |title: &str, form: Form, parents: Vec<u64>| Draft {
+            title: title.into(),
+            desc: "text".into(),
+            form,
+            edges: memb_core::edges_to(&parents),
+            properties: BTreeMap::new(),
+        };
+        let t = store.remember(d("T", Form::Topic, vec![])).unwrap();
+        let k = store.remember(d("K", Form::Fact, vec![t.id])).unwrap();
+        let c = store.remember(d("C", Form::Claim, vec![k.id])).unwrap();
+        let mark = store.latest_revision_id().unwrap();
+        let c2 = store
+            .supersede(c.id, d("C2", Form::Claim, vec![k.id]))
+            .unwrap();
+        let revs = store.list_revisions(None, 50).unwrap();
+        let old_half = revs
+            .iter()
+            .find(|r| r.rev_id > mark && r.op == "supersede_old")
+            .expect("supersede_old revision")
+            .rev_id;
+        let err = store.rollback_revisions(&[old_half]).unwrap_err();
+        assert!(err.contains("supersede"), "{err}");
+        // Nothing changed: the old node is still superseded and the new one active.
+        assert_eq!(
+            store.inspect(c.id).unwrap().unwrap().status,
+            NodeStatus::Superseded
+        );
+        assert_eq!(
+            store.inspect(c2.id).unwrap().unwrap().status,
+            NodeStatus::Active
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_live_pair_left_elsewhere_does_not_block_an_unrelated_rollback() {
+        let dir = temp_dir("old_pair");
+        let store = Store::open(&dir).unwrap();
+        let d = |title: &str, form: Form, parents: Vec<u64>| Draft {
+            title: title.into(),
+            desc: "text".into(),
+            form,
+            edges: memb_core::edges_to(&parents),
+            properties: BTreeMap::new(),
+        };
+        let t = store.remember(d("T", Form::Topic, vec![])).unwrap();
+        let k = store.remember(d("K", Form::Fact, vec![t.id])).unwrap();
+        let c = store.remember(d("C", Form::Claim, vec![k.id])).unwrap();
+        let c2 = store
+            .supersede(c.id, d("C2", Form::Claim, vec![k.id]))
+            .unwrap();
+        // Force the pair an older version could leave: the old claim active beside its replacement.
+        store
+            .with_db(|db| {
+                let mut old = Store::load_all_nodes_locked(db)?.remove(&c.id).unwrap();
+                old.status = NodeStatus::Active;
+                let w = db.begin_write().map_err(|e| e.to_string())?;
+                {
+                    let mut nodes = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
+                    let bytes = stored_node(&old).map_err(|e| e.to_string())?;
+                    nodes
+                        .insert(old.id, bytes.as_slice())
+                        .map_err(|e| e.to_string())?;
+                }
+                w.commit().map_err(|e| e.to_string())?;
+                Ok(())
+            })
+            .unwrap();
+        // An unrelated creation is undone without trouble.
+        let mark = store.latest_revision_id().unwrap();
+        let other = store.remember(d("K2", Form::Fact, vec![t.id])).unwrap();
+        let group: Vec<u64> = (mark + 1..=store.latest_revision_id().unwrap()).collect();
+        store.rollback_revisions(&group).unwrap();
+        assert_eq!(
+            store.inspect(other.id).unwrap().unwrap().status,
+            NodeStatus::Retracted
+        );
+        // A rollback that touches one half of the pair is refused.
+        let mark = store.latest_revision_id().unwrap();
+        let patch = serde_json::from_value(serde_json::json!({"desc":"changed"})).unwrap();
+        store.update(c2.id, patch).unwrap();
+        let group: Vec<u64> = (mark + 1..=store.latest_revision_id().unwrap()).collect();
+        let err = store.rollback_revisions(&group).unwrap_err();
+        assert!(err.contains("both be active"), "{err}");
         fs::remove_dir_all(dir).unwrap();
     }
 
