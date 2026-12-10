@@ -1031,3 +1031,55 @@ fn refusals_name_the_key_the_allowed_values_and_the_limit() {
     drop(c);
     let _ = fs::remove_dir_all(&root);
 }
+
+/// 0.46.0: `search` takes `form` and `where`. They limit the hits before ranking, so a filtered
+/// search still lists the best nodes that pass.
+#[test]
+fn search_can_be_limited_by_form_and_by_property_values() {
+    let root = temp_root("searchfilter");
+    let mut c = Client::start(&root);
+    c.ok(
+        "define_form",
+        json!({"definition": decision(0)}),
+    );
+    c.ok("create_pocket", json!({"id":"pf","title":"Filters","description":"d","attach":["decision"]}));
+    for (title, status) in [
+        ("Orchard watering", "accepted"),
+        ("Orchard fencing", "rejected"),
+        ("Orchard ladder", "accepted"),
+    ] {
+        c.ok("remember", json!({"pocket":"pf","form":"decision","title":title,"desc":"x","properties":{"rationale":"r","status":status}}));
+    }
+    let all = c.tool("search", json!({"pocket":"pf","query":"Orchard"})).1;
+    assert!(
+        all.contains("watering") && all.contains("fencing") && all.contains("ladder"),
+        "{all}"
+    );
+    let rejected = c
+        .tool("search", json!({"pocket":"pf","query":"Orchard","where":{"status":"rejected"}}))
+        .1;
+    assert!(
+        rejected.contains("fencing") && !rejected.contains("watering") && !rejected.contains("ladder"),
+        "{rejected}"
+    );
+    let accepted = c
+        .tool("search", json!({"pocket":"pf","query":"Orchard","form":"decision","where":{"status":"accepted"}}))
+        .1;
+    assert!(
+        accepted.contains("watering") && accepted.contains("ladder") && !accepted.contains("fencing"),
+        "{accepted}"
+    );
+    let none = c
+        .tool("search", json!({"pocket":"pf","query":"Orchard","form":"claim"}))
+        .1;
+    assert!(none.contains("0 nodes match"), "{none}");
+    for bad in [
+        json!({"pocket":"pf","query":"Orchard","where":{}}),
+        json!({"pocket":"pf","query":"Orchard","where":{"status":["a"]}}),
+        json!({"pocket":"pf","query":"Orchard","form":"Not A Form"}),
+        json!({"pocket":"pf","query":"Orchard","extra":1}),
+    ] {
+        let (is_error, text) = c.tool("search", bad);
+        assert!(is_error, "{text}");
+    }
+}

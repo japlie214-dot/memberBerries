@@ -12,7 +12,7 @@ A pocket is a siloed knowledge graph with its own store, its own forms and its o
 4. `create_pocket` with an `id` (a to z, 0 to 9, `-`; starts with a letter; at most 32 characters), a short `title` and `description`, and `attach` (the forms it allows).
 5. `remember` with `pocket`, `form`, `title`, `desc`, `edges` (a form says whether it needs them) and optional `properties`. Create or find the node an edge points to first. Edges are labelled arrows of up to 10 characters; use `update` to add more later.
 
-**Writing well.** One idea per node: atomic, with a title you could find by. Link rather than repeat: an edge is cheaper and clearer than a copy. `search` with `pocket` before you write, so you extend instead of duplicating. `update` a node when it changes, or `supersede` it when the form allows (the old one stays in history); `retract` withdraws one, and a node others depend on needs `migrate_to_topic_id` or `force_cascade`. Never store credentials, personal data or raw dumps.
+**Writing well.** One idea per node: atomic, with a title you could find by. Link rather than repeat: an edge is cheaper and clearer than a copy. `search` with `pocket` before you write, so you extend instead of duplicating. To narrow a search, add `form` (a form name) and `where` (property values, for example `{"status":"open"}`): only nodes of that form with those values are hits. `update` a node when it changes, or `supersede` it when the form allows (the old one stays in history); `retract` withdraws one, and a node others depend on needs `migrate_to_topic_id` or `force_cascade`. Never store credentials, personal data or raw dumps.
 
 **Boundaries**
 - Pockets are siloed. A node, an edge and a search never cross from one pocket to another.

@@ -83,6 +83,67 @@ thread_local! {
     static TRACE: std::cell::RefCell<Trace> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }
 
+/// What a search is limited to (0.46.0). A node is a candidate only if it has this form and
+/// every one of these properties. A property equals a value when the stored value is equal, or
+/// is a list that holds it; numbers compare by value. Nodes an arrow leads to are not filtered:
+/// they are listed as related, not as hits.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Filter {
+    /// A form name (`topic`, `fact`, `claim` or a custom form of the pocket).
+    pub form: Option<String>,
+    /// Property name to the value it must hold.
+    pub props: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+impl Filter {
+    pub fn is_empty(&self) -> bool {
+        self.form.is_none() && self.props.is_empty()
+    }
+
+    pub fn matches(&self, node: &Node) -> bool {
+        use serde_json::Value;
+        if let Some(form) = &self.form {
+            let name = serde_json::to_value(node.form).ok();
+            if name.as_ref().and_then(Value::as_str) != Some(form.as_str()) {
+                return false;
+            }
+        }
+        let same = |a: &Value, b: &Value| match (a.as_f64(), b.as_f64()) {
+            (Some(x), Some(y)) if a.is_number() && b.is_number() => x == y,
+            _ => a == b,
+        };
+        self.props.iter().all(|(key, want)| {
+            match node.properties.get(key) {
+                Some(Value::Array(items)) => items.iter().any(|v| same(v, want)),
+                Some(have) => same(have, want),
+                None => false,
+            }
+        })
+    }
+}
+
+thread_local! {
+    /// The filter of the search running on this thread.
+    static FILTER: std::cell::RefCell<Option<Filter>> = const { std::cell::RefCell::new(None) };
+}
+
+fn active_filter() -> Option<Filter> {
+    FILTER.with(|f| f.borrow().clone()).filter(|f| !f.is_empty())
+}
+
+/// `search_explained`, limited to nodes that pass `filter`. The limit applies before ranking, so
+/// the best `top_k` matching nodes are listed, not the best nodes of which some pass.
+pub fn search_filtered(
+    store: &Store,
+    query: &str,
+    filter: &Filter,
+) -> Result<(Vec<Node>, Signals, Trace), String> {
+    FILTER.with(|f| *f.borrow_mut() = Some(filter.clone()));
+    let result = search_explained(store, query);
+    FILTER.with(|f| *f.borrow_mut() = None);
+    result
+}
+
 fn set_trace(trace: Trace) {
     TRACE.with(|t| *t.borrow_mut() = trace);
 }
@@ -1432,10 +1493,26 @@ fn fuse_edges(
     let version = store.kb_version().ok();
     let all = store.load_all_nodes()?;
     let mentions = es.text.then(|| edges::mention_map(&all));
-    let lexical = Store::lexical_scored_in(&all, query, 10, mentions.as_ref())?;
+    let filter = active_filter();
+    let passes = |id: &u64| {
+        filter
+            .as_ref()
+            .is_none_or(|f| all.get(id).is_some_and(|n| f.matches(n)))
+    };
+    let mut lexical = Store::lexical_scored_in(
+        &all,
+        query,
+        if filter.is_some() { all.len().max(10) } else { 10 },
+        mentions.as_ref(),
+    )?;
+    if filter.is_some() {
+        lexical.retain(|(id, _)| passes(id));
+        lexical.truncate(10);
+    }
     let is_active = |id: &u64| {
         all.get(id)
             .is_some_and(|n| n.status == memb_core::NodeStatus::Active)
+            && passes(id)
     };
     let mut vectors: Vec<(u64, f32)> = Vec::new();
     let base: std::collections::BTreeMap<u64, f64> = match query_vec {
@@ -1594,7 +1671,24 @@ fn fuse_with_params(
     floor: f32,
     params: &FusionParams,
 ) -> Result<Vec<Node>, String> {
-    let lexical = store.search_lexical_scored(query, 10)?;
+    let filter = active_filter();
+    let filter_nodes = if filter.is_some() {
+        Some(store.load_all_nodes()?)
+    } else {
+        None
+    };
+    let passes = |id: &u64| match (&filter, &filter_nodes) {
+        (Some(f), Some(all)) => all.get(id).is_some_and(|n| f.matches(n)),
+        _ => true,
+    };
+    let mut lexical = store.search_lexical_scored(
+        query,
+        filter_nodes.as_ref().map_or(10, |a| a.len().max(10)),
+    )?;
+    if filter.is_some() {
+        lexical.retain(|(id, _)| passes(id));
+        lexical.truncate(10);
+    }
     let fused_seeds: Vec<u64> = if let Some(qv) = query_vec {
         let all = if index_is_active {
             None
@@ -1609,6 +1703,7 @@ fn fuse_with_params(
                         .is_some_and(|n| n.status == memb_core::NodeStatus::Active)
                 })
             })
+            .filter(|(id, _)| passes(id))
             .map(|(id, nv)| (qv.cosine(nv), *id))
             .filter(|(s, _)| *s > floor)
             .collect();

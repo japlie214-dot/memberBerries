@@ -5,6 +5,14 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.46.0 (2026-12-10)
+
+Search can be limited by form and by property values.
+
+- **`search` takes `form` and `where`.** `form` is a form name (`topic`, `fact`, `claim` or a custom form); `where` is 1 to 8 properties with a text, number or true/false value each. A node is a hit only if it has that form and every one of those values (a property that is a list passes when it holds the value; numbers compare by value; text is exact). The limit applies before ranking, so the hits are the best nodes that pass. Nodes an arrow leads to are still listed as related. Bad values are refused with the rule: `where` of 0 or more than 8 properties, a list or object value, a text over 256 bytes, a form name that is not one.
+- **`memb search` takes `--form <name>` and `--where <property>=<value>`** (repeatable), before or after the query.
+- **Not changed:** the ranking, the scores, the flags, the default (no filter) answer, the store format. `describe_form` and `inspect` are as before; they do not list nodes.
+
 ## 0.45.0 (2026-12-10)
 
 A chunk that is not there is said to be missing.
