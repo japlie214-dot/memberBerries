@@ -2595,7 +2595,8 @@ impl Server {
                 let result = self
                     .store
                     .with_db(|db| memb_scroll::read_chunk(db, &chunk, offset, limit))
-                    .map_err(|_| "unable to read scroll chunk")?;
+                    .map_err(|_| "unable to read scroll chunk")?
+                    .ok_or("no such chunk: scroll_chunk_read reads a chunk id from a scroll, and this store has none by that id")?;
                 let text =
                     serde_json::to_string(&result).map_err(|_| "unable to read scroll chunk")?;
                 if memb_core::reject_secrets(&text).is_err() {

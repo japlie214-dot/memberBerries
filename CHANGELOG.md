@@ -5,6 +5,13 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.45.0 (2026-12-10)
+
+A chunk that is not there is said to be missing.
+
+- **`scroll_chunk_read` names the missing chunk.** Asked for a chunk id the store does not hold, the tool answered `{"chunk":null}` as if it had read something. It now refuses with `no such chunk` and says the store has none by that id, as `memb chunk read` and the web page already did. The curator's own `scroll_chunk_read` does the same for a chunk of its run that is gone from the store.
+- **Not changed:** the capture gate, the credential check on what is shown, the paging limits, the store format, the other tools.
+
 ## 0.44.0 (2026-12-10)
 
 Agents use pockets with no friction, and there are two skills: a short one for memb and one for pockets.

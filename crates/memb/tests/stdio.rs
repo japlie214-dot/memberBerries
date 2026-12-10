@@ -311,13 +311,16 @@ fn hooks_honor_the_capture_switch_exclusions_and_deduplicate() {
         .contains("Synthetic node"));
     let second = invoke(true, false, false);
     assert!(second.stdout.is_empty());
+    let (is_error, text) = client.tool(
+        "scroll_chunk_read",
+        json!({"chunk_id":"chk_cc_session1_0000"}),
+    );
+    assert!(is_error);
+    // 0.45.0: a chunk the store does not hold is said to be missing, not returned as null.
+    let text = text.to_string();
     assert!(
-        client
-            .tool(
-                "scroll_chunk_read",
-                json!({"chunk_id":"chk_cc_session1_0000"})
-            )
-            .0
+        text.contains("no such chunk") || text.contains("scroll access is disabled"),
+        "{text}"
     );
     drop(client);
     std::fs::remove_dir_all(root).unwrap();

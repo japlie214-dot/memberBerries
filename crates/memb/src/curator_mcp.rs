@@ -282,7 +282,8 @@ impl Curator {
         let data = self
             .store
             .with_db(|db| memb_scroll::read_chunk(db, chunk, offset, limit as usize))
-            .map_err(|_| "unable to read the chunk")?;
+            .map_err(|_| "unable to read the chunk")?
+            .ok_or("no such chunk: the store holds no chunk by that id")?;
         let text = serde_json::to_string(&json!({"chunk": data}))
             .map_err(|_| "unable to read the chunk")?;
         if memb_core::reject_secrets(&text).is_err() {
