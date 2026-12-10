@@ -3174,7 +3174,11 @@ x = 1
     #[test]
     fn the_program_copy_refuses_a_link_or_folder_in_the_way_and_touches_nothing_outside() {
         use std::process::Stdio;
-        let tmp = std::env::temp_dir().join(format!("memb_bin_guard_{}", std::process::id()));
+        // The temp folder is spelled in its real long form: on a CI runner it is an 8.3 short
+        // path (`RUNNER~1`), which memb rightly refuses as an alias, and that is not what is tested.
+        let base = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let base = PathBuf::from(base.to_string_lossy().trim_start_matches(r"\\?\"));
+        let tmp = base.join(format!("memb_bin_guard_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let victim = tmp.join("victim");
         std::fs::create_dir_all(victim.join("sub")).unwrap();

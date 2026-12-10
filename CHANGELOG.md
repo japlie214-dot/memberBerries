@@ -13,6 +13,7 @@ Counts that say what is live, and tests for the two refusals of the chunk reader
 - **Chunk reader tests.** The capture and memory-switch gate and the credential refusal are now separate functions with their own tests (`MEMB_OFF` and `MEMB_INTERNAL` are covered by the same gate as `MEMB_NO_MEMORY`).
 - **Docs.** `wiki/Install.md` records that `claude plugin update` from 0.40.0 to 0.41.0 was checked, and that the daemon's copy of the program moves only with `memb setup task`.
 - **Not changed:** the store, the tools, forms and pockets, search.
+- **CI test fix (test only).** `setup::tests::the_program_copy_refuses_a_link_or_folder_in_the_way_and_touches_nothing_outside` failed on the GitHub Windows runner because its temp folder is an 8.3 short path (`RUNNER~1`), which memb correctly refuses as an alias. The test now spells the folder in its real long form. No product change; it passes locally with a short `TEMP`.
 
 ## 0.41.0 (2026-12-09)
 
