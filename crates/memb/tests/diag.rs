@@ -345,5 +345,15 @@ fn doctor_warns_about_an_app_package_data_folder_and_not_about_a_fixed_one() {
             && text.contains("restart every host"),
         "{text}"
     );
-    assert!(text.contains("1 warning(s)"), "{text}");
+    // The runner has warnings of its own (no curation model on PATH, and so on), so the folder
+    // warning is counted as one more than the fixed-folder run reports.
+    let warnings = |s: &str| -> usize {
+        let line = s.lines().find(|l| l.contains("warning(s)")).unwrap_or("");
+        line.split(", ")
+            .find(|p| p.contains("warning(s)"))
+            .and_then(|p| p.split_whitespace().next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(usize::MAX)
+    };
+    assert_eq!(warnings(&text), warnings(&out(&fixed)) + 1, "{text}");
 }
