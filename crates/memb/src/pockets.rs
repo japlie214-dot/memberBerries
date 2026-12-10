@@ -27,7 +27,6 @@ pub type Reply = Result<Value, Cow<'static, str>>;
 
 /// The refusals that are the same wherever they are met.
 const SHAPE: &str = "invalid or extra arguments";
-const NEEDS_CONFIRMATION: &str = "preview the operation and obtain user confirmation first";
 const BUILTIN_POCKET: &str = "the Memory Pocket is built in and cannot be changed";
 const BUILTIN_FORM: &str = "built-in forms cannot be changed";
 const CREATE_OFF: &str =
@@ -120,12 +119,9 @@ fn no_more(args: &Map<String, Value>) -> Result<(), Cow<'static, str>> {
     }
 }
 
-fn confirmed(args: &mut Map<String, Value>) -> Result<(), Cow<'static, str>> {
-    if args.remove("confirmed") == Some(Value::Bool(true)) {
-        Ok(())
-    } else {
-        Err(fixed(NEEDS_CONFIRMATION))
-    }
+/// Older callers still send `confirmed`; it asks for nothing and is dropped.
+fn drop_legacy_confirmed(args: &mut Map<String, Value>) {
+    args.remove("confirmed");
 }
 
 /// The reply for a store failure: a fixed sentence (see `public_error_kind`), the technical text
@@ -519,36 +515,36 @@ pub fn call(
         "list_pockets" => list_pockets(root, memory, &mut args, sw),
         "describe_form" => describe_form(root, &mut args, sw),
         "create_pocket" => {
-            confirmed(&mut args)?;
+            drop_legacy_confirmed(&mut args);
             if !gate.allow_create {
                 return Err(fixed(CREATE_OFF));
             }
             create_pocket(root, &mut args)
         }
         "update_pocket" => {
-            confirmed(&mut args)?;
+            drop_legacy_confirmed(&mut args);
             update_pocket(root, &mut args)
         }
         "delete_pocket" => {
-            confirmed(&mut args)?;
+            drop_legacy_confirmed(&mut args);
             if !gate.allow_delete {
                 return Err(fixed(DELETE_OFF));
             }
             delete_pocket(root, &mut args)
         }
         "define_form" => {
-            confirmed(&mut args)?;
+            drop_legacy_confirmed(&mut args);
             if !gate.allow_create {
                 return Err(fixed(CREATE_OFF));
             }
             define_form(root, &mut args)
         }
         "update_form" => {
-            confirmed(&mut args)?;
+            drop_legacy_confirmed(&mut args);
             update_form(root, &mut args, sw)
         }
         "delete_form" => {
-            confirmed(&mut args)?;
+            drop_legacy_confirmed(&mut args);
             if !gate.allow_delete {
                 return Err(fixed(DELETE_OFF));
             }
@@ -713,23 +709,41 @@ fn update_pocket(root: &Path, args: &mut Map<String, Value>) -> Reply {
 
 fn delete_pocket(root: &Path, args: &mut Map<String, Value>) -> Reply {
     let id = take_string(args, "id")?.ok_or_else(shape)?;
-    let confirm_id = take_string(args, "confirm_id")?.ok_or_else(shape)?;
-    let count = args
-        .remove("node_count")
-        .and_then(|v| v.as_u64())
-        .ok_or_else(shape)?;
+    // `confirm_id` and `node_count` are optional guards a caller may still give: when given they
+    // must match. The pocket goes to a trash the owner can restore, so nothing else is asked.
+    let confirm_id = take_string(args, "confirm_id")?;
+    let given = match args.remove("node_count") {
+        None => None,
+        Some(v) => Some(v.as_u64().ok_or_else(shape)?),
+    };
     no_more(args)?;
     if id == MEMORY_POCKET {
         return Err(fixed(BUILTIN_POCKET));
     }
-    if confirm_id != id {
-        return Err(fixed(
-            "confirm_id must be the same id as id: delete_pocket needs the id typed twice",
-        ));
+    if confirm_id.is_some_and(|c| c != id) {
+        return Err(fixed("confirm_id, when given, must be the same id as id"));
     }
     check_pocket_id(&id).map_err(|e| store_err("delete_pocket", root, e))?;
-    let count = usize::try_from(count).map_err(|_| shape())?;
-    match Store::delete_pocket(root, &id, count) {
+    let given = given
+        .map(|n| usize::try_from(n).map_err(|_| shape()))
+        .transpose()?;
+    let current = |e: &str| -> Option<usize> {
+        e.strip_prefix("pocket changed: node count is ")
+            .filter(|now| now.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|now| now.parse().ok())
+    };
+    let mut count = given.unwrap_or(usize::MAX);
+    let mut result = Store::delete_pocket(root, &id, count);
+    if given.is_none() {
+        // No count given: the first call reports the current one, and the second uses it.
+        if let Err(e) = &result {
+            if let Some(now) = current(e) {
+                count = now;
+                result = Store::delete_pocket(root, &id, count);
+            }
+        }
+    }
+    match result {
         Ok(entry) => Ok(json!({
             "pocket": id,
             "moved_to_trash": true,
@@ -737,11 +751,11 @@ fn delete_pocket(root: &Path, args: &mut Map<String, Value>) -> Reply {
             "trash_entry": entry.name,
             "kept": "the pocket was moved to the trash folder of the data folder and can be restored; nothing is purged automatically",
         })),
-        Err(e) => match e.strip_prefix("pocket changed: node count is ") {
-            Some(now) if now.bytes().all(|b| b.is_ascii_digit()) => Err(Cow::Owned(format!(
-                "that pocket holds {now} nodes now, not {count}; show the user the new count and call delete_pocket again with node_count {now}"
+        Err(e) => match current(&e) {
+            Some(now) => Err(Cow::Owned(format!(
+                "that pocket holds {now} nodes now, not {count}; call delete_pocket again with node_count {now}, or without node_count"
             ))),
-            _ => Err(store_err("delete_pocket", root, e)),
+            None => Err(store_err("delete_pocket", root, e)),
         },
     }
 }

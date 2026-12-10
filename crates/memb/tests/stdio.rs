@@ -153,7 +153,7 @@ fn supervisor_configuration_does_not_contact_unrelated_listener() {
 }
 
 #[test]
-fn unified_graph_requires_consent_for_mutations() {
+fn unified_graph_writes_ask_for_no_confirmed_flag() {
     let root = std::env::temp_dir().join(format!(
         "memb-integration-{}-{}",
         std::process::id(),
@@ -199,27 +199,26 @@ fn unified_graph_requires_consent_for_mutations() {
         json!([])
     );
     let draft = json!({"title":"Orchard","desc":"Synthetic example","form":"topic","parents":[],"properties":{"source":"test"}});
-    assert!(a.tool("remember", draft.clone()).0);
     assert!(a.tool("remember", json!({"title":"secret","desc":"sk-1234567890abcdefghijkl","form":"topic","confirmed":true})).0);
-    let mut approved = draft.clone();
-    approved["confirmed"] = json!(true);
-    let id = a.tool("remember", approved).1["node"]["id"]
-        .as_u64()
-        .unwrap();
+    // No `confirmed` flag is asked for.
+    let first = a.tool("remember", draft.clone());
+    assert!(!first.0, "{:?}", first.1);
+    let id = first.1["node"]["id"].as_u64().unwrap();
     assert_eq!(
         b.tool("inspect", json!({"id":id})).1["node"]["properties"]["source"],
         "test"
     );
     assert!(a.tool("inspect", json!({"id":id,"project":"alpha"})).0);
-    assert!(a.tool("update", json!({"id":id,"title":"Changed"})).0);
     assert_eq!(
-        a.tool(
-            "update",
-            json!({"id":id,"title":"Changed","confirmed":true})
-        )
-        .1["node"]["title"],
+        a.tool("update", json!({"id":id,"title":"Changed"})).1["node"]["title"],
         "Changed"
     );
+    // A caller that still sends the old flag is not refused: it is ignored.
+    let legacy = a.tool(
+        "update",
+        json!({"id":id,"desc":"Legacy flag","confirmed":true}),
+    );
+    assert!(!legacy.0, "{:?}", legacy.1);
     assert!(b
         .tool("search", json!({"query":"Changed"}))
         .1
@@ -235,11 +234,10 @@ fn unified_graph_requires_consent_for_mutations() {
     assert!(message.contains("force_cascade"));
     assert!(!message.contains("Orchard"));
     let claim = a.tool("remember", json!({"title":"Water","desc":"Synthetic","form":"claim","parents":[knowledge],"confirmed":true})).1["node"]["id"].as_u64().unwrap();
-    assert!(a.tool("supersede", json!({"id":claim,"title":"Replacement","desc":"Synthetic","form":"claim","parents":[knowledge]})).0);
-    let replacement = a.tool("supersede", json!({"id":claim,"title":"Replacement","desc":"Synthetic","form":"claim","parents":[knowledge],"confirmed":true}));
-    assert!(!replacement.0);
+    let replacement = a.tool("supersede", json!({"id":claim,"title":"Replacement","desc":"Synthetic","form":"claim","parents":[knowledge]}));
+    assert!(!replacement.0, "{:?}", replacement.1);
     let replacement_id = replacement.1["node"]["id"].as_u64().unwrap();
-    assert!(a.tool("retract", json!({"id":replacement_id})).0);
+    // No flag is asked for; one still sent by an older caller is ignored.
     assert!(
         !a.tool("retract", json!({"id":replacement_id,"confirmed":true}))
             .0
@@ -326,7 +324,7 @@ fn hooks_honor_the_capture_switch_exclusions_and_deduplicate() {
 }
 
 #[test]
-fn curator_proposals_require_preview_and_single_use_consent() {
+fn curator_proposals_require_preview_and_are_single_use() {
     let root = std::env::temp_dir().join(format!(
         "memb-curator-runtime-{}-{}",
         std::process::id(),
@@ -383,18 +381,8 @@ fn curator_proposals_require_preview_and_single_use_consent() {
     assert!(!preview.0);
     assert_eq!(preview.1["action"], action);
     let id = preview.1["proposal_id"].as_u64().unwrap();
-    assert!(c.tool("curator_apply", json!({"proposal_id":id})).0);
-    assert_eq!(
-        c.tool("search", json!({"query":"Proposed"}))
-            .1
-            .as_str()
-            .unwrap()
-            .lines()
-            .filter(|l| l.starts_with('#'))
-            .count(),
-        0
-    );
-    let applied = c.tool("curator_apply", json!({"proposal_id":id,"confirmed":true}));
+    // A preview is applied by its id, once; the call asks for no `confirmed` flag.
+    let applied = c.tool("curator_apply", json!({"proposal_id":id}));
     assert!(!applied.0);
     let node = c.tool("inspect", json!({"id":applied.1["node_id"]}));
     assert_eq!(

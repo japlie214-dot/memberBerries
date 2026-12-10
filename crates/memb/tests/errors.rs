@@ -241,7 +241,7 @@ fn a_tool_called_without_arguments_or_with_the_wrong_shape_names_its_rule() {
         ("remember", "\"title\", \"desc\", \"form\""),
         ("update", "\"id\""),
         ("supersede", "\"claim\""),
-        ("retract", "\"confirmed\": true"),
+        ("retract", "\"id\""),
         ("scroll_chunk_read", "\"chunk_id\""),
     ];
     for (tool, words) in cases {

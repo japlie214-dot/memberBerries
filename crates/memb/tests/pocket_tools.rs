@@ -674,11 +674,46 @@ fn update_pocket_switches_a_pocket_off_or_read_only_and_checks_attach_and_detach
         json!({"id":"no-such","title":"x","confirmed":true}),
     );
     assert!(text.starts_with("no such pocket"), "{text}");
-    // Mutating tools need the confirmation.
-    let text = c.refused("update_pocket", json!({"id":"lab","title":"x"}));
-    assert_eq!(
-        text,
-        "preview the operation and obtain user confirmation first"
+    // Mutating tools ask for no `confirmed` flag; a caller that still sends one is not refused either.
+    c.ok("update_pocket", json!({"id":"lab","title":"x"}));
+    c.ok(
+        "update_pocket",
+        json!({"id":"lab","title":"y","confirmed":true}),
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_agent_builds_uses_and_deletes_a_pocket_with_no_flag_and_no_extra_arguments() {
+    let root = temp_root("noflag");
+    let mut c = Client::start(&root);
+    c.ok("define_form", json!({"definition": decision(0)}));
+    c.ok(
+        "create_pocket",
+        json!({"id":"free","title":"Free","attach":["decision"]}),
+    );
+    c.ok(
+        "remember",
+        json!({"pocket":"free","form":"decision","title":"Use redb","desc":"d","properties":{"rationale":"one file"}}),
+    );
+    // The old flag, still sent by an older caller, changes nothing.
+    c.ok(
+        "update_pocket",
+        json!({"id":"free","title":"Free pocket","confirmed":true}),
+    );
+    // Deleting needs the id only; the pocket goes to the trash with its node count.
+    let gone = c.ok("delete_pocket", json!({"id":"free"}));
+    assert_eq!(gone["moved_to_trash"], true, "{gone}");
+    assert_eq!(gone["nodes"], 1, "{gone}");
+    // A caller that does give a count, or the id twice, is still checked.
+    c.ok("create_pocket", json!({"id":"again","attach":["decision"]}));
+    let text = c.refused("delete_pocket", json!({"id":"again","confirm_id":"other"}));
+    assert!(text.contains("confirm_id"), "{text}");
+    let text = c.refused("delete_pocket", json!({"id":"again","node_count":5}));
+    assert!(text.contains("holds 0 nodes now"), "{text}");
+    c.ok(
+        "delete_pocket",
+        json!({"id":"again","confirm_id":"again","node_count":0}),
     );
     let _ = fs::remove_dir_all(&root);
 }
@@ -843,12 +878,16 @@ fn the_tool_list_has_eighteen_tools_with_the_right_annotations() {
         let t = get(name);
         assert_eq!(t["annotations"]["destructiveHint"], false, "{name}");
         assert!(
-            t["inputSchema"]["required"]
+            !t["inputSchema"]["required"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|r| r == "confirmed"),
-            "{name}"
+            "{name} asks for no confirmed"
+        );
+        assert!(
+            t["inputSchema"]["properties"].get("confirmed").is_none(),
+            "{name} has no confirmed property"
         );
     }
     // remember's form is a plain string now (any attached form), no enum.

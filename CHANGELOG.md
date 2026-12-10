@@ -5,6 +5,16 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.44.0 (2026-12-10)
+
+Agents use pockets with no friction, and there are two skills: a short one for memb and one for pockets.
+
+- **No `confirmed` flag.** `remember`, `update`, `supersede`, `retract`, `curator_apply` and every pocket and form tool (`create_pocket`, `update_pocket`, `delete_pocket`, `define_form`, `update_form`, `delete_form`) no longer ask for `"confirmed": true`, and the flag is gone from the tool schemas. The flag was a boolean the agent set itself: it proved nothing, and it made every write look like it needed a person. A caller that still sends it is not refused: the key is dropped. A write is refused only for the reasons that were always real (a form's rules, a limit, a switch the owner set, a secret). `curator_apply` still applies a preview by its id, once.
+- **`delete_pocket` takes the id only.** `confirm_id` and `node_count` are optional guards now: given, they must match (a wrong count still answers with the new one). The pocket goes to the trash folder, where the owner can restore it, as before.
+- **Wording agents read.** The server instructions no longer say "ask before every mutation": they say pockets are the agent's to use freely and that the Memory Pocket fills itself. The descriptions of `remember`, `update`, `supersede` and `retract` no longer say "explicitly approved node", and the pocket and form tools no longer say "preview to the user first". `curator_apply` keeps its wording: a curator preview is applied after the user approves that exact proposal.
+- **Two skills.** The `memb` skill is now an introduction: the Memory Pocket fills itself (capture, the curator and the hooks), an agent's usual job is to search it, and any notes or knowledge system an agent wants, anything that benefits from a graph and vector search, belongs in a pocket. The new `pockets` skill teaches the work: list, describe a form, define a form, create a pocket, write, link, search; the boundaries (pockets are siloed, the Memory Pocket and the built-in forms cannot be changed) and the caps. `memb.plugin` carries both (`skills/pockets/SKILL.md` is in the packaged files).
+- **Not changed:** the caps (16 pockets, 64 forms, 16 trash entries), `pockets.allow_agent_create` and `pockets.allow_agent_delete`, the owner's read-only and off switches, the typed confirmations of the command-line `rollback`, `restore` and `proposals apply`, the store format.
+
 ## 0.43.0 (2026-12-10)
 
 Undoing half of a supersede is refused.
