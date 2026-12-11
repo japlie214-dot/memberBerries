@@ -600,7 +600,9 @@ fn main() {
             }
             return;
         }
-        eprintln!("Usage: memb search [--json] [--form <name>] [--where <property>=<value>]... <query>");
+        eprintln!(
+            "Usage: memb search [--json] [--form <name>] [--where <property>=<value>]... <query>"
+        );
         std::process::exit(2);
     }
     if args.first().is_some_and(|a| a == "web") {
@@ -2186,7 +2188,9 @@ fn run_search_filtered(
 
 /// Takes the optional `form` and `where` out of a `search` call (0.46.0). `where` is an object of
 /// 1 to 8 property names, each with a text (up to 256 bytes), number or true/false value.
-fn search_filter(args: &mut serde_json::Map<String, Value>) -> Result<memb_rag::Filter, &'static str> {
+fn search_filter(
+    args: &mut serde_json::Map<String, Value>,
+) -> Result<memb_rag::Filter, &'static str> {
     let mut filter = memb_rag::Filter::default();
     if let Some(form) = args.remove("form") {
         let name = form.as_str().ok_or("form must be a form name")?;

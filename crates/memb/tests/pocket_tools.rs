@@ -1038,11 +1038,11 @@ fn refusals_name_the_key_the_allowed_values_and_the_limit() {
 fn search_can_be_limited_by_form_and_by_property_values() {
     let root = temp_root("searchfilter");
     let mut c = Client::start(&root);
+    c.ok("define_form", json!({"definition": decision(0)}));
     c.ok(
-        "define_form",
-        json!({"definition": decision(0)}),
+        "create_pocket",
+        json!({"id":"pf","title":"Filters","description":"d","attach":["decision"]}),
     );
-    c.ok("create_pocket", json!({"id":"pf","title":"Filters","description":"d","attach":["decision"]}));
     for (title, status) in [
         ("Orchard watering", "accepted"),
         ("Orchard fencing", "rejected"),
@@ -1056,33 +1056,47 @@ fn search_can_be_limited_by_form_and_by_property_values() {
         "{all}"
     );
     let rejected = c
-        .tool("search", json!({"pocket":"pf","query":"Orchard","where":{"status":"rejected"}}))
+        .tool(
+            "search",
+            json!({"pocket":"pf","query":"Orchard","where":{"status":"rejected"}}),
+        )
         .1;
     assert!(
-        rejected.contains("fencing") && !rejected.contains("watering") && !rejected.contains("ladder"),
+        rejected.contains("fencing")
+            && !rejected.contains("watering")
+            && !rejected.contains("ladder"),
         "{rejected}"
     );
     let accepted = c
         .tool("search", json!({"pocket":"pf","query":"Orchard","form":"decision","where":{"status":"accepted"}}))
         .1;
     assert!(
-        accepted.contains("watering") && accepted.contains("ladder") && !accepted.contains("fencing"),
+        accepted.contains("watering")
+            && accepted.contains("ladder")
+            && !accepted.contains("fencing"),
         "{accepted}"
     );
     let none = c
-        .tool("search", json!({"pocket":"pf","query":"Orchard","form":"claim"}))
+        .tool(
+            "search",
+            json!({"pocket":"pf","query":"Orchard","form":"claim"}),
+        )
         .1;
     assert!(none.contains("0 nodes match"), "{none}");
     let nine: serde_json::Map<String, serde_json::Value> =
         (0..9).map(|i| (format!("p{i}"), json!("v"))).collect();
     let eight: serde_json::Map<String, serde_json::Value> =
         (0..8).map(|i| (format!("p{i}"), json!("v"))).collect();
-    let (eight_error, eight_text) =
-        c.tool("search", json!({"pocket":"pf","query":"Orchard","where":eight}));
+    let (eight_error, eight_text) = c.tool(
+        "search",
+        json!({"pocket":"pf","query":"Orchard","where":eight}),
+    );
     assert!(!eight_error, "{eight_text}");
     // The old name of the fact form is accepted by the form filter.
-    let (old_error, old_text) =
-        c.tool("search", json!({"pocket":"pf","query":"Orchard","form":"knowledge"}));
+    let (old_error, old_text) = c.tool(
+        "search",
+        json!({"pocket":"pf","query":"Orchard","form":"knowledge"}),
+    );
     assert!(!old_error, "{old_text}");
     for bad in [
         json!({"pocket":"pf","query":"Orchard","where":nine}),

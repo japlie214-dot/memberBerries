@@ -784,7 +784,11 @@ fn the_cli_form_filter_reads_knowledge_as_fact_and_keeps_only_that_form() {
             .args(["search", "--json", "--form", form, "wombats"])
             .output()
             .unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
         reply["hits"]
             .as_array()

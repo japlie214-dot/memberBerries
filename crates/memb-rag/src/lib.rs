@@ -112,13 +112,13 @@ impl Filter {
             (Some(x), Some(y)) if a.is_number() && b.is_number() => x == y,
             _ => a == b,
         };
-        self.props.iter().all(|(key, want)| {
-            match node.properties.get(key) {
+        self.props
+            .iter()
+            .all(|(key, want)| match node.properties.get(key) {
                 Some(Value::Array(items)) => items.iter().any(|v| same(v, want)),
                 Some(have) => same(have, want),
                 None => false,
-            }
-        })
+            })
     }
 }
 
@@ -128,7 +128,9 @@ thread_local! {
 }
 
 fn active_filter() -> Option<Filter> {
-    FILTER.with(|f| f.borrow().clone()).filter(|f| !f.is_empty())
+    FILTER
+        .with(|f| f.borrow().clone())
+        .filter(|f| !f.is_empty())
 }
 
 /// `search_explained`, limited to nodes that pass `filter`. The limit applies before ranking, so
@@ -1513,7 +1515,11 @@ fn fuse_edges(
     let mut lexical = Store::lexical_scored_in(
         &all,
         query,
-        if filter.is_some() { all.len().max(10) } else { 10 },
+        if filter.is_some() {
+            all.len().max(10)
+        } else {
+            10
+        },
         mentions.as_ref(),
     )?;
     if filter.is_some() {
@@ -1692,10 +1698,8 @@ fn fuse_with_params(
         (Some(f), Some(all)) => all.get(id).is_some_and(|n| f.matches(n)),
         _ => true,
     };
-    let mut lexical = store.search_lexical_scored(
-        query,
-        filter_nodes.as_ref().map_or(10, |a| a.len().max(10)),
-    )?;
+    let mut lexical = store
+        .search_lexical_scored(query, filter_nodes.as_ref().map_or(10, |a| a.len().max(10)))?;
     if filter.is_some() {
         lexical.retain(|(id, _)| passes(id));
         lexical.truncate(10);
