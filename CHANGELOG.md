@@ -5,6 +5,16 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.47.0 (2026-12-11)
+
+The search filters are hardened.
+
+- **`memb search --form knowledge` works.** The tool already read the old name of the fact form as `fact`; the command line now does too.
+- **A search that panics no longer leaves its filter behind.** The filter is cleared by a guard when the search ends, however it ends, so a later search on the same thread cannot inherit it.
+- **Tests for the CLI and the guard.** The real binary is run with `--form knowledge`, `fact` and `topic` and lists the right nodes; a unit test panics inside the filtered scope and checks the filter is gone.
+- **Tests for the limits.** `where` of 8 properties passes and 9 is refused; a property name of 65 bytes and a text value of 257 bytes are refused; `form: "knowledge"` is accepted.
+- **Not changed:** the ranking, the scores, the replies, the store format.
+
 ## 0.46.0 (2026-12-10)
 
 Search can be limited by form and by property values.

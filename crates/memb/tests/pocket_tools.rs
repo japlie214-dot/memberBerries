@@ -1073,7 +1073,21 @@ fn search_can_be_limited_by_form_and_by_property_values() {
         .tool("search", json!({"pocket":"pf","query":"Orchard","form":"claim"}))
         .1;
     assert!(none.contains("0 nodes match"), "{none}");
+    let nine: serde_json::Map<String, serde_json::Value> =
+        (0..9).map(|i| (format!("p{i}"), json!("v"))).collect();
+    let eight: serde_json::Map<String, serde_json::Value> =
+        (0..8).map(|i| (format!("p{i}"), json!("v"))).collect();
+    let (eight_error, eight_text) =
+        c.tool("search", json!({"pocket":"pf","query":"Orchard","where":eight}));
+    assert!(!eight_error, "{eight_text}");
+    // The old name of the fact form is accepted by the form filter.
+    let (old_error, old_text) =
+        c.tool("search", json!({"pocket":"pf","query":"Orchard","form":"knowledge"}));
+    assert!(!old_error, "{old_text}");
     for bad in [
+        json!({"pocket":"pf","query":"Orchard","where":nine}),
+        json!({"pocket":"pf","query":"Orchard","where":{"k".repeat(65):"v"}}),
+        json!({"pocket":"pf","query":"Orchard","where":{"status":"v".repeat(257)}}),
         json!({"pocket":"pf","query":"Orchard","where":{}}),
         json!({"pocket":"pf","query":"Orchard","where":{"status":["a"]}}),
         json!({"pocket":"pf","query":"Orchard","form":"Not A Form"}),

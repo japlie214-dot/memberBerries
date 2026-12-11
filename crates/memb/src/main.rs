@@ -564,7 +564,11 @@ fn main() {
             match a.as_str() {
                 "--json" => as_json = true,
                 "--form" => match it.next() {
-                    Some(v) if memb_core::is_form_name(v) => filter.form = Some(v.clone()),
+                    Some(v) if memb_core::is_form_name(v) => {
+                        // The old name of the fact form still works.
+                        let name = if v == "knowledge" { "fact" } else { v.as_str() };
+                        filter.form = Some(name.to_string());
+                    }
                     _ => usable = false,
                 },
                 "--where" => match it.next().and_then(|v| v.split_once('=')) {

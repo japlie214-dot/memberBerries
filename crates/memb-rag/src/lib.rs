@@ -138,10 +138,21 @@ pub fn search_filtered(
     query: &str,
     filter: &Filter,
 ) -> Result<(Vec<Node>, Signals, Trace), String> {
+    with_filter(filter, || search_explained(store, query))
+}
+
+/// Runs `run` with `filter` set for this thread. The filter is cleared when `run` ends, also when
+/// it panics, so a later search on the thread cannot inherit it.
+fn with_filter<T>(filter: &Filter, run: impl FnOnce() -> T) -> T {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            FILTER.with(|f| *f.borrow_mut() = None);
+        }
+    }
     FILTER.with(|f| *f.borrow_mut() = Some(filter.clone()));
-    let result = search_explained(store, query);
-    FILTER.with(|f| *f.borrow_mut() = None);
-    result
+    let _clear = Clear;
+    run()
 }
 
 fn set_trace(trace: Trace) {
@@ -1754,6 +1765,23 @@ mod tests {
     use super::*;
     use memb_core::{Draft, Form};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_panicking_search_does_not_leave_its_filter_on_the_thread() {
+        let filter = Filter {
+            form: Some("fact".into()),
+            ..Filter::default()
+        };
+        assert!(active_filter().is_none());
+        let seen = with_filter(&filter, active_filter);
+        assert_eq!(seen, Some(filter.clone()));
+        assert!(active_filter().is_none(), "cleared after a normal end");
+        let caught = std::panic::catch_unwind(|| {
+            with_filter(&filter, || -> () { panic!("search blew up") })
+        });
+        assert!(caught.is_err());
+        assert!(active_filter().is_none(), "cleared after a panic");
+    }
 
     #[test]
     fn a_weak_keyword_hit_cannot_outvote_a_confident_vector_match_but_a_strong_one_can() {

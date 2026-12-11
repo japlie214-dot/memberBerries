@@ -771,3 +771,29 @@ fn an_empty_pocket_says_it_holds_no_nodes_and_names_remember() {
     drop(c);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn the_cli_form_filter_reads_knowledge_as_fact_and_keeps_only_that_form() {
+    let root = temp_root("cliform");
+    let mut c = Client::start(&root);
+    let topic = c.remember("topic", "Wombats", "burrowing animals", &[]);
+    let fact = c.remember("fact", "Wombats dig", "wombats dig long burrows", &[topic]);
+    drop(c);
+    let hit_ids = |form: &str| -> Vec<u64> {
+        let out = base_command(&root, true, &[])
+            .args(["search", "--json", "--form", form, "wombats"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        reply["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|h| h["id"].as_u64())
+            .collect()
+    };
+    assert_eq!(hit_ids("knowledge"), vec![fact]);
+    assert_eq!(hit_ids("fact"), vec![fact]);
+    assert_eq!(hit_ids("topic"), vec![topic]);
+}
