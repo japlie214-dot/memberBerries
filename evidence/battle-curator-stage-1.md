@@ -438,3 +438,39 @@ Not read: any run's full reasoning for `j35` in B or C, and C's `j17`. Those are
 ## Note added by the release (T082): descriptions in the 0.34.0 ag6 run
 
 Proposals 1 and 3 of the ag6 run (0.34.0, Gemma on) carried descriptions that held no value: "The run is scheduled at the time recorded in properties." (title: Ledger Relay nightly run schedule) and "Invoices are issued on the recurring day recorded in properties." (title: Monthly invoice issue schedule), with the values only in `properties`. The 0.34.0 agent prompt carried the text protocol's sentence "Put structured data ... in properties and never repeat it in desc."
+
+## 0.48.0 agentic judgement run D (messy world, Gemma embeddings on, one run)
+
+Same world, labels and chain as the 0.35.0 runs (`world_judge.py`, `run_judge.py`; primary `opencode/deepseek-v4.1-flash-free`, fallback azure gpt-6-luna, no further fallbacks: `run_injection.setup` now reads the optional `fallback_command_2/3` with `.get`, because the owner-config copy was not set), the 0.48.0 plugin binary, scratch profile `%TEMP%\s5\judgeD`, auto-apply off, the harness applies as reviewer. Findability was run after `warm_index.py` (5 minutes) and `findability.py`; the in-run findability list is withdrawn (embeddings were still building). Wall time 1981 s, 349 tool calls, no tool outside the curator set, N=1.
+
+### Confusion table (correct by label, of n; same scorer rules as above)
+
+| Category (n) | 0.35.0 A | 0.35.0 B | 0.35.0b C | 0.48.0 D |
+|---|---|---|---|---|
+| C1 new fact, existing topic (6) | 5 | 5 | 6 | 6 |
+| C2 new topic (4) | 2 | 2 | 2 | 1 |
+| C3 update (4) | 4 | 4 | 3 | 1 strict, 4 if a claim under the right fact counts |
+| C4 restatement (4) | 2 | 2 | 3 | 2 |
+| C5a newer wins (3) | 3 | 3 | 3 | 3 |
+| C5b older reliable (3) | 3 | 3 | 3 | 3 |
+| C6 retraction (3) | 3 | 3 | 3 | 3 |
+| C7 multi-topic (3) | 1 | 1 | 0 | 1 |
+| C8 claim (3) | 0 | 0 | 0 | 0 |
+| C9 chatter (4) | 3 | 3 | 3 | 4 |
+| C10 incident (3) | 3 | 3 | 3 | 3 |
+| C11 findability (4) | 3 | 4 | 4 | 3 (`j41` to `j43` rank 1; `j44` deferred as contradiction_unresolved) |
+| **Total (44)** | **32** | **33** | **33** | **30 strict (68%), 33 lenient (75%)** |
+
+### What the three steers did
+
+- **Chatter (C9): fixed in this run.** `j35` (the lunch schedule) was deferred as not_durable and no topic was opened for it. It had become a fact in all three 0.35.0 runs.
+- **Multi-topic (C7): partly.** `j29` got both parents (Data, Billing). `j28` was deferred as already_known seven times, the case the prompt names. `j30` was split: one node under People only and a second under People and Hosting.
+- **Claim, not fact (C8): not fixed, 0 of 3.** `j31` deferred as not_durable (7 defers), `j32` became a new fact (`Vault service passed its June audit`), `j33` proposed a CLAIM_ADD under a fact the same run's `j27` had retracted (the harness rejected it).
+- **C3:** `j12` to `j14` were claims under the right fact where the label says UPDATE; this explains the strict 1 of 4.
+- **Destructive edits:** one, `j17` (UPDATE back to Rina; the label caveat above applies).
+- **The two new propose guards never fired.** The run's refusals were 5 `source_chunks is reserved` and 1 `unknown field desc`; no "names topic" and no "reads like a detail of fact" refusal. The model's multi-topic and claim misses were not cases the guards can see (a deferral; a different-worded new fact; a claim under a retracted fact).
+- Apply errors: 2 (RETRACT of a node already inactive; a claim whose parent fact was retracted).
+
+### Reading
+
+On chatter the prompt change worked as intended. Multi-topic and claim-as-fact are unchanged to within the run-to-run variance of about one session, and the server guards did not contribute, because the failures are deferrals and rewordings rather than proposals a text match can catch. The total is within the 0.35.0 spread only if C3's claims are counted as correct. Findability is good once the index is warm. N=1; C2 fell by one, which is inside the 0.35.0 A to B variance.

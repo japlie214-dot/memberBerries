@@ -63,8 +63,8 @@ def setup(exe, root):
     chain = S1.chain_from_owner_config()
     P.config("curator.cli_command", S1.OPENCODE_PRIMARY)
     P.config("curator.fallback_command", S1.OPENCODE_AZURE)
-    P.config("curator.fallback_command_2", chain["fallback_command_2"])
-    P.config("curator.fallback_command_3", chain["fallback_command_3"])
+    P.config("curator.fallback_command_2", chain.get("fallback_command_2", ""))
+    P.config("curator.fallback_command_3", chain.get("fallback_command_3", ""))
     return P
 
 
