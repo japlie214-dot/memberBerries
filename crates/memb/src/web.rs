@@ -261,11 +261,18 @@ fn fingerprint(root: &std::path::Path) -> String {
         out.push(';');
     }
     file(&mut out, &root.join("config.toml"));
+    // The form registry is a store file too: reading it rewrites its time, so only its size is
+    // looked at (a change of a form is also bounded by the short life of the answers that use it).
     if let Ok(dir) = std::fs::read_dir(root.join("forms")) {
         let mut files: Vec<_> = dir.flatten().map(|e| e.path()).collect();
         files.sort();
         for f in files {
-            file(&mut out, &f);
+            let _ = write!(
+                out,
+                "{}:{};",
+                f.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+                std::fs::metadata(&f).map_or(0, |m| m.len())
+            );
         }
     }
     out
@@ -1417,6 +1424,15 @@ mod tests {
             fingerprint(store.root()),
             rest,
             "a read does not move the fingerprint"
+        );
+        // The same for the form registry: reading it is not a change.
+        let _ = memb_forms::Registry::at(store.root()).unwrap().list();
+        let registry_first = fingerprint(store.root());
+        let _ = memb_forms::Registry::at(store.root()).unwrap().list();
+        assert_eq!(
+            fingerprint(store.root()),
+            registry_first,
+            "reading the form registry does not move the fingerprint"
         );
         std::fs::write(dir.join("config.toml"), "[web]\nport = 7742\n").unwrap();
         let after_config = fingerprint(store.root());

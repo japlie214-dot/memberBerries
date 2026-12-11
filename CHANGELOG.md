@@ -5,6 +5,13 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.52.3 (2026-12-11)
+
+The health check and the forms are kept too.
+
+- **Found on the real store after 0.52.2.** The pocket list, the Memory Pocket's detail and the graph were kept (a read of 1.3 s came back in 8 ms), but the health check still took about a second every time. The form registry, `forms/forms.redb`, is a store file like the others: reading it rewrites its time, which the kept answers compared, so every health check and forms read made its own kept answer out of date. The form files are now compared by size only (a read does not change the size), and a test reads the registry twice and checks that the fingerprint stays where it was.
+- **Not changed:** what is kept and for how long, the endpoints, the page.
+
 ## 0.52.2 (2026-12-11)
 
 The inspector is fast, and the notes kb-qa left on 0.52.1 are closed.
