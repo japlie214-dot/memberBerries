@@ -168,3 +168,40 @@ fn silent_connections_do_not_hold_up_the_page() {
     daemon.kill().unwrap();
     let _ = daemon.wait();
 }
+
+#[test]
+fn connections_beyond_the_limit_are_refused_at_once_and_the_page_recovers() {
+    let dir = folder("cap");
+    let port = free_port();
+    std::fs::write(dir.join("config.toml"), format!("[web]\nport = {port}\n")).unwrap();
+    let mut daemon = start(&dir);
+    assert!(wait_for_page(port), "the daemon did not serve the page");
+    // Fifty clients that say nothing: the first 32 are held, the rest are turned away.
+    let mut held: Vec<TcpStream> = (0..50)
+        .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
+        .collect();
+    let mut refused = 0;
+    for stream in held.iter_mut().skip(32) {
+        stream
+            .set_read_timeout(Some(Duration::from_millis(1500)))
+            .unwrap();
+        let mut said = String::new();
+        let _ = stream.read_to_string(&mut said);
+        if said.starts_with("HTTP/1.1 503") {
+            refused += 1;
+        }
+    }
+    assert!(
+        refused >= 10,
+        "{refused} of the connections past the limit were refused"
+    );
+    // Once the silent ones have timed out (2 s) a real request is served again.
+    drop(held);
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(
+        get(port, "/", None).is_some_and(|r| r.starts_with("HTTP/1.1 200 OK")),
+        "the page recovers"
+    );
+    daemon.kill().unwrap();
+    let _ = daemon.wait();
+}

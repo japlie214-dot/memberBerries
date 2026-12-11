@@ -745,20 +745,33 @@ function loadMore(){loadHistory('');loadChecks();loadSettings();}
 const MORE={done:false};
 let timer=null,loading=false;
 async function load(){
-  if(loading)return;loading=true;clearTimeout(timer);const st=$('status');let failed=false;
+  if(loading)return;loading=true;clearTimeout(timer);const st=$('status');let failed=false,again=false;
   try{
-    const pk=await api('pockets');P.pockets=pk.pockets;
-    let cur=P.pockets.find(p=>p.id===P.id);if(!cur){P.id='memory';resetGraph();cur=P.pockets[0];}
-    const on=cur.state==='on',mem=P.id==='memory';
-    const[g,m,info,forms,ev,pr]=await Promise.all([on?api(gq()):Promise.resolve({nodes:[]}),mem?api('monitor'):Promise.resolve(null),api('pockets?id='+encodeURIComponent(P.id)),api('forms'),mem?api('evidence'):Promise.resolve(null),mem?api('proposals'):Promise.resolve(null)]);
-    if(ev)renderEvidence(ev);if(mem)api('health').then(renderHealth).catch(()=>{});if(mem&&!MORE.done){MORE.done=true;loadMore();}
-    $('memonly').hidden=!mem;renderPockets(pk.trashed);renderPocketInfo(info.pocket);renderForms(forms.forms);
-    readPalette();mergeGraph(g);renderLegend();if(G.sel)select(G.sel);
-    if(m){G.monitorVersions=m.versions.recent;pills(m);renderPulse(m);if(pr)renderCurator(m,pr.proposals);}else{G.monitorVersions=[];$('pills').replaceChildren(h('span',{class:'pill'},stateText(cur)));}
+    // Everything is asked for at once and each part is drawn as it arrives, so the graph does not wait for the slow answers.
+    const mem=P.id==='memory',want=P.id,errs=[];
+    const pkP=api('pockets'),gP=api(gq()),mP=mem?api('monitor'):Promise.resolve(null),infoP=api('pockets?id='+encodeURIComponent(want)),formsP=api('forms'),evP=mem?api('evidence'):Promise.resolve(null),prP=mem?api('proposals'):Promise.resolve(null);
+    for(const q of[gP,mP,infoP,formsP,evP,prP])q.catch(()=>{});
+    if(mem)api('health').then(renderHealth).catch(()=>{});
+    const soft=(q,fn)=>q.then(v=>{if(v!==null)fn(v);},e=>{if(e instanceof TypeError)throw e;errs.push(e.message||String(e));});
+    const pk=await pkP;P.pockets=pk.pockets;
+    let cur=P.pockets.find(p=>p.id===P.id);
+    if(!cur){P.id='memory';resetGraph();renderPockets(pk.trashed);again=true;return;}
+    const on=cur.state==='on';
+    $('memonly').hidden=!mem;renderPockets(pk.trashed);
+    if(!mem){G.monitorVersions=[];$('pills').replaceChildren(h('span',{class:'pill'},stateText(cur)));}
     if(!on)$('empty').replaceChildren(h('strong',{},'This pocket is '+cur.state),h('span',{},cur.off_reason||'Its nodes are not read.')),$('empty').hidden=false;
-    $('updated').textContent='Updated '+fmtDate.format(Date.now());st.className='status';st.textContent='Refreshes every 30 seconds while this tab is open.';
+    $('updated').textContent='Updated '+fmtDate.format(Date.now());
+    if(mem&&!MORE.done){MORE.done=true;loadMore();}
+    await Promise.all([
+      soft(on?gP:Promise.resolve({nodes:[]}),g=>{readPalette();mergeGraph(g);renderLegend();if(G.sel)select(G.sel);}),
+      soft(Promise.all([mP,prP]),([m,pr])=>{if(m){G.monitorVersions=m.versions.recent;pills(m);renderPulse(m);if(pr)renderCurator(m,pr.proposals);}}),
+      soft(evP,renderEvidence),
+      soft(infoP,info=>renderPocketInfo(info.pocket)),
+      soft(formsP,f=>renderForms(f.forms)),
+    ]);
+    if(errs.length){st.className='status error';st.textContent=errs[0];}else{st.className='status';st.textContent='Refreshes every 30 seconds while this tab is open.';}
   }catch(e){failed=true;const gone=e instanceof TypeError;st.className='status error';st.textContent=gone?'Cannot reach memb. The daemon may be restarting; trying again every 5 seconds.':(e.message||String(e));$('updated').textContent=gone?'Reconnecting…':'Not connected';$('empty').hidden=G.nodes.length>0;}
-  finally{loading=false;timer=setTimeout(()=>{if(!document.hidden)load();else timer=setTimeout(load,30000);},failed?5000:30000);}
+  finally{loading=false;timer=setTimeout(()=>{if(!document.hidden)load();else timer=setTimeout(load,30000);},again?100:failed?5000:30000);}
 }
 $('refresh').addEventListener('click',()=>{MORE.done=false;load();});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)load();});

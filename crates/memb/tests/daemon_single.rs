@@ -26,9 +26,16 @@ fn first_line(child: &mut Child) -> String {
     let err = child.stderr.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
+        let mut reader = BufReader::new(err);
         let mut line = String::new();
-        let _ = BufReader::new(err).read_line(&mut line);
+        let _ = reader.read_line(&mut line);
         let _ = tx.send(line);
+        // Keep reading to the end: a daemon that writes again after the first line must not meet
+        // a closed pipe (a write to one stops it, and under load that raced the test).
+        let mut rest = String::new();
+        while reader.read_line(&mut rest).is_ok_and(|n| n > 0) {
+            rest.clear();
+        }
     });
     rx.recv_timeout(Duration::from_secs(60)).unwrap_or_default()
 }

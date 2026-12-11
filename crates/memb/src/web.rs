@@ -20,9 +20,13 @@ const JSON: &str = "application/json";
 const TEXT: &str = "text/plain; charset=utf-8";
 
 /// The key the page sends (0.52.0): made once and kept in the data folder, so a bookmarked URL
-/// keeps working when the daemon restarts. `web.key` is deleted to change it. The file is created
-/// exclusively (0.52.1): of two starters that meet at the first start, one writes it and the other
-/// waits for it and reads the same key.
+/// keeps working when the daemon restarts. `web.key` is deleted to change it. The key is written
+/// whole to a file of its own and then linked to `web.key` (0.52.2): the link fails if the name is
+/// taken, so of two starters that meet at the first start one wins and the other reads the winner's
+/// key, and no one ever sees a half-written file or has to wait for one. A file that is not a key
+/// is replaced in one step (a rename), never removed first, and what is on disk after the step is
+/// what is returned. Of two starters that meet over such a file the later wins, and the earlier
+/// one's page needs the next restart; that takes a damaged `web.key` and the same moment.
 pub fn access_key(root: &std::path::Path) -> io::Result<String> {
     use std::io::ErrorKind;
     let path = root.join("web.key");
@@ -31,44 +35,75 @@ pub fn access_key(root: &std::path::Path) -> io::Result<String> {
         (t.len() == 32 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
             .then(|| t.to_string())
     };
-    std::fs::create_dir_all(root)?;
-    let mut waited = 0;
-    loop {
-        if let Some(key) = std::fs::read_to_string(&path)
+    let on_disk = || {
+        std::fs::read_to_string(&path)
             .ok()
             .as_deref()
             .and_then(valid)
-        {
-            return Ok(key);
-        }
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                let key = page_nonce()?;
-                if let Err(e) = file.write_all(format!("{key}\n").as_bytes()) {
-                    drop(file);
-                    let _ = std::fs::remove_file(&path);
-                    return Err(e);
-                }
-                return Ok(key);
+    };
+    std::fs::create_dir_all(root)?;
+    // Temporary files a crashed starter left (older than a minute) go.
+    if let Ok(dir) = std::fs::read_dir(root) {
+        for entry in dir.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let old = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > Duration::from_secs(60));
+            if name.starts_with("web.key.") && name.ends_with(".tmp") && old {
+                let _ = std::fs::remove_file(entry.path());
             }
-            // Someone else is writing it, or the file is not a key.
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                waited += 1;
-                if waited > 10 {
-                    // Half a second and still not a key: it is junk, or its writer died.
-                    let _ = std::fs::remove_file(&path);
-                    waited = 0;
-                } else {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-            }
-            Err(e) => return Err(e),
         }
     }
+    for _ in 0..5 {
+        if let Some(key) = on_disk() {
+            return Ok(key);
+        }
+        let key = page_nonce()?;
+        let temp = root.join(format!("web.key.{}.{}.tmp", std::process::id(), &key[..8]));
+        std::fs::write(&temp, format!("{key}\n"))?;
+        let linked = std::fs::hard_link(&temp, &path);
+        match linked {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&temp);
+                return Ok(on_disk().unwrap_or(key));
+            }
+            // Taken: if it is a key, it is the answer; if not, it is junk and is replaced.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                if let Some(found) = on_disk() {
+                    let _ = std::fs::remove_file(&temp);
+                    return Ok(found);
+                }
+                let replaced = std::fs::rename(&temp, &path);
+                let _ = std::fs::remove_file(&temp);
+                replaced?;
+                return Ok(on_disk().unwrap_or(key));
+            }
+            // A folder that cannot hold a link (some network and FAT drives): make the file
+            // exclusively and write it at once; if someone else made it first, read theirs.
+            Err(_) => {
+                let _ = std::fs::remove_file(&temp);
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                {
+                    Ok(mut file) => {
+                        file.write_all(format!("{key}\n").as_bytes())?;
+                        return Ok(key);
+                    }
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+    Err(io::Error::other("web.key cannot be made"))
 }
 
 /// The private address of the inspector: the page and the key it needs.
@@ -136,6 +171,106 @@ impl Drop for Place {
     }
 }
 
+/// What the server shares between its request threads (0.52.2).
+struct Ctx {
+    host: String,
+    origin: String,
+    store: Store,
+    access_key: String,
+    /// The change the page has offered and not yet had confirmed.
+    pending: std::sync::Mutex<Option<Pending>>,
+    /// Answers to reads, reused while what they were made from has not changed.
+    cache: std::sync::Mutex<BTreeMap<String, Cached>>,
+}
+
+struct Cached {
+    made: Instant,
+    /// What the stores, the forms and the config looked like then.
+    print: String,
+    body: String,
+}
+
+/// How long a read may be reused, if it may be at all. Answers that are a function of the data of
+/// the Memory Pocket and the config (checked by `fingerprint` on every request) may live 45
+/// seconds; answers that also look at the machine (the daemon, the processes, the curator's
+/// files) or at the pocket records ten seconds. The vector counts in the Memory Pocket's detail
+/// may lag by up to the 45, as embeddings are written without moving the data version.
+fn cache_life(path: &str, query: &str) -> Option<Duration> {
+    match path {
+        // The Memory Pocket's detail follows the data version of its store.
+        "/api/pockets" if query == "id=memory" => Some(Duration::from_secs(45)),
+        "/api/graph" | "/api/graphcheck" | "/api/history" | "/api/snapshot" => {
+            Some(Duration::from_secs(45))
+        }
+        // A pocket's title, description and attached forms are kept in its record, which a
+        // change from outside (`memb pocket update`) writes without moving the data version, so
+        // these are kept for a short time only.
+        "/api/pockets" | "/api/forms" | "/api/health" | "/api/monitor" | "/api/evidence"
+        | "/api/proposals" | "/api/report" => Some(Duration::from_secs(10)),
+        _ => None,
+    }
+}
+
+const CACHE_ENTRIES: usize = 32;
+/// An answer larger than this is not kept: 32 of them are at most 32 MiB.
+const CACHE_BODY_MAX: usize = 1024 * 1024;
+
+/// A short text that changes when any store, the forms or the config changes: the data version of
+/// each store (the first two words of its `kb.version`, which move on a write and not on a read:
+/// opening a store, even to read, rewrites its file and so its size and time, which therefore are
+/// not looked at), the config, the form files and the pocket folders. Reading it is a few small
+/// files and some `stat` calls, nothing like the work it saves.
+fn fingerprint(root: &std::path::Path) -> String {
+    use std::fmt::Write as _;
+    fn file(out: &mut String, path: &std::path::Path) {
+        match std::fs::metadata(path) {
+            Ok(m) => {
+                let t = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                let _ = write!(out, "{}:{t};", m.len());
+            }
+            Err(_) => out.push_str("-;"),
+        }
+    }
+    let mut out = String::new();
+    for store in
+        [root.to_path_buf()]
+            .into_iter()
+            .chain(match std::fs::read_dir(root.join("pockets")) {
+                Ok(dir) => {
+                    let mut names: Vec<_> = dir.flatten().map(|e| e.path()).collect();
+                    names.sort();
+                    names
+                }
+                Err(_) => Vec::new(),
+            })
+    {
+        let _ = write!(
+            out,
+            "{}|",
+            store.file_name().and_then(|n| n.to_str()).unwrap_or("")
+        );
+        let version = std::fs::read_to_string(store.join("kb.version")).unwrap_or_default();
+        for word in version.split_whitespace().take(2) {
+            out.push_str(&word.chars().take(24).collect::<String>());
+            out.push(' ');
+        }
+        out.push(';');
+    }
+    file(&mut out, &root.join("config.toml"));
+    if let Ok(dir) = std::fs::read_dir(root.join("forms")) {
+        let mut files: Vec<_> = dir.flatten().map(|e| e.path()).collect();
+        files.sort();
+        for f in files {
+            file(&mut out, &f);
+        }
+    }
+    out
+}
+
 /// One request being served: counted while it lives, whatever way its thread ends.
 struct Worker(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
@@ -160,7 +295,14 @@ pub fn run(
     use std::sync::{atomic::AtomicUsize, atomic::Ordering, Arc, Mutex};
     let host = listener.local_addr()?.to_string();
     let origin = format!("http://{host}");
-    let shared = Arc::new((host, origin, store, access_key, Mutex::new(None::<Pending>)));
+    let shared = Arc::new(Ctx {
+        host,
+        origin,
+        store,
+        access_key,
+        pending: Mutex::new(None),
+        cache: Mutex::new(BTreeMap::new()),
+    });
     let sw = Arc::new(sw);
     let busy = Arc::new(AtomicUsize::new(0));
     let mut failures = 0u32;
@@ -179,13 +321,11 @@ pub fn run(
                     .name("inspector-request".into())
                     .spawn(move || {
                         let _guard = guard;
-                        let (host, origin, store, key, pending) = &*shared;
-                        let now = sw.refresh(store.root());
+                        let now = sw.refresh(shared.store.root());
                         let outcome =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                 // Client disconnects and timeouts end the request, nothing more.
-                                let _ =
-                                    handle(&mut stream, host, origin, store, &now, key, pending);
+                                let _ = handle(&mut stream, &shared, &now);
                             }));
                         if outcome.is_err() {
                             log("memb: an inspector request stopped unexpectedly");
@@ -414,15 +554,13 @@ fn decode(value: &str) -> Result<String, &'static str> {
     String::from_utf8(decoded).map_err(|_| "invalid UTF-8 in query parameter")
 }
 
-fn handle(
-    stream: &mut TcpStream,
-    host: &str,
-    origin: &str,
-    store: &Store,
-    sw: &Switches,
-    access_key: &str,
-    pending: &std::sync::Mutex<Option<Pending>>,
-) -> io::Result<()> {
+fn handle(stream: &mut TcpStream, ctx: &Ctx, sw: &Switches) -> io::Result<()> {
+    let (host, origin, store, access_key) = (
+        ctx.host.as_str(),
+        ctx.origin.as_str(),
+        &ctx.store,
+        ctx.access_key.as_str(),
+    );
     let mut buf = [0; MAX_HEADERS];
     let request = read_headers(stream, &mut buf).and_then(|end| {
         let request = Request::parse(&buf[..end]).ok_or("400 Bad Request")?;
@@ -460,11 +598,22 @@ fn handle(
             if request.header("x-memb-viewer") != Some(access_key) {
                 return reject(stream, "403 Forbidden");
             }
-            let _place = Place::take();
+            // A restart waits for the old daemon to let go and may take a while: it holds no
+            // place at the stores. The others change config.toml and read the stores.
+            let _place = (path != "/api/daemon/restart").then(Place::take);
             let (status, value) = match args(query).map_err(String::from).and_then(|args| {
-                // One change at a time: a second offer cannot interleave with a first.
-                let mut offer = pending.lock().unwrap_or_else(|e| e.into_inner());
-                change(store, path, &args, &mut offer)
+                // One change at a time; a second one is told so, not queued (0.52.2).
+                let mut offer = match ctx.pending.try_lock() {
+                    Ok(guard) => guard,
+                    Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        return Err("another change is being made; try again in a moment".into())
+                    }
+                };
+                let done = change(store, path, &args, &mut offer);
+                // Whatever was changed, nothing read before it is kept.
+                ctx.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                done
             }) {
                 Ok(value) => ("200 OK", value),
                 // A failure may name a folder (a config write); the page is never told where.
@@ -481,6 +630,20 @@ fn handle(
         | "/api/graphcheck" | "/api/report" | "/api/models" | "/api/config" => {
             if request.header("x-memb-viewer") != Some(access_key) {
                 return reject(stream, "403 Forbidden");
+            }
+            let life = cache_life(path, query);
+            let print = life.map(|_| fingerprint(store.root()));
+            if let (Some(life), Some(print)) = (life, &print) {
+                let hit = ctx
+                    .cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(request.target)
+                    .filter(|c| c.made.elapsed() < life && &c.print == print)
+                    .map(|c| c.body.clone());
+                if let Some(body) = hit {
+                    return respond(stream, "200 OK", JSON, body.as_bytes(), "");
+                }
             }
             let _place = Place::take();
             let (status, value) =
@@ -510,7 +673,24 @@ fn handle(
                     Ok(value) => ("200 OK", value),
                     Err(message) => ("400 Bad Request", json!({"error":message})),
                 };
-            respond(stream, status, JSON, value.to_string().as_bytes(), "")
+            let body = value.to_string();
+            if let (Some(_), Some(print), "200 OK", true) =
+                (life, print, status, body.len() <= CACHE_BODY_MAX)
+            {
+                let mut cache = ctx.cache.lock().unwrap_or_else(|e| e.into_inner());
+                if cache.len() >= CACHE_ENTRIES {
+                    cache.clear();
+                }
+                cache.insert(
+                    request.target.to_string(),
+                    Cached {
+                        made: Instant::now(),
+                        print,
+                        body: body.clone(),
+                    },
+                );
+            }
+            respond(stream, status, JSON, body.as_bytes(), "")
         }
         _ => reject(stream, "404 Not Found"),
     }
@@ -726,7 +906,14 @@ mod tests {
         .unwrap();
         let sw = Switches::from_config(&crate::config::Config::default());
         Store::create_pocket(store.root(), "orchard", "Orchard", "Synthetic", &["fact"]).unwrap();
-        let pending = std::sync::Mutex::new(None::<Pending>);
+        let ctx = Ctx {
+            host: host.clone(),
+            origin: origin.clone(),
+            store: store.clone(),
+            access_key: "1".to_string(),
+            pending: std::sync::Mutex::new(None),
+            cache: std::sync::Mutex::new(BTreeMap::new()),
+        };
         let send = |method: &str, target: &str, extra_headers: &str| {
             let mut client = TcpStream::connect(address).unwrap();
             client.set_read_timeout(Some(SOCKET_BUDGET)).unwrap();
@@ -736,7 +923,7 @@ mod tests {
             )
             .unwrap();
             let (mut server, _) = listener.accept().unwrap();
-            handle(&mut server, &host, &origin, &store, &sw, "1", &pending).unwrap();
+            handle(&mut server, &ctx, &sw).unwrap();
             drop(server);
             let mut response = String::new();
             client.read_to_string(&mut response).unwrap();
@@ -1190,6 +1377,56 @@ mod tests {
             refused.starts_with("HTTP/1.1 400 Bad Request\r\n"),
             "{refused}"
         );
+        // 0.52.2: a read is kept while nothing it was made from changes, and made again when a
+        // pocket appears.
+        let body = |r: &str| {
+            r.split_once("\r\n\r\n")
+                .map(|(_, b)| b.to_string())
+                .unwrap()
+        };
+        let first = body(&exchange("/api/pockets", hdr));
+        let again = body(&exchange("/api/pockets", hdr));
+        assert_eq!(first, again);
+        assert!(!first.contains("cedar"));
+        assert!(ctx.cache.lock().unwrap().contains_key("/api/pockets"));
+        Store::create_pocket(store.root(), "cedar", "Cedar", "Synthetic", &["fact"]).unwrap();
+        let after = body(&exchange("/api/pockets", hdr));
+        assert!(
+            after.contains("cedar"),
+            "a new pocket shows at once: {after}"
+        );
+        // Reads that look at the call itself are never kept.
+        assert!(!ctx.cache.lock().unwrap().contains_key("/api/search?q=x"));
+    }
+
+    #[test]
+    fn the_fingerprint_moves_with_the_stores_the_forms_and_the_config() {
+        let dir = std::env::temp_dir().join(format!("memb-web-print-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let rest = fingerprint(store.root());
+        assert_eq!(
+            fingerprint(store.root()),
+            rest,
+            "nothing changed, nothing moved"
+        );
+        // Reading a store opens it, which rewrites its file; that is not a change.
+        let _ = store.load_all_nodes().unwrap();
+        let _ = store.kb_version().unwrap();
+        assert_eq!(
+            fingerprint(store.root()),
+            rest,
+            "a read does not move the fingerprint"
+        );
+        std::fs::write(dir.join("config.toml"), "[web]\nport = 7742\n").unwrap();
+        let after_config = fingerprint(store.root());
+        assert_ne!(after_config, rest);
+        Store::create_pocket(store.root(), "elm", "Elm", "Synthetic", &["fact"]).unwrap();
+        let after_pocket = fingerprint(store.root());
+        assert_ne!(after_pocket, after_config);
+        std::fs::write(dir.join("config.toml"), "[web]\nport = 7743\n").unwrap();
+        assert_ne!(fingerprint(store.root()), after_pocket);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1214,6 +1451,31 @@ mod tests {
                 "{junk}"
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_temporary_file_a_crashed_starter_left_goes_and_a_fresh_one_stays() {
+        let dir = std::env::temp_dir().join(format!("memb-web-tmp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("web.key.1.deadbeef.tmp");
+        let fresh = dir.join("web.key.2.cafebabe.tmp");
+        std::fs::write(&old, "x").unwrap();
+        std::fs::write(&fresh, "x").unwrap();
+        let file = std::fs::File::options().write(true).open(&old).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(300))
+            .unwrap();
+        drop(file);
+        let key = access_key(&dir).unwrap();
+        assert_eq!(key.len(), 32);
+        assert!(!old.exists(), "a stale temporary file is removed");
+        assert!(
+            fresh.exists(),
+            "a recent one may belong to a starter at work"
+        );
+        // A key file of someone else's is never taken for a temporary file.
+        assert!(dir.join("web.key").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
