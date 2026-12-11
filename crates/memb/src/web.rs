@@ -20,31 +20,55 @@ const JSON: &str = "application/json";
 const TEXT: &str = "text/plain; charset=utf-8";
 
 /// The key the page sends (0.52.0): made once and kept in the data folder, so a bookmarked URL
-/// keeps working when the daemon restarts. `web.key` is deleted to change it.
+/// keeps working when the daemon restarts. `web.key` is deleted to change it. The file is created
+/// exclusively (0.52.1): of two starters that meet at the first start, one writes it and the other
+/// waits for it and reads the same key.
 pub fn access_key(root: &std::path::Path) -> io::Result<String> {
+    use std::io::ErrorKind;
     let path = root.join("web.key");
     let valid = |text: &str| {
         let t = text.trim();
         (t.len() == 32 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
             .then(|| t.to_string())
     };
-    if let Some(key) = std::fs::read_to_string(&path)
-        .ok()
-        .as_deref()
-        .and_then(valid)
-    {
-        return Ok(key);
-    }
     std::fs::create_dir_all(root)?;
-    let temp = root.join(format!("web.key.{}.tmp", std::process::id()));
-    std::fs::write(&temp, format!("{}\n", page_nonce()?))?;
-    std::fs::rename(&temp, &path)?;
-    // Two starters may have raced: whichever file is there now is the key.
-    std::fs::read_to_string(&path)
-        .ok()
-        .as_deref()
-        .and_then(valid)
-        .ok_or_else(|| io::Error::other("web.key cannot be read"))
+    let mut waited = 0;
+    loop {
+        if let Some(key) = std::fs::read_to_string(&path)
+            .ok()
+            .as_deref()
+            .and_then(valid)
+        {
+            return Ok(key);
+        }
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                let key = page_nonce()?;
+                if let Err(e) = file.write_all(format!("{key}\n").as_bytes()) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(e);
+                }
+                return Ok(key);
+            }
+            // Someone else is writing it, or the file is not a key.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                waited += 1;
+                if waited > 10 {
+                    // Half a second and still not a key: it is junk, or its writer died.
+                    let _ = std::fs::remove_file(&path);
+                    waited = 0;
+                } else {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// The private address of the inspector: the page and the key it needs.
@@ -65,37 +89,125 @@ pub fn serve(store: Store, sw: Switches, port: u16) -> io::Result<()> {
         writeln!(stdout, "http://{}/#{access_key}", listener.local_addr()?)?;
         stdout.flush()?;
     }
-    run(listener, store, sw, access_key)
+    run(listener, store, sw, access_key, |m| eprintln!("{m}"))
 }
 
-/// The accept loop, used by `memb web` and by the daemon (on a thread of its own). The switches
-/// are read again for every request, so a change made on the page or in config.toml shows at once.
+/// The most requests served at once (0.52.1). A request over the limit is answered with a
+/// 503 at once and closed, so a flood of connections costs the page a refusal, never the daemon.
+const MAX_WORKERS: usize = 32;
+
+/// How many API requests may work on the stores at once (0.52.1). A store file lets one opener
+/// in at a time and a waiter gives up after about three seconds, so a page that asks for a dozen
+/// things at once must queue them here, not at the file.
+const MAX_STORE_USERS: usize = 4;
+
+struct Gate {
+    inside: std::sync::Mutex<usize>,
+    freed: std::sync::Condvar,
+}
+
+static STORE_GATE: Gate = Gate {
+    inside: std::sync::Mutex::new(0),
+    freed: std::sync::Condvar::new(),
+};
+
+/// A place in the gate, held while a request works on the stores.
+struct Place;
+
+impl Place {
+    fn take() -> Self {
+        let mut inside = STORE_GATE.inside.lock().unwrap_or_else(|e| e.into_inner());
+        while *inside >= MAX_STORE_USERS {
+            inside = STORE_GATE
+                .freed
+                .wait(inside)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        *inside += 1;
+        Place
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut inside = STORE_GATE.inside.lock().unwrap_or_else(|e| e.into_inner());
+        *inside -= 1;
+        STORE_GATE.freed.notify_one();
+    }
+}
+
+/// One request being served: counted while it lives, whatever way its thread ends.
+struct Worker(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The accept loop, used by `memb web` and by the daemon (on a thread of its own). Every
+/// connection is served on a thread of its own (0.52.1), so one slow or silent client holds up
+/// nobody else, and a panic in one request ends that request only. The switches are read again for
+/// every request, so a change made on the page or in config.toml shows at once. `log` hears what
+/// went wrong, in fixed words.
 pub fn run(
     listener: TcpListener,
     store: Store,
     sw: Switches,
     access_key: String,
+    log: fn(&str),
 ) -> io::Result<()> {
+    use std::sync::{atomic::AtomicUsize, atomic::Ordering, Arc, Mutex};
     let host = listener.local_addr()?.to_string();
     let origin = format!("http://{host}");
-    let mut pending: Option<Pending> = None;
+    let shared = Arc::new((host, origin, store, access_key, Mutex::new(None::<Pending>)));
+    let sw = Arc::new(sw);
+    let busy = Arc::new(AtomicUsize::new(0));
+    let mut failures = 0u32;
     loop {
         match listener.accept() {
             Ok((mut stream, _)) => {
-                let now = sw.refresh(store.root());
-                // Client disconnects and timeouts must not stop the listener.
-                let _ = handle(
-                    &mut stream,
-                    &host,
-                    &origin,
-                    &store,
-                    &now,
-                    &access_key,
-                    &mut pending,
-                );
+                failures = 0;
+                if busy.fetch_add(1, Ordering::SeqCst) >= MAX_WORKERS {
+                    busy.fetch_sub(1, Ordering::SeqCst);
+                    let _ = reject(&mut stream, "503 Service Unavailable");
+                    continue;
+                }
+                let guard = Worker(busy.clone());
+                let (shared, sw) = (shared.clone(), sw.clone());
+                let spawned = std::thread::Builder::new()
+                    .name("inspector-request".into())
+                    .spawn(move || {
+                        let _guard = guard;
+                        let (host, origin, store, key, pending) = &*shared;
+                        let now = sw.refresh(store.root());
+                        let outcome =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                // Client disconnects and timeouts end the request, nothing more.
+                                let _ =
+                                    handle(&mut stream, host, origin, store, &now, key, pending);
+                            }));
+                        if outcome.is_err() {
+                            log("memb: an inspector request stopped unexpectedly");
+                        }
+                    });
+                if spawned.is_err() {
+                    log("memb: the inspector could not start a thread for a request");
+                }
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err) => return Err(err),
+            // A connection that fell over between the queue and us, or a moment of no resources:
+            // wait and go on. Only a listener that fails over and over is given up.
+            Err(err) => {
+                failures += 1;
+                if failures > 100 {
+                    return Err(err);
+                }
+                if failures == 1 {
+                    log("memb: the inspector could not accept a connection; trying again");
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
     }
 }
@@ -309,7 +421,7 @@ fn handle(
     store: &Store,
     sw: &Switches,
     access_key: &str,
-    pending: &mut Option<Pending>,
+    pending: &std::sync::Mutex<Option<Pending>>,
 ) -> io::Result<()> {
     let mut buf = [0; MAX_HEADERS];
     let request = read_headers(stream, &mut buf).and_then(|end| {
@@ -348,10 +460,12 @@ fn handle(
             if request.header("x-memb-viewer") != Some(access_key) {
                 return reject(stream, "403 Forbidden");
             }
-            let (status, value) = match args(query)
-                .map_err(String::from)
-                .and_then(|args| change(store, path, &args, pending))
-            {
+            let _place = Place::take();
+            let (status, value) = match args(query).map_err(String::from).and_then(|args| {
+                // One change at a time: a second offer cannot interleave with a first.
+                let mut offer = pending.lock().unwrap_or_else(|e| e.into_inner());
+                change(store, path, &args, &mut offer)
+            }) {
                 Ok(value) => ("200 OK", value),
                 // A failure may name a folder (a config write); the page is never told where.
                 Err(message) => (
@@ -368,6 +482,7 @@ fn handle(
             if request.header("x-memb-viewer") != Some(access_key) {
                 return reject(stream, "403 Forbidden");
             }
+            let _place = Place::take();
             let (status, value) =
                 match args(query)
                     .map_err(String::from)
@@ -611,7 +726,7 @@ mod tests {
         .unwrap();
         let sw = Switches::from_config(&crate::config::Config::default());
         Store::create_pocket(store.root(), "orchard", "Orchard", "Synthetic", &["fact"]).unwrap();
-        let pending = std::cell::RefCell::new(None::<Pending>);
+        let pending = std::sync::Mutex::new(None::<Pending>);
         let send = |method: &str, target: &str, extra_headers: &str| {
             let mut client = TcpStream::connect(address).unwrap();
             client.set_read_timeout(Some(SOCKET_BUDGET)).unwrap();
@@ -621,16 +736,7 @@ mod tests {
             )
             .unwrap();
             let (mut server, _) = listener.accept().unwrap();
-            handle(
-                &mut server,
-                &host,
-                &origin,
-                &store,
-                &sw,
-                "1",
-                &mut pending.borrow_mut(),
-            )
-            .unwrap();
+            handle(&mut server, &host, &origin, &store, &sw, "1", &pending).unwrap();
             drop(server);
             let mut response = String::new();
             client.read_to_string(&mut response).unwrap();
@@ -1108,6 +1214,27 @@ mod tests {
                 "{junk}"
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn starters_that_meet_at_the_first_start_all_get_the_same_key() {
+        let dir = std::env::temp_dir().join(format!("memb-web-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let keys: Vec<String> = (0..12)
+            .map(|_| {
+                let dir = dir.clone();
+                std::thread::spawn(move || access_key(&dir).unwrap())
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect();
+        assert!(keys.iter().all(|k| k == &keys[0]), "{keys:?}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("web.key")).unwrap().trim(),
+            keys[0]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

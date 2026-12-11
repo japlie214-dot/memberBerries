@@ -37,3 +37,4 @@ When `memb daemon` runs, the inspector runs with it: on `http://127.0.0.1:7741/`
 - **Settings.** `web.enabled` (default true) and `web.port` (default 7741) in [Configuration](Configuration.md); `MEMB_NO_WEB=1` turns the page off for one daemon. The Settings section of the page edits them like any other.
 - **Restarting the daemon from the page.** The page says "Reconnecting…" while the daemon is away and comes back by itself, trying again every 5 seconds.
 - **`memb web`** still serves the page in the foreground, for another data folder or port (`--port`); if the daemon already holds the port it says so.
+- **Many requests at once (0.52.1).** Each connection is served on a thread of its own (32 at most; one more is refused with a 503), and at most 4 API requests work on the store files at the same time, so a silent or slow client holds up nobody and the page's calls do not meet "busy" at the file.

@@ -140,3 +140,31 @@ fn the_inspector_is_off_when_the_setting_says_so() {
     daemon.kill().unwrap();
     let _ = daemon.wait();
 }
+
+#[test]
+fn silent_connections_do_not_hold_up_the_page() {
+    let dir = folder("silent");
+    let port = free_port();
+    std::fs::write(dir.join("config.toml"), format!("[web]\nport = {port}\n")).unwrap();
+    let mut daemon = start(&dir);
+    assert!(wait_for_page(port), "the daemon did not serve the page");
+    let key = std::fs::read_to_string(dir.join("web.key"))
+        .unwrap()
+        .trim()
+        .to_string();
+    // Twenty clients that connect and say nothing (each is held for up to 2 s by the server).
+    let silent: Vec<TcpStream> = (0..20)
+        .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
+        .collect();
+    let started = Instant::now();
+    let page = get(port, "/api/pockets", Some(&key)).unwrap();
+    assert!(page.starts_with("HTTP/1.1 200 OK"), "{page}");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "a real request waited {:?} behind silent ones",
+        started.elapsed()
+    );
+    drop(silent);
+    daemon.kill().unwrap();
+    let _ = daemon.wait();
+}

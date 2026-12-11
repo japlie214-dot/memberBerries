@@ -1358,9 +1358,13 @@ fn start_inspector(store: &Store, cfg: &config::Config) {
     let spawned = std::thread::Builder::new()
         .name("inspector".into())
         .spawn(move || {
-            if web::run(listener, web_store, switches, key).is_err() {
-                daemon_log("memb: the inspector stopped");
-            }
+            // `run` only ends when the listener is lost; a panic in it ends it too.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                web::run(listener, web_store, switches, key, daemon_log)
+            }));
+            daemon_log(
+                "memb: the inspector stopped; it is served again after the next daemon restart",
+            );
         });
     match spawned {
         Ok(_) => daemon_log(&format!(

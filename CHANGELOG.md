@@ -5,6 +5,17 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.52.1 (2026-12-11)
+
+The inspector server, hardened (the four notes kb-qa left on 0.52.0) and no longer one request at a time.
+
+- **A thread for every request.** The page's server answered one connection at a time, so one silent client held up everyone for up to 2 seconds and the page's dozen calls queued behind each other. Each connection now has a thread of its own, at most 32 at once; the 33rd is refused with a 503 at once. Twenty silent connections no longer delay a real request (test).
+- **A gate at the stores.** At most 4 API requests work on the store files at once; the rest wait in line in memory. A store file lets one opener in at a time and gives up after about 3 seconds, so a page that asks for a dozen things at once would otherwise meet "busy". On a parallel burst of all 14 endpoints the slowest answer came in at 1.9 s instead of 2.7 s, and every one was a 200.
+- **A panic ends one request, not the page.** It is caught and logged as "an inspector request stopped unexpectedly"; the thread of the whole inspector is watched the same way and says "the inspector stopped" if it ends.
+- **A hiccup at accept is waited out.** An error accepting a connection no longer ends the inspector for the life of the daemon: it waits 100 ms and goes on, and gives up only after 100 failures in a row.
+- **One key at the first start.** `web.key` is created exclusively: of two starters that meet (a daemon and `memb web url`) one writes it and the other waits and reads the same key (a test with 12 threads). A file that is not a key for half a second is replaced.
+- **Not changed:** the endpoints, what the page can change, the store, the ranking. Making the calls themselves cheaper is 0.52.2.
+
 ## 0.52.0 (2026-12-11)
 
 The inspector is served by the daemon.
