@@ -1,4 +1,6 @@
-//! Read-only, loopback-only HTTP transport for the shared inspector.
+//! Loopback-only HTTP transport for the shared inspector. It reads; the only things it changes
+//! (0.51.0) are a `config.toml` setting and the daemon, and each takes a preview and then a
+//! confirmation of exactly that preview.
 
 use super::{monitor, viewer};
 use crate::switches::Switches;
@@ -28,11 +30,20 @@ pub fn serve(store: Store, sw: Switches, port: u16) -> io::Result<()> {
         stdout.flush()?;
     }
 
+    let mut pending: Option<Pending> = None;
     loop {
         match listener.accept() {
             Ok((mut stream, _)) => {
                 // Client disconnects and timeouts must not stop the listener.
-                let _ = handle(&mut stream, &host, &origin, &store, &sw, &access_key);
+                let _ = handle(
+                    &mut stream,
+                    &host,
+                    &origin,
+                    &store,
+                    &sw,
+                    &access_key,
+                    &mut pending,
+                );
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(err) => return Err(err),
@@ -41,6 +52,22 @@ pub fn serve(store: Store, sw: Switches, port: u16) -> io::Result<()> {
 }
 
 type Status = &'static str;
+
+/// The one change the page has asked to make and not yet confirmed: what it is, the token that
+/// confirms it, and when the offer lapses.
+struct Pending {
+    what: String,
+    token: String,
+    expires: Instant,
+}
+
+const CONFIRM_WINDOW: Duration = Duration::from_secs(60);
+/// The paths that change something. Everything else is read only.
+const WRITE_PATHS: [&str; 3] = [
+    "/api/config/set",
+    "/api/config/unset",
+    "/api/daemon/restart",
+];
 
 fn remaining(deadline: Instant) -> io::Result<Duration> {
     let left = deadline.saturating_duration_since(Instant::now());
@@ -141,7 +168,13 @@ impl<'a> Request<'a> {
         {
             return Err("403 Forbidden");
         }
-        if self.method != "GET" {
+        let path = self.target.split('?').next().unwrap_or("");
+        if self.method == "POST" && WRITE_PATHS.contains(&path) {
+            // A change must come from this page: the browser names it in Origin.
+            if self.header("origin") != Some(origin) {
+                return Err("403 Forbidden");
+            }
+        } else if self.method != "GET" {
             return Err("405 Method Not Allowed");
         }
         if self.header("transfer-encoding").is_some()
@@ -176,6 +209,11 @@ fn args(query: &str) -> Result<Value, &'static str> {
                     | "id"
                     | "form"
                     | "where"
+                    | "node"
+                    | "since"
+                    | "key"
+                    | "value"
+                    | "confirm"
                     | "status"
                     | "offset"
                     | "limit"
@@ -222,6 +260,7 @@ fn handle(
     store: &Store,
     sw: &Switches,
     access_key: &str,
+    pending: &mut Option<Pending>,
 ) -> io::Result<()> {
     let mut buf = [0; MAX_HEADERS];
     let request = read_headers(stream, &mut buf).and_then(|end| {
@@ -252,9 +291,31 @@ fn handle(
             );
             respond(stream, "200 OK", HTML, page.as_bytes(), &policy)
         }
+        "/api/config/set" | "/api/config/unset" | "/api/daemon/restart" => {
+            // A change is a POST, never a GET.
+            if request.method != "POST" {
+                return reject(stream, "405 Method Not Allowed");
+            }
+            if request.header("x-memb-viewer") != Some(access_key) {
+                return reject(stream, "403 Forbidden");
+            }
+            let (status, value) = match args(query)
+                .map_err(String::from)
+                .and_then(|args| change(store, path, &args, pending))
+            {
+                Ok(value) => ("200 OK", value),
+                // A failure may name a folder (a config write); the page is never told where.
+                Err(message) => (
+                    "400 Bad Request",
+                    json!({"error": viewer::scrub_paths(&message, store.root())}),
+                ),
+            };
+            respond(stream, status, JSON, value.to_string().as_bytes(), "")
+        }
         "/api/snapshot" | "/api/graph" | "/api/monitor" | "/api/pockets" | "/api/forms"
         | "/api/evidence" | "/api/health" | "/api/search" | "/api/proposals" | "/api/proposal"
-        | "/api/run" | "/api/versions" | "/api/chunk" => {
+        | "/api/run" | "/api/versions" | "/api/chunk" | "/api/scroll" | "/api/history"
+        | "/api/graphcheck" | "/api/report" | "/api/models" | "/api/config" => {
             if request.header("x-memb-viewer") != Some(access_key) {
                 return reject(stream, "403 Forbidden");
             }
@@ -271,6 +332,12 @@ fn handle(
                         "/api/run" => viewer::run(store, &args),
                         "/api/versions" => viewer::versions(store, sw, &args),
                         "/api/chunk" => viewer::chunk(store, &args),
+                        "/api/scroll" => viewer::scroll(store, &args),
+                        "/api/history" => viewer::history(store, &args),
+                        "/api/graphcheck" => viewer::graph_check(store, &args),
+                        "/api/report" => viewer::report(store, &args),
+                        "/api/models" => viewer::models(store, &args),
+                        "/api/config" => viewer::config(store, sw, &args),
                         "/api/evidence" => viewer::evidence(store, &args),
                         "/api/health" => viewer::health(store, &args),
                         "/api/monitor" => monitor::snapshot(store).map_err(String::from),
@@ -282,6 +349,121 @@ fn handle(
             respond(stream, status, JSON, value.to_string().as_bytes(), "")
         }
         _ => reject(stream, "404 Not Found"),
+    }
+}
+
+/// A change the page asks for. Asked once it changes nothing: the answer says what would change
+/// and gives a token; asked again with `confirm=<token>` and the same parameters it is done. One
+/// offer stands at a time and lapses after a minute.
+fn change(
+    store: &Store,
+    path: &str,
+    args: &Value,
+    pending: &mut Option<Pending>,
+) -> Result<Value, String> {
+    let args = args.as_object().ok_or("invalid arguments")?;
+    let allowed: &[&str] = match path {
+        "/api/config/set" => &["key", "value", "confirm"],
+        "/api/config/unset" => &["key", "confirm"],
+        _ => &["confirm"],
+    };
+    if args.keys().any(|k| !allowed.contains(&k.as_str())) {
+        return Err("unexpected argument".into());
+    }
+    let text = |name: &str, max: usize| -> Result<Option<String>, String> {
+        match args.get(name).and_then(Value::as_str) {
+            None => Ok(None),
+            Some(v) if v.len() <= max && !v.contains(['\n', '\r']) => Ok(Some(v.to_string())),
+            Some(_) => Err(format!("{name} is at most {max} bytes on one line")),
+        }
+    };
+    let root = store.root();
+    let key = text("key", 64)?;
+    let value = text("value", 400)?;
+    let confirm = text("confirm", 64)?;
+    if path != "/api/daemon/restart" && key.as_deref().is_none_or(str::is_empty) {
+        return Err("key is a setting name such as scroll.capture".into());
+    }
+    if path == "/api/config/set" && value.is_none() {
+        return Err("value is required".into());
+    }
+    // What this request is, so a confirmation only ever confirms the same request.
+    let what = format!(
+        "{path}\u{1f}{}\u{1f}{}",
+        key.as_deref().unwrap_or(""),
+        value.as_deref().unwrap_or("")
+    );
+    let preview = match path {
+        "/api/config/set" => {
+            let key = key.as_deref().unwrap_or("");
+            let (canon, from) = crate::setup::config_value(root, key)?;
+            let (_, to, older) =
+                crate::setup::config_set(root, key, value.as_deref().unwrap_or(""), false)?;
+            json!({"action": "set", "key": canon, "from": from, "to": to, "older_memb_refuses": older})
+        }
+        "/api/config/unset" => {
+            let key = key.as_deref().unwrap_or("");
+            let (canon, from) = crate::setup::config_value(root, key)?;
+            let (message, older) = crate::setup::config_unset(root, key, false)?;
+            json!({"action": "unset", "key": canon, "from": from, "message": message, "older_memb_refuses": older})
+        }
+        _ => {
+            crate::setup::daemon_serves(root)?;
+            json!({
+                "action": "restart the daemon",
+                "detail": "ends the daemon task, stops the daemon process by its id and starts the task again"
+            })
+        }
+    };
+    let Some(token) = confirm else {
+        let token = page_nonce().map_err(|_| "no random source".to_string())?;
+        *pending = Some(Pending {
+            what,
+            token: token.clone(),
+            expires: Instant::now() + CONFIRM_WINDOW,
+        });
+        return Ok(json!({"preview": scrub_json(preview, root), "confirm": token}));
+    };
+    let offer = pending.take();
+    match offer {
+        Some(p) if p.token == token && p.what == what && Instant::now() < p.expires => {}
+        _ => {
+            return Err(
+                "the confirmation does not match the last preview or has lapsed; ask again".into(),
+            )
+        }
+    }
+    let done = match path {
+        "/api/config/set" => {
+            let (key, shown, older) = crate::setup::config_set(
+                root,
+                key.as_deref().unwrap_or(""),
+                value.as_deref().unwrap_or(""),
+                true,
+            )?;
+            json!({"key": key, "value": shown, "older_memb_refuses": older})
+        }
+        "/api/config/unset" => {
+            let (message, older) =
+                crate::setup::config_unset(root, key.as_deref().unwrap_or(""), true)?;
+            json!({"message": message, "older_memb_refuses": older})
+        }
+        _ => json!({"message": crate::setup::restart_daemon(root)?}),
+    };
+    Ok(json!({"done": scrub_json(done, root)}))
+}
+
+/// Every text in `value` with the folders taken out, so a setting that holds a path never shows it.
+fn scrub_json(value: Value, root: &std::path::Path) -> Value {
+    match value {
+        Value::String(s) => Value::String(viewer::scrub_paths(&s, root)),
+        Value::Array(a) => Value::Array(a.into_iter().map(|v| scrub_json(v, root)).collect()),
+        Value::Object(o) => Value::Object(
+            o.into_iter()
+                .map(|(k, v)| (k, scrub_json(v, root)))
+                .collect(),
+        ),
+        other => other,
     }
 }
 
@@ -297,7 +479,7 @@ fn respond(
     policy: &str,
 ) -> io::Result<()> {
     let allow = if status == "405 Method Not Allowed" {
-        "Allow: GET\r\n"
+        "Allow: GET, POST\r\n"
     } else {
         ""
     };
@@ -380,16 +562,26 @@ mod tests {
         .unwrap();
         let sw = Switches::from_config(&crate::config::Config::default());
         Store::create_pocket(store.root(), "orchard", "Orchard", "Synthetic", &["fact"]).unwrap();
-        let exchange = |target: &str, extra_headers: &str| {
+        let pending = std::cell::RefCell::new(None::<Pending>);
+        let send = |method: &str, target: &str, extra_headers: &str| {
             let mut client = TcpStream::connect(address).unwrap();
             client.set_read_timeout(Some(SOCKET_BUDGET)).unwrap();
             write!(
                 client,
-                "GET {target} HTTP/1.1\r\nHost: {host}\r\n{extra_headers}\r\n"
+                "{method} {target} HTTP/1.1\r\nHost: {host}\r\n{extra_headers}\r\n"
             )
             .unwrap();
             let (mut server, _) = listener.accept().unwrap();
-            handle(&mut server, &host, &origin, &store, &sw, "1").unwrap();
+            handle(
+                &mut server,
+                &host,
+                &origin,
+                &store,
+                &sw,
+                "1",
+                &mut pending.borrow_mut(),
+            )
+            .unwrap();
             drop(server);
             let mut response = String::new();
             client.read_to_string(&mut response).unwrap();
@@ -397,6 +589,7 @@ mod tests {
             assert!(!response.contains("\r\nAccess-Control-Allow-"));
             response
         };
+        let exchange = |target: &str, extra_headers: &str| send("GET", target, extra_headers);
 
         let page = exchange("/", "");
         let (headers, html) = page.split_once("\r\n\r\n").unwrap();
@@ -609,6 +802,239 @@ mod tests {
         assert_eq!(body["curator"]["max_auto_edits"], 0);
         // No folder name and no command line in the answer.
         assert!(!api.contains("memb-web-test-") && !api.contains("--format"));
+
+        // The reads added in 0.51.0: key required, bad input refused, nothing echoed.
+        let keyed = "X-Memb-Viewer: 1\r\n";
+        for path in [
+            "/api/scroll?id=sess",
+            "/api/history",
+            "/api/graphcheck",
+            "/api/report",
+            "/api/models",
+            "/api/config",
+        ] {
+            assert!(
+                exchange(path, "").starts_with("HTTP/1.1 403 Forbidden\r\n"),
+                "{path} needs the key"
+            );
+        }
+        for path in [
+            "/api/history",
+            "/api/history?limit=5",
+            "/api/graphcheck",
+            "/api/report?since=7d",
+            "/api/models",
+            "/api/config",
+        ] {
+            let got = exchange(path, keyed);
+            assert!(got.starts_with("HTTP/1.1 200 OK\r\n"), "{path}: {got}");
+        }
+        let config = exchange("/api/config", keyed);
+        assert!(
+            config.contains("\"entries\"")
+                && config.contains("scroll.capture")
+                && config.contains("\"switches\""),
+            "{config}"
+        );
+        assert!(
+            !config.contains("memb-web-test-"),
+            "no folder name in the config"
+        );
+        for path in [
+            "/api/history?limit=0",
+            "/api/history?limit=201",
+            "/api/history?node=x",
+            "/api/report?since=soon",
+            "/api/graphcheck?x=1",
+            "/api/models?x=1",
+            "/api/config?x=1",
+            "/api/scroll",
+            "/api/scroll?id=..%5Cx",
+            "/api/scroll?id=nobody",
+            "/api/scroll?id=nobody&limit=51",
+        ] {
+            assert!(
+                exchange(path, keyed).starts_with("HTTP/1.1 400 Bad Request\r\n"),
+                "{path}"
+            );
+        }
+        // A scroll is read a page at a time, from the same capture gate as a chunk. (Capture
+        // itself refuses credential-looking text, so a stored scroll cannot hold one.)
+        {
+            let limits = memb_scroll::ScrollLimits::default();
+            for text in ["first words of the scroll", "second words of the scroll"] {
+                store
+                    .with_db(|db| {
+                        memb_scroll::append_message_with(
+                            db,
+                            "cc_webtest",
+                            "cc",
+                            memb_scroll::Role::User,
+                            text.to_string(),
+                            true,
+                            &limits,
+                        )
+                    })
+                    .unwrap();
+            }
+            let page = exchange("/api/scroll?id=cc_webtest&limit=1", keyed);
+            if page.starts_with("HTTP/1.1 200 OK\r\n") {
+                assert!(
+                    page.contains("first words of the scroll")
+                        && !page.contains("second words")
+                        && page.contains("\"total_messages\":2")
+                        && page.contains("\"state\""),
+                    "{page}"
+                );
+                let second = exchange("/api/scroll?id=cc_webtest&offset=1&limit=1", keyed);
+                assert!(second.contains("second words of the scroll"), "{second}");
+            } else {
+                // Capture is switched off in this environment: the gate answers, nothing leaks.
+                assert!(
+                    page.contains("scroll access is disabled") && !page.contains("first words"),
+                    "{page}"
+                );
+            }
+        }
+        // A change: POST only, from this page (Origin), with the key, previewed then confirmed.
+        let origin_header = format!("Origin: {origin}\r\n");
+        let post = |path: &str, headers: &str| send("POST", path, headers);
+        let set = "/api/config/set?key=curator.staging_ttl_days&value=14";
+        assert!(
+            post(set, keyed).starts_with("HTTP/1.1 403 Forbidden\r\n"),
+            "no Origin"
+        );
+        assert!(
+            post(set, &origin_header).starts_with("HTTP/1.1 403 Forbidden\r\n"),
+            "no key"
+        );
+        assert!(
+            exchange(set, keyed).starts_with("HTTP/1.1 405 Method Not Allowed\r\n"),
+            "GET does not change anything"
+        );
+        let both = format!("{keyed}{origin_header}");
+        let preview = post(set, &both);
+        assert!(preview.starts_with("HTTP/1.1 200 OK\r\n"), "{preview}");
+        assert!(
+            preview.contains("\"preview\"")
+                && preview.contains("\"from\":\"30\"")
+                && preview.contains("\"to\":\"14\""),
+            "{preview}"
+        );
+        let token = preview
+            .split("\"confirm\":\"")
+            .nth(1)
+            .and_then(|t| t.split('"').next())
+            .unwrap()
+            .to_string();
+        assert!(
+            !store.root().join("config.toml").exists()
+                || !std::fs::read_to_string(store.root().join("config.toml"))
+                    .unwrap()
+                    .contains("staging_ttl_days = 14"),
+            "a preview changes nothing"
+        );
+        // A wrong token, another key, or a missing preview is refused.
+        let wrong = post(&format!("{set}&confirm=00"), &both);
+        assert!(
+            wrong.starts_with("HTTP/1.1 400 Bad Request\r\n") && wrong.contains("does not match"),
+            "{wrong}"
+        );
+        let again = post(set, &both);
+        let token2 = again
+            .split("\"confirm\":\"")
+            .nth(1)
+            .and_then(|t| t.split('"').next())
+            .unwrap()
+            .to_string();
+        let other = post(
+            &format!("/api/config/set?key=curator.staging_ttl_days&value=15&confirm={token2}"),
+            &both,
+        );
+        assert!(other.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{other}");
+        let stale = post(&format!("{set}&confirm={token}"), &both);
+        assert!(
+            stale.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+            "an old token is refused: {stale}"
+        );
+        // The right token for the same request does it.
+        let again = post(set, &both);
+        let token3 = again
+            .split("\"confirm\":\"")
+            .nth(1)
+            .and_then(|t| t.split('"').next())
+            .unwrap()
+            .to_string();
+        let done = post(&format!("{set}&confirm={token3}"), &both);
+        assert!(
+            done.starts_with("HTTP/1.1 200 OK\r\n") && done.contains("\"done\""),
+            "{done}"
+        );
+        assert!(
+            std::fs::read_to_string(store.root().join("config.toml"))
+                .unwrap()
+                .contains("staging_ttl_days = 14"),
+            "the setting was written"
+        );
+        let unset = "/api/config/unset?key=curator.staging_ttl_days";
+        let p = post(unset, &both);
+        let t = p
+            .split("\"confirm\":\"")
+            .nth(1)
+            .and_then(|t| t.split('"').next())
+            .unwrap()
+            .to_string();
+        let done = post(&format!("{unset}&confirm={t}"), &both);
+        assert!(done.contains("back to the default"), "{done}");
+        // A setting that holds a folder never shows it in a preview or in the answer.
+        {
+            let dir = std::env::temp_dir().to_string_lossy().to_string();
+            let enc: String = dir
+                .bytes()
+                .map(|b| {
+                    if b.is_ascii_alphanumeric() {
+                        (b as char).to_string()
+                    } else {
+                        format!("%{b:02X}")
+                    }
+                })
+                .collect();
+            let path = format!("/api/config/set?key=scheduler.obsidian_mirror_dir&value={enc}");
+            let shown = post(&path, &both);
+            assert!(
+                !shown.contains(&dir) && !shown.contains(&dir.replace('\\', "\\\\")),
+                "a preview never names a folder: {shown}"
+            );
+        }
+        // Bad keys and values are refused with the rule, nothing offered.
+        for bad in [
+            "/api/config/set?key=nope.nothing&value=1",
+            "/api/config/set?key=curator.staging_ttl_days&value=999",
+            "/api/config/set?key=curator.staging_ttl_days",
+            "/api/config/set?value=1",
+            "/api/config/unset?key=nope.nothing",
+            "/api/config/set?key=a&value=b&extra=1",
+            "/api/daemon/restart?key=x",
+        ] {
+            let got = post(bad, &both);
+            assert!(
+                got.starts_with("HTTP/1.1 400 Bad Request\r\n") && !got.contains("\"confirm\""),
+                "{bad}: {got}"
+            );
+        }
+        // The daemon is only previewed here; a wrong token does nothing.
+        let restart = post("/api/daemon/restart", &both);
+        assert!(
+            restart.starts_with("HTTP/1.1 400 Bad Request\r\n")
+                && restart.contains("another data folder")
+                && !restart.contains("\"confirm\""),
+            "a page on another folder cannot restart the daemon: {restart}"
+        );
+        let refused = post("/api/daemon/restart?confirm=00", &both);
+        assert!(
+            refused.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+            "{refused}"
+        );
     }
 
     #[test]

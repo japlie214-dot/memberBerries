@@ -5,6 +5,16 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.51.0 (2026-12-11)
+
+The inspector is the whole of memb in one page, apart from writing nodes.
+
+- **Scrolls.** Every session in the Evidence section has a **Read scroll** button: the live scroll (the messages not yet cut into a chunk), 10 at a time, with the client, last activity, chunks made, dedup epoch and the nodes injected in it. New `/api/scroll?id=&offset=&limit=`; the same capture gate and credential refusal as a chunk.
+- **History, Checks, Settings.** New sections: the newest 40 revisions (or one node's; a row opens its versions); `memb graph check`, `memb curate report` (1, 7 or 30 days) and `memb models status`, with every path replaced by a marker; every `config.toml` setting with its effective value, the switches, and the daemon. New `/api/history`, `/api/graphcheck`, `/api/report`, `/api/models`, `/api/config`.
+- **Two kinds of change, each previewed and then confirmed.** A `config.toml` setting (set, or back to the default; the same checks and file write as `memb config set` and `unset`, now shared functions) and a daemon restart (end the task, stop the daemon process by its id, start the task again). They are POSTs (`/api/config/set`, `/api/config/unset`, `/api/daemon/restart`) that need the viewer key and an `Origin` equal to the page's. The first POST changes nothing and answers what would change plus a one-time token; the second must repeat the same request with `confirm=<token>` within a minute; one offer stands at a time. A `GET` to these paths is refused, and every other path still refuses `POST`. The daemon is chosen by its exact command line (the installed program, quoted or not, then `daemon` and nothing else), so a `memb.exe search daemon` is never stopped; a page on another data folder than the daemon's refuses the restart. A line break in a process's command line cannot add a row to the list, a process id a signed 32-bit number cannot hold is ignored, and a daemon that is running but cannot be found is reported instead of being left alone. A change's preview, answer and failure never tell the page where a folder is.
+- **Internal:** `memb models status` is now a function that returns its lines (the command prints the same text).
+- **Not changed:** writing nodes, forms and pockets, applying or rolling back proposals, restoring versions, the mirror export and `routine run-now` stay in the tools and commands; the store, the ranking and the other endpoints are as before.
+
 ## 0.50.0 (2026-12-11)
 
 The inspector's own search takes the same limits as the `search` tool.

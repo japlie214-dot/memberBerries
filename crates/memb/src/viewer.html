@@ -37,6 +37,12 @@ code{background:var(--surface2);border:1px solid var(--line);padding:0 5px;borde
 .filters input{width:min(96px,24vw)}
 .filters input+input{width:min(150px,34vw)}
 .search input{width:min(260px,60vw);background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:7px 12px}
+.cfgrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--line)}
+.cfgrow code{opacity:.85;overflow-wrap:anywhere}
+.cfgrow input{width:min(260px,60vw)}
+.pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,Consolas,monospace;margin:0}
+.err{color:var(--bad,#d1453b)}
+.chg{margin-top:6px}
 .results{position:absolute;right:0;top:calc(100% + 6px);width:min(360px,92vw);background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);overflow:hidden;z-index:30}
 .results button{display:flex;align-items:center;gap:9px;width:100%;text-align:left;border:0;border-radius:0;border-bottom:1px solid var(--line);padding:8px 12px;background:transparent}
 .results button:last-child{border-bottom:0}.results button:hover,.results button[aria-selected=true]{background:var(--surface2)}
@@ -170,6 +176,12 @@ dialog.reader{width:min(760px,calc(100% - 24px));max-height:calc(100% - 48px);bo
 <div class="cards" id="cu-detail"></div>
 <div class="band"><h2>Evidence</h2><span id="ev-sub">captured sessions and what became of them</span></div>
 <div class="cards" id="evidence"></div>
+<div class="band"><h2>History</h2><span>every change to the graph, newest first; open a node to compare its versions</span></div>
+<div class="cards" id="history"></div>
+<div class="band"><h2>Checks</h2><span>the graph rules, the curator's report and the embedding model</span></div>
+<div class="cards" id="checks"></div>
+<div class="band"><h2>Settings</h2><span>every config.toml setting, the switches and the daemon; a change is previewed and then confirmed</span></div>
+<div class="cards" id="settings"></div>
 <div class="band"><h2>Health</h2><span id="hl-sub"></span></div>
 <div class="cards" id="health"></div>
 <details><summary>Curator report, last 7 days</summary><pre id="report"></pre></details>
@@ -522,7 +534,7 @@ function renderEvidence(d){
   const rows=d.sessions.slice(0,12).map(x=>{
     const strip=h('div',{class:'strip'},...(by.get(x.session)||[]).slice().sort((a,b)=>a.index-b.index).map(c=>{const sq=h('i',{class:'sq '+c.state,tabindex:'0',role:'button','aria-label':'Read chunk '+c.index});sq.addEventListener('click',()=>readChunk(c.chunk,0));sq.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();readChunk(c.chunk,0);}});
       return hot(sq,'chunk '+c.index+' · '+c.state,num(c.messages)+' messages · '+when(c.created_ms)+(c.summarized?' · summarized':'')+(c.explicit_signal?' · explicit request':''));}));
-    return h('li',{},h('b',{},x.cli),' '+shortId(x.session)+' · '+num(x.chunks)+' chunk(s) · '+num(x.open_messages)+' open message(s) · '+ago(x.last_active_ms,now),strip);});
+    return h('li',{},h('b',{},x.cli),' '+shortId(x.session)+' · '+num(x.chunks)+' chunk(s) · '+num(x.open_messages)+' open message(s) · '+ago(x.last_active_ms,now)+' ',btn('Read scroll',()=>readScroll(x.session,0)),strip);});
   $('evidence').replaceChildren(flow,card('Sessions',rows.length?h('ul',{class:'tl'},...rows):h('div',{class:'none'},'No captured sessions yet. Capture is on once the hooks are installed.')));
 }
 function renderHealth(d){
@@ -653,6 +665,84 @@ async function showRun(id){
 }
 $('retired').addEventListener('change',e=>{P.retired=e.target.checked;resetGraph();load();});
 
+/* ======================================================
+   0.51.0: SCROLLS, HISTORY, CHECKS AND SETTINGS
+   ====================================================== */
+async function post(name){if(!/^[0-9a-f]{32}$/.test(KEY))throw new Error('Open the complete private URL printed by memb web (it ends with #<key>).');const r=await fetch('/api/'+name,{method:'POST',headers:{'X-Memb-Viewer':KEY},cache:'no-store'});let d=null;try{d=await r.json();}catch(e){}if(d&&d.error)throw new Error(d.error);if(!r.ok||!d)throw new Error('memb answered '+r.status+' for '+name+'.');return d;}
+async function readScroll(id,offset){
+  openReader('Scroll '+shortId(id),h('div',{class:'none'},'Loading…'));
+  try{
+    const d=await api('scroll?id='+enc(id)+'&offset='+offset+'&limit='+PAGE),n=d.total_messages,to=Math.min(n,offset+d.messages.length),st=d.state;
+    const prev=btn('Earlier',()=>readScroll(id,Math.max(0,offset-PAGE))),next=btn('Later',()=>readScroll(id,offset+PAGE));prev.disabled=offset<=0;next.disabled=to>=n;
+    openReader('Scroll of session '+shortId(d.session),
+      h('small',{},'The live scroll: the messages not yet cut into a chunk. The captured words, untrusted and shown as plain text. Messages '+(n?offset+1:0)+' to '+to+' of '+num(n)+'.'),
+      kv([['Client',d.cli],['Last active',when(st.last_active_ms)+' ('+ago(st.last_active_ms)+')'],['Chunks made',num(st.total_chunks)],['Dedup epoch',num(st.dedup_epoch)],['Nodes injected in this epoch',st.injected_node_ids.length?'':'none']]),
+      st.injected_node_ids.length?h('div',{class:'chips'},...st.injected_node_ids.map(i=>btn('#'+i,()=>{$('reader').close();jump(i);}))):null,
+      ...d.messages.map(m=>h('div',{class:'msg'},h('small',{},m.role+(m.ts_ms?' · '+when(m.ts_ms):'')),m.content)),
+      n?h('div',{class:'pager'},prev,next):h('div',{class:'none'},'The live scroll is empty: every message was cut into a chunk.'));
+  }catch(e){openReader('Scroll '+shortId(id),h('div',{class:'none'},e.message||String(e)));}
+}
+async function loadHistory(node){
+  const box=$('history');
+  try{
+    const d=await api('history?limit=40'+(node?'&node='+enc(node):'')),r=d.revisions;
+    const f=h('input',{type:'text',inputmode:'numeric',maxlength:'9',placeholder:'node id',value:node||'','aria-label':'Only the history of this node'});
+    const go=()=>{const v=f.value.trim();loadHistory(/^\d+$/.test(v)?v:'');};
+    f.addEventListener('keydown',e=>{if(e.key==='Enter')go();});
+    const rows=r.length?h('ul',{class:'tl'},...r.map(x=>clickable(h('li',{class:'rowbtn',tabindex:'0'},h('b',{},'#'+x.rev_id+' · '+x.op),' node '+x.node_id+' · '+when(x.ts_ms),
+      h('small',{},(x.before&&x.after&&x.before!==x.after?x.before+' → '+x.after:(x.after||x.before||'')))),()=>showVersions(x.node_id)))):h('div',{class:'none'},node?'No revisions of node '+node+'.':'No revisions yet.');
+    box.replaceChildren(card('Revisions',h('div',{class:'chips'},f,btn('Show',go)),rows));
+  }catch(e){box.replaceChildren(card('Revisions',h('div',{class:'none'},e.message||String(e))));}
+}
+async function loadChecks(){
+  const box=$('checks'),gc=h('div',{}),rp=h('div',{}),md=h('div',{});
+  const runCheck=async()=>{gc.replaceChildren(h('small',{},'Checking…'));try{const d=await api('graphcheck');
+    gc.replaceChildren(h('div',{},d.issues.length?num(d.issues.length)+' problem(s) in '+num(d.checked)+' active node(s):':num(d.checked)+' active node(s) checked, no problems found.'),
+      ...d.issues.slice(0,50).map(i=>h('div',{class:'cfgrow'},btn('#'+i.id,()=>jump(i.id)),h('span',{},i.form+': '+i.rule))));}catch(e){gc.replaceChildren(h('span',{class:'err'},e.message||String(e)));}};
+  const span=h('select',{'aria-label':'Report period'},...['1d','7d','30d'].map(v=>{const o=h('option',{value:v},'last '+v);if(v==='7d')o.selected=true;return o;}));
+  const runReport=async()=>{rp.replaceChildren(h('small',{},'Reading the curator logs…'));try{const d=await api('report?since='+span.value);rp.replaceChildren(h('pre',{class:'pre'},d.text));}catch(e){rp.replaceChildren(h('span',{class:'err'},e.message||String(e)));}};
+  span.addEventListener('change',runReport);
+  box.replaceChildren(card('Graph rules (memb graph check)',h('div',{class:'chips'},btn('Run the check',runCheck)),gc),card('Curator report (memb curate report)',h('div',{class:'chips'},span),rp),card('Embedding model (memb models status)',md));
+  api('models').then(d=>md.replaceChildren(h('div',{},d.ready?'A model is ready.':'No model is ready.'),h('pre',{class:'pre'},d.lines.join('\n')))).catch(e=>md.replaceChildren(h('span',{class:'err'},e.message||String(e))));
+  runCheck();runReport();
+}
+function changeFlow(path,params,after){
+  const out=h('div',{class:'chg'});
+  const q=o=>{const s=new URLSearchParams(o).toString();return path+(s?'?'+s:'');};
+  const go=async()=>{out.replaceChildren(h('small',{},'Asking memb what would change…'));
+    try{const p=await post(q(params)),pv=p.preview;
+      const line=pv.action==='set'?pv.key+': '+pv.from+' → '+pv.to:pv.action==='unset'?pv.key+': '+pv.from+' → the default':pv.detail;
+      const ok=btn('Confirm',async()=>{out.replaceChildren(h('small',{},'Working…'));try{const d=await post(q({...params,confirm:p.confirm}));out.replaceChildren(h('b',{},'Done. '),h('span',{},d.done.message||(d.done.key+' = '+d.done.value)));if(after)after();}catch(e){out.replaceChildren(h('span',{class:'err'},e.message||String(e)));}});
+      out.replaceChildren(...[h('div',{},h('b',{},pv.action==='restart the daemon'?'Restart the daemon: ':'Change: '),line),pv.older_memb_refuses?h('small',{},'A memb older than 0.21.0 would refuse config.toml after this.'):null,h('div',{class:'chips'},ok,btn('Cancel',()=>out.replaceChildren()))].filter(Boolean));
+    }catch(e){out.replaceChildren(h('span',{class:'err'},e.message||String(e)));}};
+  return{go,out};
+}
+async function loadSettings(){
+  const box=$('settings');
+  try{
+    const d=await api('config'),val=new Map(d.entries.map(e=>[e.key,e.value]));
+    const filt=h('input',{type:'search',maxlength:'64',placeholder:'filter settings','aria-label':'Filter settings'}),list=h('div',{});
+    const draw=()=>{const t=filt.value.trim().toLowerCase();list.replaceChildren(...d.entries.filter(e=>!t||e.key.includes(t)).map(e=>{
+      const row=h('div',{class:'cfgrow'}),slot=h('div',{class:'chg'});
+      const edit=btn('Edit',()=>{const f=h('input',{type:'text',maxlength:'400',value:e.value,'aria-label':'New value of '+e.key});
+        const go=btn('Preview',()=>{const fl=changeFlow('config/set',{key:e.key,value:f.value},loadSettings);slot.replaceChildren(fl.out);fl.go();});
+        slot.replaceChildren(h('div',{class:'chips'},f,go,btn('Cancel',()=>slot.replaceChildren())));f.focus();});
+      const reset=btn('Reset',()=>{const fl=changeFlow('config/unset',{key:e.key},loadSettings);slot.replaceChildren(fl.out);fl.go();});
+      row.replaceChildren(h('b',{},e.key),h('code',{},e.value),edit,reset);
+      return h('div',{},row,slot);}));};
+    filt.addEventListener('input',draw);draw();
+    const flip=(key,label)=>{const on=val.get(key)==='true';const slot=h('div',{});const b=btn((on?'Turn off ':'Turn on ')+label,()=>{const fl=changeFlow('config/set',{key,value:on?'false':'true'},loadSettings);slot.replaceChildren(fl.out);fl.go();});return h('div',{},h('div',{class:'cfgrow'},h('b',{},label),h('code',{},on?'on':'off'),b),slot);};
+    const dm=changeFlow('daemon/restart',{},()=>{setTimeout(load,3000);});
+    box.replaceChildren(
+      card('Switches',h('small',{},'What turns parts of memb off. An environment switch is set outside memb and cannot be changed here; the others are config.toml settings.'),h('ul',{class:'tl'},...d.switches.map(l=>h('li',{},l))),
+        flip('scroll.capture','session capture'),flip('curator.daemon_enabled','daily curation'),flip('curator.auto_apply','automatic apply'),flip('pockets.enabled','custom pockets')),
+      card('Daemon',h('small',{},'Ends the daemon task, stops the daemon process by its id and starts the task again.'),h('div',{class:'chips'},btn('Restart the daemon',dm.go)),dm.out),
+      card('All settings (memb config)',h('div',{class:'chips'},filt),list));
+  }catch(e){box.replaceChildren(card('Settings',h('div',{class:'none'},e.message||String(e))));}
+}
+function loadMore(){loadHistory('');loadChecks();loadSettings();}
+
+const MORE={done:false};
 let timer=null,loading=false;
 async function load(){
   if(loading)return;loading=true;clearTimeout(timer);const st=$('status');
@@ -661,7 +751,7 @@ async function load(){
     let cur=P.pockets.find(p=>p.id===P.id);if(!cur){P.id='memory';resetGraph();cur=P.pockets[0];}
     const on=cur.state==='on',mem=P.id==='memory';
     const[g,m,info,forms,ev,pr]=await Promise.all([on?api(gq()):Promise.resolve({nodes:[]}),mem?api('monitor'):Promise.resolve(null),api('pockets?id='+encodeURIComponent(P.id)),api('forms'),mem?api('evidence'):Promise.resolve(null),mem?api('proposals'):Promise.resolve(null)]);
-    if(ev)renderEvidence(ev);if(mem)api('health').then(renderHealth).catch(()=>{});
+    if(ev)renderEvidence(ev);if(mem)api('health').then(renderHealth).catch(()=>{});if(mem&&!MORE.done){MORE.done=true;loadMore();}
     $('memonly').hidden=!mem;renderPockets(pk.trashed);renderPocketInfo(info.pocket);renderForms(forms.forms);
     readPalette();mergeGraph(g);renderLegend();if(G.sel)select(G.sel);
     if(m){G.monitorVersions=m.versions.recent;pills(m);renderPulse(m);if(pr)renderCurator(m,pr.proposals);}else{G.monitorVersions=[];$('pills').replaceChildren(h('span',{class:'pill'},stateText(cur)));}
@@ -670,7 +760,7 @@ async function load(){
   }catch(e){st.className='status error';st.textContent=e.message||String(e);$('updated').textContent='Not connected';$('empty').hidden=G.nodes.length>0;}
   finally{loading=false;timer=setTimeout(()=>{if(!document.hidden)load();else timer=setTimeout(load,30000);},30000);}
 }
-$('refresh').addEventListener('click',load);
+$('refresh').addEventListener('click',()=>{MORE.done=false;load();});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)load();});
 resize();readPalette();requestAnimationFrame(frame);load();
 </script>

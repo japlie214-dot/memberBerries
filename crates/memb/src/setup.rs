@@ -693,17 +693,97 @@ pub fn edit_config_ids(
     Ok((ids, has_table(&edited, "pockets")))
 }
 
+fn read_config_text(root: &Path) -> Result<String, String> {
+    match std::fs::read(root.join("config.toml")) {
+        Ok(bytes) => String::from_utf8(bytes).map_err(|_| "config.toml is not UTF-8".to_string()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(generated_config()),
+        Err(_) => Err("config.toml cannot be read".to_string()),
+    }
+}
+
+/// Every setting `memb config list` shows, with its effective value.
+pub fn config_entries(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let cfg = Config::load(root)?;
+    Ok(KEYS
+        .iter()
+        .map(|(key, get)| ((*key).to_string(), get(&cfg)))
+        .collect())
+}
+
+/// The effective value of one setting, and the canonical key.
+pub fn config_value(root: &Path, key: &str) -> Result<(String, String), String> {
+    let key = canonical_key(key);
+    known_key(key)?;
+    let cfg = Config::load(root)?;
+    let (_, get) = KEYS.iter().find(|(k, _)| *k == key).expect("checked");
+    Ok((key.to_string(), get(&cfg)))
+}
+
+/// `memb config set`: the same checks and the same write (nothing written when `write` is false). Returns the key, its value as read back
+/// and whether an older memb would refuse the file now.
+pub fn config_set(
+    root: &Path,
+    key: &str,
+    value: &str,
+    write: bool,
+) -> Result<(String, String, bool), String> {
+    let path = root.join("config.toml");
+    let key = canonical_key(key);
+    known_key(key)?;
+    // A line written under the old spelling is dropped first: both together would be a duplicate.
+    let mut text = read_config_text(root)?;
+    for (old, new) in KEY_ALIASES {
+        if *new == key {
+            text = unset_key(&text, old)?;
+        }
+    }
+    let edited = set_key(&text, key, &to_literal(value))?;
+    // The whole file must still be valid: a typo or an out-of-range value is refused with the
+    // setting named and nothing is written.
+    Config::parse(&edited).map_err(|e| format!("{key} not changed: {e}"))?;
+    if write {
+        std::fs::create_dir_all(root)
+            .map_err(|e| format!("cannot create {}: {e}", root.display()))?;
+        write_atomically(&path, &edited)?;
+    }
+    let cfg = Config::parse(&edited)?;
+    let (_, get) = KEYS.iter().find(|(k, _)| *k == key).expect("checked");
+    let older = has_table(&edited, "pockets") && key.starts_with("pockets.");
+    Ok((key.to_string(), get(&cfg), older))
+}
+
+/// `memb config unset`: the setting goes back to its default. Returns the sentence and whether an
+/// older memb would refuse the file now.
+pub fn config_unset(root: &Path, key: &str, write: bool) -> Result<(String, bool), String> {
+    let path = root.join("config.toml");
+    let key = canonical_key(key);
+    known_key(key)?;
+    if !path.is_file() {
+        return Ok((
+            format!("{key}: nothing to unset (no config.toml; the default applies)"),
+            false,
+        ));
+    }
+    let mut edited = unset_key(&read_config_text(root)?, key)?;
+    for (old, new) in KEY_ALIASES {
+        if *new == key {
+            edited = unset_key(&edited, old)?;
+        }
+    }
+    if key.starts_with("pockets.") {
+        // The last `pockets.*` key gone takes the table with it: an older memb reads the file again.
+        edited = drop_empty_table(&edited, "pockets");
+    }
+    Config::parse(&edited).map_err(|e| format!("{key} not changed: {e}"))?;
+    if write {
+        write_atomically(&path, &edited)?;
+    }
+    let older = key.starts_with("pockets.") && has_table(&edited, "pockets");
+    Ok((format!("{key}: back to the default"), older))
+}
+
 pub fn run_config(root: &Path, args: &[String]) -> i32 {
     let path = root.join("config.toml");
-    let current = || -> Result<String, String> {
-        match std::fs::read(&path) {
-            Ok(bytes) => {
-                String::from_utf8(bytes).map_err(|_| "config.toml is not UTF-8".to_string())
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(generated_config()),
-            Err(_) => Err("config.toml cannot be read".to_string()),
-        }
-    };
     let effective = || Config::load(root);
     let result: Result<(), String> = (|| match args {
         [cmd] if cmd == "path" => {
@@ -726,51 +806,17 @@ pub fn run_config(root: &Path, args: &[String]) -> i32 {
             Ok(())
         }
         [cmd, key, value] if cmd == "set" => {
-            let key = canonical_key(key);
-            known_key(key)?;
-            // A line written under the old spelling is dropped first: both together would be a duplicate.
-            let mut text = current()?;
-            for (old, new) in KEY_ALIASES {
-                if *new == key {
-                    text = unset_key(&text, old)?;
-                }
-            }
-            let edited = set_key(&text, key, &to_literal(value))?;
-            // The whole file must still be valid: a typo or an out-of-range value is refused
-            // with the setting named and nothing is written.
-            Config::parse(&edited).map_err(|e| format!("{key} not changed: {e}"))?;
-            std::fs::create_dir_all(root)
-                .map_err(|e| format!("cannot create {}: {e}", root.display()))?;
-            write_atomically(&path, &edited)?;
-            let cfg = Config::parse(&edited)?;
-            let (_, get) = KEYS.iter().find(|(k, _)| *k == key).expect("checked");
-            println!("{key} = {}", get(&cfg));
-            if has_table(&edited, "pockets") && key.starts_with("pockets.") {
+            let (key, shown, older) = config_set(root, key, value, true)?;
+            println!("{key} = {shown}");
+            if older {
                 println!("{OLDER_MEMB_CONFIG}");
             }
             Ok(())
         }
         [cmd, key] if cmd == "unset" => {
-            let key = canonical_key(key);
-            known_key(key)?;
-            if !path.is_file() {
-                println!("{key}: nothing to unset (no config.toml; the default applies)");
-                return Ok(());
-            }
-            let mut edited = unset_key(&current()?, key)?;
-            for (old, new) in KEY_ALIASES {
-                if *new == key {
-                    edited = unset_key(&edited, old)?;
-                }
-            }
-            if key.starts_with("pockets.") {
-                // The last `pockets.*` key gone takes the table with it: an older memb reads the file again.
-                edited = drop_empty_table(&edited, "pockets");
-            }
-            Config::parse(&edited).map_err(|e| format!("{key} not changed: {e}"))?;
-            write_atomically(&path, &edited)?;
-            println!("{key}: back to the default");
-            if key.starts_with("pockets.") && has_table(&edited, "pockets") {
+            let (message, older) = config_unset(root, key, true)?;
+            println!("{message}");
+            if older {
                 println!("{OLDER_MEMB_CONFIG}");
             }
             Ok(())
@@ -897,6 +943,107 @@ pub fn ensure_task(start: bool) -> Result<String, String> {
         "{name} {registered}, runs {}{started}",
         exe.display()
     ))
+}
+
+/// Whether the daemon task serves `root`: the task runs memb with no data folder setting, so it
+/// serves the user's default folder. A page that reads another folder must not restart it.
+pub fn daemon_serves(root: &Path) -> Result<(), String> {
+    let default = resolve(
+        None,
+        env::var_os("USERPROFILE").map(PathBuf::from),
+        env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        cfg!(windows),
+    )?;
+    let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    };
+    if same(root, &default.root) {
+        Ok(())
+    } else {
+        Err("this inspector reads another data folder than the daemon's; open the inspector of the default folder to restart the daemon".into())
+    }
+}
+
+/// Stops the daemon of this data folder and starts it again through its scheduled task. The
+/// daemon is found by its program (the stable copy memb installs for the task) and its `daemon`
+/// argument, and stopped by process id; the task is ended first so the Task Scheduler does not
+/// hold it. Nothing else is touched. Returns one sentence.
+pub fn restart_daemon(root: &Path) -> Result<String, String> {
+    daemon_serves(root)?;
+    let name = task_name()?;
+    if scheduler_off() {
+        return Err(
+            "the Task Scheduler is not used here, so memb has no daemon task to restart".into(),
+        );
+    }
+    if !task_exists(&name) {
+        return Err("memb has no daemon task here; `memb setup task` registers it".into());
+    }
+    let bin = crate::stable_bin_dir()?;
+    let exe = bin.join("memb.exe");
+    let exe = exe.to_string_lossy().to_string();
+    // The daemon is chosen here, by its exact command line, not by a pattern in the script: a
+    // `memb.exe search daemon` or any other process that merely ends in the word is not it.
+    let (ok, listing) = ps(
+        "Get-CimInstance Win32_Process -Filter \"Name='memb.exe'\" | ForEach-Object { ('{0}|{1}|{2}' -f $_.ProcessId, $_.ExecutablePath, $_.CommandLine) -replace '[\\r\\n]+', ' ' }",
+        &[],
+    )?;
+    if !ok {
+        return Err(first_line(&listing));
+    }
+    let ids: Vec<String> = daemon_pids(&listing, &exe)
+        .iter()
+        .map(u32::to_string)
+        .collect();
+    if ids.is_empty() && crate::monitor::daemon_running(root) == Some(true) {
+        return Err("a daemon is running but memb could not tell which process it is; nothing was restarted".into());
+    }
+    let script = "Stop-ScheduledTask -TaskName $env:MEMB_PS_TASK -ErrorAction SilentlyContinue; \
+        foreach ($id in ($env:MEMB_PS_PIDS -split ',' | Where-Object { $_ -match '^[0-9]+$' })) { Stop-Process -Id ([int]$id) -Force -ErrorAction SilentlyContinue }; \
+        Start-Sleep -Seconds 2; \
+        Start-ScheduledTask -TaskName $env:MEMB_PS_TASK";
+    let (ok, text) = ps(
+        script,
+        &[("MEMB_PS_TASK", &name), ("MEMB_PS_PIDS", &ids.join(","))],
+    )?;
+    if !ok {
+        return Err(first_line(&text));
+    }
+    if !ids.is_empty() {
+        // The old daemon must have let go of its lock for the new one to start.
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    }
+    Ok(format!(
+        "the daemon was restarted (stopped {} process{}; task {name} started)",
+        ids.len(),
+        if ids.len() == 1 { "" } else { "es" }
+    ))
+}
+
+/// The ids of the daemon processes in `listing` (lines `pid|exe path|command line`): the process
+/// whose program is exactly `exe` and whose command line is that program, quoted or not, then the
+/// one argument `daemon`, and nothing else.
+pub fn daemon_pids(listing: &str, exe: &str) -> Vec<u32> {
+    let quoted = format!("\"{exe}\" daemon");
+    let bare = format!("{exe} daemon");
+    listing
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '|');
+            let pid = parts
+                .next()?
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|p| *p > 0 && *p <= i32::MAX as u32)?;
+            let path = parts.next()?.trim();
+            let command = parts.next()?.trim();
+            (path.eq_ignore_ascii_case(exe)
+                && (command.eq_ignore_ascii_case(&quoted) || command.eq_ignore_ascii_case(&bare)))
+            .then_some(pid)
+        })
+        .collect()
 }
 
 fn first_line(text: &str) -> String {
@@ -2465,6 +2612,30 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_exact_daemon_command_line_is_chosen_for_a_restart() {
+        let exe = r"C:\Users\me\.memberBerries\bin\memb.exe";
+        let listing = [
+            format!("101|{exe}|\"{exe}\" daemon"),
+            format!("102|{exe}|{exe} daemon"),
+            format!("103|{exe}|\"{exe}\" search daemon"),
+            format!("104|{exe}|\"{exe}\" forget daemon"),
+            format!("105|{exe}|\"{exe}\" daemon --mirror-out x"),
+            format!("106|{exe}|\"{exe}\" mcp"),
+            format!("107|{exe}|\"{exe}\" web daemon"),
+            "108|C:\\Other\\memb.exe|\"C:\\Other\\memb.exe\" daemon".to_string(),
+            format!("109|{exe}|"),
+            "not a line".to_string(),
+            format!("x|{exe}|\"{exe}\" daemon"),
+        ]
+        .join("\n");
+        assert_eq!(super::daemon_pids(&listing, exe), vec![101, 102]);
+        // A pid a signed 32-bit cast cannot hold, or zero, is not a process id.
+        let big = format!("4294967295|{exe}|\"{exe}\" daemon\n0|{exe}|\"{exe}\" daemon\n2147483648|{exe}|\"{exe}\" daemon\n2147483647|{exe}|\"{exe}\" daemon");
+        assert_eq!(super::daemon_pids(&big, exe), vec![2147483647]);
+        assert!(super::daemon_pids("", exe).is_empty());
+    }
+
     use super::*;
 
     fn p(s: &str) -> Option<PathBuf> {

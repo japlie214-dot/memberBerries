@@ -381,6 +381,174 @@ pub fn evidence(store: &Store, args: &Value) -> Result<Value, String> {
         .map_err(|_| "Cannot read the local store.".to_string())
 }
 
+/// One session's live scroll (0.51.0): its client, state and the messages still open, a page at a
+/// time. This is conversation text, so it is behind the same gate as a chunk and refused when it
+/// holds something that looks like a credential.
+pub fn scroll(store: &Store, args: &Value) -> Result<Value, String> {
+    let args = args.as_object().ok_or("invalid arguments")?;
+    if args
+        .keys()
+        .any(|k| !matches!(k.as_str(), "id" | "offset" | "limit"))
+    {
+        return Err("unexpected argument".into());
+    }
+    let id = args
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 160
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        })
+        .ok_or("invalid session id")?;
+    let number = |name: &str, default: usize, lo: usize, hi: usize| -> Result<usize, String> {
+        match args.get(name).and_then(Value::as_str) {
+            None => Ok(default),
+            Some(s) if !s.is_empty() && s.len() <= 9 && s.bytes().all(|b| b.is_ascii_digit()) => s
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (lo..=hi).contains(n))
+                .ok_or_else(|| format!("{name} is a number from {lo} to {hi}")),
+            Some(_) => Err(format!("{name} is a number from {lo} to {hi}")),
+        }
+    };
+    let offset = number("offset", 0, 0, 1_000_000)?;
+    let limit = number("limit", 10, 1, 50)?;
+    scroll_gate(
+        crate::capture_enabled(),
+        memb_scroll::is_memory_disabled(None, &[]),
+    )?;
+    let reset = crate::config::Config::load(store.root())
+        .map(|c| c.scroll.dedup_reset_every_n_chunks)
+        .unwrap_or(7);
+    let (scroll, state) = store
+        .with_db(|db| {
+            Ok((
+                memb_scroll::read_scroll(db, id)?,
+                memb_scroll::session_state(db, id, reset)?,
+            ))
+        })
+        .map_err(|_| "Cannot read the local store.".to_string())?;
+    let (scroll, state) = scroll.zip(state).ok_or("no such session")?;
+    let total = scroll.messages.len();
+    let shown: Vec<&memb_scroll::ScrollMessage> =
+        scroll.messages.iter().skip(offset).take(limit).collect();
+    shown_if_clean(serde_json::json!({
+        "session": id,
+        "cli": scroll.cli,
+        "updated_at_ms": scroll.updated_at_ms,
+        "total_messages": total,
+        "offset": offset,
+        "messages": shown,
+        "state": {
+            "total_chunks": state.total_chunks,
+            "last_active_ms": state.last_active_ms,
+            "dedup_epoch": state.dedup_epoch,
+            "injected_node_ids": state.injected_node_ids,
+        },
+    }))
+}
+
+/// The revision history, newest first (`memb history`): operation, node and the title before and
+/// after. No node text beyond the titles.
+pub fn history(store: &Store, args: &Value) -> Result<Value, String> {
+    let args = args.as_object().ok_or("invalid arguments")?;
+    if args.keys().any(|k| !matches!(k.as_str(), "node" | "limit")) {
+        return Err("unexpected argument".into());
+    }
+    let number = |name: &str, lo: usize, hi: usize| -> Result<Option<usize>, String> {
+        match args.get(name).and_then(Value::as_str) {
+            None => Ok(None),
+            Some(s) if !s.is_empty() && s.len() <= 9 && s.bytes().all(|b| b.is_ascii_digit()) => s
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (lo..=hi).contains(n))
+                .map(Some)
+                .ok_or_else(|| format!("{name} is a number from {lo} to {hi}")),
+            Some(_) => Err(format!("{name} is a number from {lo} to {hi}")),
+        }
+    };
+    let node = number("node", 1, 999_999_999)?.map(|n| n as u64);
+    let limit = number("limit", 1, 200)?.unwrap_or(20);
+    let revisions = store
+        .list_revisions(node, limit)
+        .map_err(|_| "Cannot read the local store.".to_string())?;
+    let rows: Vec<Value> = revisions
+        .iter()
+        .map(|r| {
+            let title = |n: &Option<memb_core::Node>| n.as_ref().map(|n| n.title.clone());
+            serde_json::json!({
+                "rev_id": r.rev_id,
+                "ts_ms": r.ts_ms,
+                "op": r.op,
+                "node_id": r.node_id,
+                "before": title(&r.before),
+                "after": title(&r.after),
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({ "revisions": rows }))
+}
+
+/// `memb graph check` as data: the active nodes that break the built-in edge rules.
+pub fn graph_check(store: &Store, args: &Value) -> Result<Value, String> {
+    if !args.as_object().ok_or("invalid arguments")?.is_empty() {
+        return Err("unexpected argument".into());
+    }
+    let (checked, issues) = store
+        .graph_check()
+        .map_err(|_| "Cannot read the local store.".to_string())?;
+    let rows: Vec<Value> = issues
+        .iter()
+        .map(|i| serde_json::json!({"id": i.id, "form": format!("{:?}", i.form).to_lowercase(), "rule": i.rule}))
+        .collect();
+    Ok(serde_json::json!({"checked": checked, "issues": rows}))
+}
+
+/// `memb curate report` as text (the same sentences), with every path taken out.
+pub fn report(store: &Store, args: &Value) -> Result<Value, String> {
+    let args = args.as_object().ok_or("invalid arguments")?;
+    if args.keys().any(|k| k != "since") {
+        return Err("unexpected argument".into());
+    }
+    let span = crate::curator_report::parse_since(args.get("since").and_then(Value::as_str))
+        .ok_or("since is a number of days or hours: 7d or 24h")?;
+    let now = crate::now_ms().map_err(|_| "clock unavailable".to_string())?;
+    let since = now.saturating_sub(span);
+    let records = crate::curator_report::read_records(&store.root().join("logs"), since);
+    let proposals = store
+        .with_db(|db| memb_curator::ledger::list(db, None, 200))
+        .map_err(|_| "Cannot read the local store.".to_string())?;
+    let text = crate::curator_report::render(&records, &proposals, since, now);
+    Ok(serde_json::json!({"text": scrub_paths(&text, store.root())}))
+}
+
+/// `memb models status` as lines (no hashing), with every path taken out.
+pub fn models(store: &Store, args: &Value) -> Result<Value, String> {
+    if !args.as_object().ok_or("invalid arguments")?.is_empty() {
+        return Err("unexpected argument".into());
+    }
+    let hw = memb_win::probe_hardware();
+    let (lines, ready) = crate::models::status_lines(store.root(), &hw, false);
+    let lines: Vec<String> = lines.iter().map(|l| scrub_paths(l, store.root())).collect();
+    Ok(serde_json::json!({"lines": lines, "ready": ready == 0}))
+}
+
+/// Every setting of `memb config list` with its effective value, and the state of the switches.
+pub fn config(store: &Store, sw: &Switches, args: &Value) -> Result<Value, String> {
+    if !args.as_object().ok_or("invalid arguments")?.is_empty() {
+        return Err("unexpected argument".into());
+    }
+    let entries = crate::setup::config_entries(store.root())
+        .map_err(|_| "config.toml cannot be read".to_string())?;
+    let rows: Vec<Value> = entries
+        .iter()
+        .map(|(k, v)| serde_json::json!({"key": k, "value": scrub_paths(v, store.root())}))
+        .collect();
+    Ok(serde_json::json!({"entries": rows, "switches": sw.lines()}))
+}
+
 /// The checks of `memb doctor` as data, with every folder and file path taken out of the text.
 pub fn health(store: &Store, args: &Value) -> Result<Value, String> {
     if !args.as_object().ok_or("invalid arguments")?.is_empty() {
@@ -428,7 +596,7 @@ fn closer_for(chars: &[char], start: usize) -> Option<char> {
 
 /// Replaces the data folder, the user's folders and any other Windows path (`X:\...`, `X:/...` or
 /// `\\server\share`) with a marker, so a health line never says where anything lives.
-fn scrub_paths(text: &str, root: &std::path::Path) -> String {
+pub(crate) fn scrub_paths(text: &str, root: &std::path::Path) -> String {
     const MARKERS: [&str; 2] = ["<data folder>", "<home>"];
     let mut s = text.to_string();
     let mut known = vec![(root.display().to_string(), MARKERS[0])];

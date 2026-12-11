@@ -381,6 +381,72 @@ fn describe(hw: &memb_win::Hardware) -> String {
 }
 
 /// `memb models status|install|remove`. Returns the exit code.
+/// What `memb models status` says, line by line, and its exit code (0 when a model is ready).
+/// Each file is read (and with `verify` hashed) once; the verdict reuses it.
+pub fn status_lines(root: &Path, hw: &memb_win::Hardware, verify: bool) -> (Vec<String>, i32) {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!("EmbeddingGemma 2 (ONNX), revision {REVISION}"));
+    lines.push(format!("this machine: {}", describe(hw)));
+    let mut corrupt: Vec<Variant> = Vec::new();
+    for variant in Variant::ALL {
+        let (dir, manifest) = (variant_dir(root, variant), variant.manifest());
+        lines.push(format!(
+            "{} ({:.0} MB, {}-wide vectors): {}",
+            variant.name(),
+            manifest.total_bytes() as f64 / 1e6,
+            variant.mrl_dim(),
+            dir.display()
+        ));
+        let states = inspect(&dir, &manifest, verify);
+        if states.iter().any(|(_, s)| *s == FileState::Corrupt) {
+            corrupt.push(variant);
+        }
+        for (path, state) in states {
+            let text = match state {
+                FileState::Missing => "missing".to_string(),
+                FileState::WrongSize(n) => format!("wrong size ({n} bytes)"),
+                FileState::Present => {
+                    "present (size matches; use --verify to check the content)".to_string()
+                }
+                FileState::Verified => "verified (SHA-256 matches)".to_string(),
+                FileState::Corrupt => "CORRUPT (SHA-256 does not match)".to_string(),
+            };
+            lines.push(format!("  {path}: {text}"));
+        }
+    }
+    if is_disabled(root) {
+        lines.push("disabled: memb does not use an installed model automatically (`memb models enable` turns it back on; an explicit embeddings setting still applies)".to_string());
+    }
+    let code = match installed_variant(root, hw) {
+        Some((v, dir)) if is_disabled(root) => {
+            lines.push(format!(
+                "installed but not in use: the {} build in {}",
+                v.name(),
+                dir.display()
+            ));
+            1
+        }
+        Some((v, dir)) => {
+            // The loader does not hash files, so a corrupt file must not be called ready.
+            if corrupt.contains(&v) {
+                lines.push(format!("NOT ready: the {} build in {} has a corrupt file; run `memb models remove` and `memb models install`", v.name(), dir.display()));
+                1
+            } else {
+                lines.push(format!("ready: memb uses the {} build in {} automatically unless you chose another backend", v.name(), dir.display()));
+                0
+            }
+        }
+        None => {
+            match recommend(hw) {
+                Ok(v) => lines.push(format!("not installed: run `memb models install` (fetches the {} build, {:.0} MB)", v.name(), v.manifest().total_bytes() as f64 / 1e6)),
+                Err(reason) => lines.push(format!("not installed, and this machine is below the floor for a local model ({reason})")),
+            }
+            1
+        }
+    };
+    (lines, code)
+}
+
 pub fn run(root: &Path, args: &[String]) -> i32 {
     run_with(root, args, &mut confirm)
 }
@@ -417,65 +483,11 @@ fn run_with(root: &Path, args: &[String], confirm: &mut dyn FnMut(&str) -> bool)
     let hw = memb_win::probe_hardware();
     match command.as_str() {
         "status" => {
-            println!("EmbeddingGemma 2 (ONNX), revision {REVISION}");
-            println!("this machine: {}", describe(&hw));
-            // Each file is read (and with --verify hashed) once; the verdict below reuses it.
-            let mut corrupt: Vec<Variant> = Vec::new();
-            for variant in Variant::ALL {
-                let (dir, manifest) = (variant_dir(root, variant), variant.manifest());
-                println!(
-                    "{} ({:.0} MB, {}-wide vectors): {}",
-                    variant.name(),
-                    manifest.total_bytes() as f64 / 1e6,
-                    variant.mrl_dim(),
-                    dir.display()
-                );
-                let states = inspect(&dir, &manifest, verify);
-                if states.iter().any(|(_, s)| *s == FileState::Corrupt) {
-                    corrupt.push(variant);
-                }
-                for (path, state) in states {
-                    let text = match state {
-                        FileState::Missing => "missing".to_string(),
-                        FileState::WrongSize(n) => format!("wrong size ({n} bytes)"),
-                        FileState::Present => {
-                            "present (size matches; use --verify to check the content)".to_string()
-                        }
-                        FileState::Verified => "verified (SHA-256 matches)".to_string(),
-                        FileState::Corrupt => "CORRUPT (SHA-256 does not match)".to_string(),
-                    };
-                    println!("  {path}: {text}");
-                }
+            let (lines, code) = status_lines(root, &hw, verify);
+            for line in lines {
+                println!("{line}");
             }
-            if is_disabled(root) {
-                println!("disabled: memb does not use an installed model automatically (`memb models enable` turns it back on; an explicit embeddings setting still applies)");
-            }
-            match installed_variant(root, &hw) {
-                Some((v, dir)) if is_disabled(root) => {
-                    println!(
-                        "installed but not in use: the {} build in {}",
-                        v.name(),
-                        dir.display()
-                    );
-                    1
-                }
-                Some((v, dir)) => {
-                    // The loader does not hash files, so a corrupt file must not be called ready.
-                    if corrupt.contains(&v) {
-                        println!("NOT ready: the {} build in {} has a corrupt file; run `memb models remove` and `memb models install`", v.name(), dir.display());
-                        return 1;
-                    }
-                    println!("ready: memb uses the {} build in {} automatically unless you chose another backend", v.name(), dir.display());
-                    0
-                }
-                None => {
-                    match recommend(&hw) {
-                        Ok(v) => println!("not installed: run `memb models install` (fetches the {} build, {:.0} MB)", v.name(), v.manifest().total_bytes() as f64 / 1e6),
-                        Err(reason) => println!("not installed, and this machine is below the floor for a local model ({reason})"),
-                    }
-                    1
-                }
-            }
+            code
         }
         "install" => {
             let variant = match plan_install(&hw, requested) {

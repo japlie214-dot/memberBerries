@@ -27,7 +27,7 @@ fn clip(text: &str, max: usize) -> String {
 /// `Some(true)` when a daemon holds the lock of this data folder. A shared lock that is taken at
 /// once is released at once; `acquire_daemon_lock` retries for a moment, so the probe cannot make
 /// a starting daemon give up.
-fn daemon_running(root: &Path) -> Option<bool> {
+pub(crate) fn daemon_running(root: &Path) -> Option<bool> {
     use std::fs::{File, TryLockError};
     let file = File::options()
         .create(true)

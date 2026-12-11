@@ -4,7 +4,7 @@ A Windows-first, local memory graph shared across assistants. Save a node in one
 
 ## Get started
 
-Use `memb.plugin` for Claude Cowork; no `.mcpb` is needed. Separate AGY and Codex archives remain available for those clients. Run `memb.exe web` for the local read-only [Memory Inspector](wiki/Inspector.md); the MCP App panel was dropped. See [installation and smoke tests](wiki/Install.md) for manual stdio setup and the verification status of each host. Native import is not implied by a working MCP runtime.
+Use `memb.plugin` for Claude Cowork; no `.mcpb` is needed. Separate AGY and Codex archives remain available for those clients. Run `memb.exe web` for the local [Memory Inspector](wiki/Inspector.md); the MCP App panel was dropped. See [installation and smoke tests](wiki/Install.md) for manual stdio setup and the verification status of each host. Native import is not implied by a working MCP runtime.
 
 **Claude Code (plugin marketplace).** This repository is a Claude Code plugin marketplace named `memberberries`; each release publishes the plugin as a GitHub release asset and points the marketplace at it, so Claude Code can install and update it:
 
