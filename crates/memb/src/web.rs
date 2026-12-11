@@ -19,28 +19,77 @@ const HTML: &str = "text/html; charset=utf-8";
 const JSON: &str = "application/json";
 const TEXT: &str = "text/plain; charset=utf-8";
 
+/// The key the page sends (0.52.0): made once and kept in the data folder, so a bookmarked URL
+/// keeps working when the daemon restarts. `web.key` is deleted to change it.
+pub fn access_key(root: &std::path::Path) -> io::Result<String> {
+    let path = root.join("web.key");
+    let valid = |text: &str| {
+        let t = text.trim();
+        (t.len() == 32 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            .then(|| t.to_string())
+    };
+    if let Some(key) = std::fs::read_to_string(&path)
+        .ok()
+        .as_deref()
+        .and_then(valid)
+    {
+        return Ok(key);
+    }
+    std::fs::create_dir_all(root)?;
+    let temp = root.join(format!("web.key.{}.tmp", std::process::id()));
+    std::fs::write(&temp, format!("{}\n", page_nonce()?))?;
+    std::fs::rename(&temp, &path)?;
+    // Two starters may have raced: whichever file is there now is the key.
+    std::fs::read_to_string(&path)
+        .ok()
+        .as_deref()
+        .and_then(valid)
+        .ok_or_else(|| io::Error::other("web.key cannot be read"))
+}
+
+/// The private address of the inspector: the page and the key it needs.
+pub fn private_url(root: &std::path::Path, port: u16) -> io::Result<String> {
+    Ok(format!("http://127.0.0.1:{port}/#{}", access_key(root)?))
+}
+
+pub fn bind(port: u16) -> io::Result<TcpListener> {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+}
+
+/// `memb web`: serves in the foreground and prints the private URL.
 pub fn serve(store: Store, sw: Switches, port: u16) -> io::Result<()> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
-    let host = listener.local_addr()?.to_string();
-    let origin = format!("http://{host}");
-    let access_key = page_nonce()?;
+    let listener = bind(port)?;
+    let access_key = access_key(store.root())?;
     {
         let mut stdout = io::stdout().lock();
-        writeln!(stdout, "{origin}/#{access_key}")?;
+        writeln!(stdout, "http://{}/#{access_key}", listener.local_addr()?)?;
         stdout.flush()?;
     }
+    run(listener, store, sw, access_key)
+}
 
+/// The accept loop, used by `memb web` and by the daemon (on a thread of its own). The switches
+/// are read again for every request, so a change made on the page or in config.toml shows at once.
+pub fn run(
+    listener: TcpListener,
+    store: Store,
+    sw: Switches,
+    access_key: String,
+) -> io::Result<()> {
+    let host = listener.local_addr()?.to_string();
+    let origin = format!("http://{host}");
     let mut pending: Option<Pending> = None;
     loop {
         match listener.accept() {
             Ok((mut stream, _)) => {
+                let now = sw.refresh(store.root());
                 // Client disconnects and timeouts must not stop the listener.
                 let _ = handle(
                     &mut stream,
                     &host,
                     &origin,
                     &store,
-                    &sw,
+                    &now,
                     &access_key,
                     &mut pending,
                 );
@@ -1035,6 +1084,31 @@ mod tests {
             refused.starts_with("HTTP/1.1 400 Bad Request\r\n"),
             "{refused}"
         );
+    }
+
+    #[test]
+    fn the_access_key_is_made_once_and_kept() {
+        let dir = std::env::temp_dir().join(format!("memb-web-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = access_key(&dir).unwrap();
+        assert!(first.len() == 32 && first.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(access_key(&dir).unwrap(), first, "the same key every time");
+        assert_eq!(
+            private_url(&dir, 7741).unwrap(),
+            format!("http://127.0.0.1:7741/#{first}")
+        );
+        // A file that is not a key is replaced, not trusted.
+        let long = "a".repeat(40);
+        let capital = "G".repeat(32);
+        for junk in ["", "short", capital.as_str(), long.as_str()] {
+            std::fs::write(dir.join("web.key"), junk).unwrap();
+            let fresh = access_key(&dir).unwrap();
+            assert!(
+                fresh.len() == 32 && fresh.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{junk}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

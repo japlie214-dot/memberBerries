@@ -5,6 +5,17 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.52.0 (2026-12-11)
+
+The inspector is served by the daemon.
+
+- **The daemon runs the inspector.** `memb daemon` serves the page on `127.0.0.1:7741` for as long as it runs, on a thread of its own, reading the daemon's data folder; there is no separate `memb web` to start. A failure there (a port in use, an unreadable key) is said in the daemon log and never stops the daemon. `memb web` is still there for another folder or port, and says when the daemon already holds the port.
+- **A key that lasts.** The access key is made once and kept in the data folder (`web.key`), so the private address survives a restart. `memb web url` prints it. A file that is not a 32-character hex key is replaced.
+- **Settings.** `web.enabled` (default true) and `web.port` (default 7741, 1024 to 65535) in `config.toml`; `MEMB_NO_WEB=1` turns it off for one daemon. Setting either writes a `[web]` table, which a memb from before 0.52.0 refuses (`memb config unset web.<key>` takes it away).
+- **Live settings.** The server reads the switches again on every request, so a change made on the page or in config.toml shows at once without a restart.
+- **The page reconnects.** When the daemon is away (a restart from the Settings section, for one) the page says "Reconnecting…" and tries every 5 seconds, then carries on with the same key.
+- **Not changed:** the endpoints, the changes the page can make, the store, the ranking.
+
 ## 0.51.0 (2026-12-11)
 
 The inspector is the whole of memb in one page, apart from writing nodes.

@@ -28,3 +28,12 @@ Everything memb shows or does at the command line is on the page, apart from wri
 - **Settings.** Every `config.toml` setting with its effective value (`memb config list`), the switches (`memb doctor`'s switch lines, and quick turn on and off for session capture, daily curation, automatic apply and custom pockets) and the daemon.
 - **Changes are previewed, then confirmed.** The only things the page changes are a `config.toml` setting (set or back to the default; the same checks and the same file write as `memb config set` and `unset`) and the daemon (end the task, stop the daemon process by its id, start the task again). Each is a POST that the page sends from its own origin with the viewer key. The first POST changes nothing: it answers what would change and a one-time token; the second POST must repeat the same request with that token within a minute to do it, and one offer stands at a time. A `GET` never changes anything. A page that reads another data folder than the daemon's refuses to restart the daemon.
 - **Endpoints** (all need the viewer key): `/api/scroll?id=&offset=&limit=`, `/api/history?node=&limit=`, `/api/graphcheck`, `/api/report?since=7d`, `/api/models`, `/api/config`, and the POSTs `/api/config/set?key=&value=`, `/api/config/unset?key=`, `/api/daemon/restart`, each with an optional `confirm=`.
+
+## Since 0.52.0: served by the daemon
+
+When `memb daemon` runs, the inspector runs with it: on `http://127.0.0.1:7741/` by default, on a thread of the daemon's own, reading the daemon's data folder, so there is no `memb web` to start. A failure of the page never stops the daemon; a port that is in use is said in the daemon log.
+
+- **The private address.** `memb web url` prints it. The key is made once, kept in the data folder as `web.key` and reused, so a bookmark keeps working when the daemon restarts; delete `web.key` and restart the daemon for a new one. Anyone who can read your data folder can read the key, and the data.
+- **Settings.** `web.enabled` (default true) and `web.port` (default 7741) in [Configuration](Configuration.md); `MEMB_NO_WEB=1` turns the page off for one daemon. The Settings section of the page edits them like any other.
+- **Restarting the daemon from the page.** The page says "Reconnecting…" while the daemon is away and comes back by itself, trying again every 5 seconds.
+- **`memb web`** still serves the page in the foreground, for another data folder or port (`--port`); if the daemon already holds the port it says so.

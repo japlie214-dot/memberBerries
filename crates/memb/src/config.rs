@@ -22,6 +22,26 @@ pub struct Config {
     pub scheduler: Scheduler,
     pub retrieval: Retrieval,
     pub pockets: Pockets,
+    pub web: Web,
+}
+
+/// `[web]`: the inspector the daemon serves on the loopback address (0.52.0).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Web {
+    /// Whether `memb daemon` serves the inspector. `MEMB_NO_WEB=1` turns it off as well.
+    pub enabled: bool,
+    /// The port on 127.0.0.1.
+    pub port: u16,
+}
+
+impl Default for Web {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            port: 7741,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -506,6 +526,7 @@ impl Config {
         }
         within("retrieval.edge_boost", r.edge_boost, 0.0, 1.0)?;
         within("retrieval.edge_fill", r.edge_fill, 0.0, 1.0)?;
+        within("web.port", self.web.port, 1024, 65535)?;
         let p = &self.pockets;
         within("pockets.trash_days", p.trash_days, 1, 3650)?;
         for (key, ids) in [("pockets.off", &p.off), ("pockets.read_only", &p.read_only)] {
@@ -933,6 +954,21 @@ model = \"m;DROP\"
                 }
             }
         });
+    }
+
+    #[test]
+    fn the_inspector_defaults_to_on_at_7741_and_its_port_is_checked() {
+        let d = Config::default();
+        assert!(d.web.enabled && d.web.port == 7741);
+        let c = Config::parse("[web]\nenabled = false\nport = 8080\n").unwrap();
+        assert!(!c.web.enabled && c.web.port == 8080);
+        for bad in [
+            "[web]\nport = 80\n",
+            "[web]\nport = 70000\n",
+            "[web]\nhost = \"x\"\n",
+        ] {
+            assert!(Config::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

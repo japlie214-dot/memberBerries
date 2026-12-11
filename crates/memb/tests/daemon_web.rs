@@ -1,0 +1,142 @@
+//! The daemon serves the inspector (0.52.0): on the configured port, with a key that survives a
+//! restart, and not when `web.enabled` is false. Real binary, temporary data folder, a free port.
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn free_port() -> u16 {
+    let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    l.local_addr().unwrap().port()
+}
+
+fn start(dir: &std::path::Path) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_memb"))
+        .arg("daemon")
+        .current_dir(dir)
+        .env_remove("MEMB_NO_WEB")
+        .env("MEMB_DATA_DIR", dir)
+        .env("MEMB_NO_FIRST_RUN", "1")
+        .env("MEMB_NO_TASK_SETUP", "1")
+        .env("MEMB_NO_TASK_START", "1")
+        .env("MEMB_EMBED_DISABLE", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+fn get(port: u16, path: &str, key: Option<&str>) -> Option<String> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    let header = key.map_or(String::new(), |k| format!("X-Memb-Viewer: {k}\r\n"));
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{header}\r\n"
+    )
+    .ok()?;
+    let mut out = String::new();
+    stream.read_to_string(&mut out).ok()?;
+    Some(out)
+}
+
+fn wait_for_page(port: u16) -> bool {
+    let end = Instant::now() + Duration::from_secs(90);
+    while Instant::now() < end {
+        if get(port, "/", None).is_some_and(|r| r.starts_with("HTTP/1.1 200 OK")) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    false
+}
+
+fn folder(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("memb-daemon-web-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn the_daemon_serves_the_inspector_with_a_key_that_survives_a_restart() {
+    let dir = folder("on");
+    let port = free_port();
+    std::fs::write(dir.join("config.toml"), format!("[web]\nport = {port}\n")).unwrap();
+    let mut first = start(&dir);
+    assert!(wait_for_page(port), "the daemon did not serve the page");
+    let key = std::fs::read_to_string(dir.join("web.key"))
+        .unwrap()
+        .trim()
+        .to_string();
+    assert!(key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()));
+    // The API needs the key; with it the pockets answer.
+    let without = get(port, "/api/pockets", None).unwrap();
+    assert!(without.starts_with("HTTP/1.1 403 Forbidden"), "{without}");
+    let wrong = get(port, "/api/pockets", Some(&"0".repeat(32))).unwrap();
+    assert!(wrong.starts_with("HTTP/1.1 403 Forbidden"), "{wrong}");
+    let with = get(port, "/api/pockets", Some(&key)).unwrap();
+    assert!(with.starts_with("HTTP/1.1 200 OK"), "{with}");
+    // `memb web url` prints the address with the same key.
+    let out = Command::new(env!("CARGO_BIN_EXE_memb"))
+        .args(["web", "url"])
+        .env("MEMB_DATA_DIR", &dir)
+        .env("MEMB_NO_FIRST_RUN", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        format!("http://127.0.0.1:{port}/#{key}")
+    );
+    // A second `memb web` on the same port says why it cannot start.
+    let busy = Command::new(env!("CARGO_BIN_EXE_memb"))
+        .arg("web")
+        .env("MEMB_DATA_DIR", &dir)
+        .env("MEMB_NO_FIRST_RUN", "1")
+        .output()
+        .unwrap();
+    assert!(!busy.status.success());
+    assert!(
+        String::from_utf8_lossy(&busy.stderr).contains("is in use"),
+        "{}",
+        String::from_utf8_lossy(&busy.stderr)
+    );
+    // The daemon ends: the port is free. A new daemon serves again with the same key.
+    first.kill().unwrap();
+    let _ = first.wait();
+    assert!(get(port, "/", None).is_none(), "the port is released");
+    let mut second = start(&dir);
+    assert!(wait_for_page(port), "the restarted daemon did not serve");
+    let again = get(port, "/api/pockets", Some(&key)).unwrap();
+    assert!(
+        again.starts_with("HTTP/1.1 200 OK"),
+        "the old key still works: {again}"
+    );
+    second.kill().unwrap();
+    let _ = second.wait();
+}
+
+#[test]
+fn the_inspector_is_off_when_the_setting_says_so() {
+    let dir = folder("off");
+    let port = free_port();
+    std::fs::write(
+        dir.join("config.toml"),
+        format!("[web]\nenabled = false\nport = {port}\n"),
+    )
+    .unwrap();
+    let mut daemon = start(&dir);
+    // The daemon is up (its lock is taken) but nothing listens on the port.
+    let end = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < end && !dir.join("daemon.lock").exists() {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(
+        get(port, "/", None).is_none(),
+        "web.enabled = false serves nothing"
+    );
+    daemon.kill().unwrap();
+    let _ = daemon.wait();
+}

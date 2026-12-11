@@ -318,6 +318,8 @@ const KEYS: &[(&str, Getter)] = &[
     ("pockets.trash_days", |c: &Config| {
         c.pockets.trash_days.to_string()
     }),
+    ("web.enabled", |c: &Config| c.web.enabled.to_string()),
+    ("web.port", |c: &Config| c.web.port.to_string()),
 ];
 
 fn ids_literal(ids: &[String]) -> String {
@@ -533,6 +535,9 @@ fn join(lines: &[String], nl: &str) -> String {
 /// memb from before pockets has a strict config reader and refuses any table it does not know, so
 /// the generated file and the shipped example keep the table commented out, and only an owner
 /// command that really needs a value writes it, with this sentence.
+pub const OLDER_MEMB_WEB: &str =
+    "A memb from before 0.52.0 refuses a config.toml that has a [web] table; remove the table (memb config unset web.<key> for each key in it) before you go back to one.";
+
 pub const OLDER_MEMB_CONFIG: &str =
     "A memb from before pockets refuses a config.toml that has a [pockets] table; remove the table (memb config unset pockets.<key> for each key in it) before you go back to one.";
 
@@ -748,7 +753,8 @@ pub fn config_set(
     }
     let cfg = Config::parse(&edited)?;
     let (_, get) = KEYS.iter().find(|(k, _)| *k == key).expect("checked");
-    let older = has_table(&edited, "pockets") && key.starts_with("pockets.");
+    let older = (has_table(&edited, "pockets") && key.starts_with("pockets."))
+        || (has_table(&edited, "web") && key.starts_with("web."));
     Ok((key.to_string(), get(&cfg), older))
 }
 
@@ -770,15 +776,18 @@ pub fn config_unset(root: &Path, key: &str, write: bool) -> Result<(String, bool
             edited = unset_key(&edited, old)?;
         }
     }
-    if key.starts_with("pockets.") {
-        // The last `pockets.*` key gone takes the table with it: an older memb reads the file again.
-        edited = drop_empty_table(&edited, "pockets");
+    for table in ["pockets", "web"] {
+        if key.starts_with(&format!("{table}.")) {
+            // The last key gone takes the table with it: an older memb reads the file again.
+            edited = drop_empty_table(&edited, table);
+        }
     }
     Config::parse(&edited).map_err(|e| format!("{key} not changed: {e}"))?;
     if write {
         write_atomically(&path, &edited)?;
     }
-    let older = key.starts_with("pockets.") && has_table(&edited, "pockets");
+    let older = (key.starts_with("pockets.") && has_table(&edited, "pockets"))
+        || (key.starts_with("web.") && has_table(&edited, "web"));
     Ok((format!("{key}: back to the default"), older))
 }
 
@@ -809,7 +818,14 @@ pub fn run_config(root: &Path, args: &[String]) -> i32 {
             let (key, shown, older) = config_set(root, key, value, true)?;
             println!("{key} = {shown}");
             if older {
-                println!("{OLDER_MEMB_CONFIG}");
+                println!(
+                    "{}",
+                    if key.starts_with("web.") {
+                        OLDER_MEMB_WEB
+                    } else {
+                        OLDER_MEMB_CONFIG
+                    }
+                );
             }
             Ok(())
         }
@@ -817,7 +833,14 @@ pub fn run_config(root: &Path, args: &[String]) -> i32 {
             let (message, older) = config_unset(root, key, true)?;
             println!("{message}");
             if older {
-                println!("{OLDER_MEMB_CONFIG}");
+                println!(
+                    "{}",
+                    if canonical_key(key).starts_with("web.") {
+                        OLDER_MEMB_WEB
+                    } else {
+                        OLDER_MEMB_CONFIG
+                    }
+                );
             }
             Ok(())
         }

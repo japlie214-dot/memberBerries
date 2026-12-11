@@ -585,6 +585,7 @@ fn memb_off_makes_the_daemon_do_nothing_and_say_so_once() {
         .envs(std::env::vars().filter(|(k, _)| !k.starts_with("MEMB_")))
         .env("MEMB_DATA_DIR", &root)
         .env("MEMB_NO_FIRST_RUN", "1")
+        .env("MEMB_NO_WEB", "1")
         .env("MEMB_NO_TASK_SETUP", "1")
         .env("MEMB_NO_TASK_START", "1")
         .env("MEMB_EMBED_DISABLE", "1")

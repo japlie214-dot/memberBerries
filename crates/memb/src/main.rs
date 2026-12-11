@@ -606,22 +606,45 @@ fn main() {
         std::process::exit(2);
     }
     if args.first().is_some_and(|a| a == "web") {
+        // `memb web url` prints the private address of the inspector the daemon serves.
+        if args.as_slice() == ["web", "url"] {
+            match settings_with_config().and_then(|(store, cfg)| {
+                web::private_url(store.root(), cfg.web.port)
+                    .map_err(|_| "web.key cannot be read or written".to_string())
+            }) {
+                Ok(url) => {
+                    println!("{url}");
+                    return;
+                }
+                Err(reason) => {
+                    eprintln!("memb: web url failed: {reason}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        let configured = settings_with_config().map(|(_, cfg)| cfg.web.port).ok();
         let port = match args.as_slice() {
-            [_] => Some(7741),
+            [_] => configured.or(Some(7741)),
             [_, flag, value] if flag == "--port" => value.parse::<u16>().ok(),
             _ => None,
         };
         if let Some(port) = port {
-            if settings_with_config()
-                .and_then(|(store, cfg)| {
-                    web::serve(store, switches::Switches::from_config(&cfg), port)
-                        .map_err(|_| "web failure".to_string())
-                })
-                .is_ok()
-            {
+            let served = settings_with_config().and_then(|(store, cfg)| {
+                if web::bind(port).is_err() {
+                    return Err(format!(
+                        "port {port} is in use; if the daemon runs it already serves the inspector (`memb web url` prints its address), or pick another port with --port"
+                    ));
+                }
+                web::serve(store, switches::Switches::from_config(&cfg), port)
+                    .map_err(|_| "web failure".to_string())
+            });
+            if served.is_ok() {
                 return;
             }
-            eprintln!("memb: could not start local web inspector");
+            eprintln!(
+                "memb: could not start local web inspector: {}",
+                served.err().unwrap_or_default()
+            );
             std::process::exit(1);
         }
     }
@@ -1299,6 +1322,54 @@ fn daemon_banner(store: &Store, cfg: &config::Config, mirror_root: Option<&Path>
     )
 }
 
+/// The inspector the daemon serves (0.52.0): on `127.0.0.1:<web.port>` for as long as the daemon
+/// runs, on a thread of its own, so a failure there never stops the daemon. `web.enabled = false`
+/// and `MEMB_NO_WEB=1` turn it off. The private address is `memb web url`.
+fn start_inspector(store: &Store, cfg: &config::Config) {
+    if !cfg.web.enabled || std::env::var("MEMB_NO_WEB").ok().as_deref() == Some("1") {
+        daemon_log("memb: the inspector is off (web.enabled or MEMB_NO_WEB)");
+        return;
+    }
+    let port = cfg.web.port;
+    let listener = match web::bind(port) {
+        Ok(listener) => listener,
+        Err(e) => {
+            daemon_log(&format!(
+                "memb: the inspector could not start on 127.0.0.1:{port} ({}); `memb config set web.port <n>` picks another port",
+                e.kind()
+            ));
+            return;
+        }
+    };
+    let root = store.root().to_path_buf();
+    let key = match web::access_key(&root) {
+        Ok(key) => key,
+        Err(_) => {
+            daemon_log("memb: the inspector could not start: web.key cannot be read or written");
+            return;
+        }
+    };
+    let switches = switches::Switches::from_config(cfg);
+    let opened = settings_with_config().map(|(store, _)| store);
+    let Ok(web_store) = opened else {
+        daemon_log("memb: the inspector could not open the store");
+        return;
+    };
+    let spawned = std::thread::Builder::new()
+        .name("inspector".into())
+        .spawn(move || {
+            if web::run(listener, web_store, switches, key).is_err() {
+                daemon_log("memb: the inspector stopped");
+            }
+        });
+    match spawned {
+        Ok(_) => daemon_log(&format!(
+            "memb: the inspector runs at http://127.0.0.1:{port}/ (its private address: `memb web url`)"
+        )),
+        Err(_) => daemon_log("memb: the inspector could not start a thread"),
+    }
+}
+
 /// Only one daemon may run on a data folder: the first takes an exclusive lock on
 /// `daemon.lock` and keeps it until it exits (the system releases it if the process dies), a
 /// second finds it taken and does not start. If the lock cannot be taken for another reason
@@ -1370,6 +1441,7 @@ fn daemon_run(cli_mirror_root: Option<&Path>) -> Result<(), String> {
         }
     }
     daemon_log(&daemon_banner(&store, &cfg, mirror_root));
+    start_inspector(&store, &cfg);
     let source = setup::resolve_from_env().map_or(setup::Source::Env, |r| r.source);
     if cfg!(windows) && diag::data_dir_advice(store.root(), source).is_some() {
         daemon_log("memb: warning: the data folder may differ between hosts; run `memb doctor` for the fix");

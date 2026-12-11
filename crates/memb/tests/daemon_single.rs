@@ -9,6 +9,7 @@ fn start(dir: &std::path::Path) -> Child {
         .current_dir(dir)
         .env("MEMB_DATA_DIR", dir)
         .env("MEMB_NO_FIRST_RUN", "1")
+        .env("MEMB_NO_WEB", "1")
         .env("MEMB_NO_TASK_SETUP", "1")
         .env("MEMB_NO_TASK_START", "1")
         .env("MEMB_EMBED_DISABLE", "1")
