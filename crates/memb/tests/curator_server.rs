@@ -492,6 +492,69 @@ fn a_fact_must_list_the_topics_it_names_and_must_not_restate_a_fact_of_the_graph
     assert!(!err, "{ok}");
 }
 
+#[test]
+fn a_fact_that_opens_with_the_subject_of_a_fact_is_pointed_at_a_claim_and_an_update_may_add_a_parent(
+) {
+    let run = Run::new("subject", 6, 600_000);
+    let store = Store::open(&run.root).unwrap();
+    let security = node(&store, Form::Topic, "Security", None);
+    let vault = node(
+        &store,
+        Form::Fact,
+        "Secrets are kept in the vault service and never in config files",
+        Some(security),
+    );
+    drop(store);
+    let mut a = run.agent();
+    let fact = |title: &str, desc: &str| {
+        json!({"action": "KNOWLEDGE_UPSERT", "title": title, "desc": desc,
+               "parents": [security], "source_chunks": [CHUNK]})
+    };
+    // Only 2 of the 7 words are shared, but the title opens with the subject (vault service).
+    let (msg, err) = a.tool(
+        "propose",
+        fact(
+            "Vault service passed its June audit",
+            "The June audit found nothing",
+        ),
+    );
+    assert!(
+        err && msg.contains(&format!("fact {vault}"))
+            && msg.contains(&format!("CLAIM_ADD with parents [{vault}]")),
+        "{msg}"
+    );
+    // The claim it points at is accepted.
+    let (ok, err) = a.tool(
+        "propose",
+        json!({"action": "CLAIM_ADD", "title": "Vault service passed its June audit",
+               "desc": "The June audit found nothing", "parents": [vault], "source_chunks": [CHUNK]}),
+    );
+    assert!(!err, "{ok}");
+    // A title about something else passes; so does one the agent acknowledges.
+    let (ok, err) = a.tool(
+        "propose",
+        fact(
+            "Mobile builds are signed",
+            "Mobile builds are signed with a hardware key",
+        ),
+    );
+    assert!(!err, "{ok}");
+    let mut acked = fact(
+        "Vault service runs in two regions",
+        "It runs in Frankfurt and Dublin",
+    );
+    acked["acknowledge_similar"] = json!([vault]);
+    let (ok, err) = a.tool("propose", acked);
+    assert!(!err, "{ok}");
+    // An existing fact can be given one more topic: patch.parents lists every topic it should have.
+    let (ok, err) = a.tool(
+        "propose",
+        json!({"action": "UPDATE", "id": vault, "patch": {"parents": [security, run.topic]},
+               "source_chunks": [CHUNK]}),
+    );
+    assert!(!err, "{ok}");
+}
+
 /// One real agentic curation run: opencode (azure gpt-6-luna, high) as a subagent through the
 /// real `memb curate`, on a temp profile. Prints what the agent did. Costs model quota, so it
 /// is ignored; run it with `cargo test -p memb --test curator_server real_ -- --ignored --nocapture`.

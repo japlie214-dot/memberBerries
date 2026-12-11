@@ -5,6 +5,15 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.49.0 (2026-12-11)
+
+The agentic curator is pointed at claims and at missing topic links, measured with a real model.
+
+- **`propose` refuses a new fact whose title opens with the subject of an existing fact.** When the first two words (4 letters or digits or more, common words left out) of a `KNOWLEDGE_UPSERT` title both stand in an existing fact's title (of 3 words or more), the refusal names that fact and says a detail of it is a `CLAIM_ADD` under it; `acknowledge_similar:[id]` keeps a separate fact. It joins the 0.48.0 restatement check.
+- **The curator prompt** says a fact the graph already holds that the evidence ties to one more topic is not already_known but an `UPDATE` with `patch.parents` listing every topic (the current ones and the new one), and that a date, review, audit, renewal or source of a subject the graph holds a fact on is a claim under it, never a new fact and never not_durable.
+- **Measured with a real model** (the 44-session judgement world, one run each, `evidence/battle-curator-stage-1.md`): claims, C8, went from 0 of 9 (the three 0.35.0 runs) and 0 of 3 (0.48.0) to 2 of 3; the run totalled 32 of 44 (73%) against 30 for 0.48.0 and 32 to 33 for 0.35.0. Not fixed: multi-topic facts (0 of 3 in this run) and chatter (the lunch session became a fact and a topic again; its clean result under 0.48.0 did not repeat, N=1 each). The claim rule also over-reached twice: a new Kestrel support fact and the Ledger Relay billing fact became claims under the wrong facts. A tightened wording was written and not shipped: its run could not be completed because the model quota was used up.
+- **Not changed:** the text protocol, the other actions, the proposal budget, the store format.
+
 ## 0.48.0 (2026-12-11)
 
 The agentic curator is steered on the three weaknesses its 0.34.0 judgement run found (multi-topic facts, claims written as facts, chatter stored as facts).

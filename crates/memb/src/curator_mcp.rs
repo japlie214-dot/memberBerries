@@ -154,6 +154,17 @@ fn words_of(text: &str) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
+/// The first two words (4 letters or digits or more, common words left out) of a lowercase title,
+/// in order; fewer when the title has fewer.
+fn lead_words(title: &str) -> Vec<String> {
+    title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 4 && !COMMON_WORDS.contains(w))
+        .take(2)
+        .map(str::to_owned)
+        .collect()
+}
+
 /// True when `phrase` (4 or more characters) stands in `text` as whole words. Both are lowercase.
 fn names_phrase(text: &str, phrase: &str) -> bool {
     if phrase.chars().count() < 4 {
@@ -568,6 +579,9 @@ impl Curator {
                 }
                 // A fact that mostly restates a fact of the graph is a detail of it (0.48.0).
                 let have = words_of(&text);
+                // The first two words of the new title name its subject: a fact whose title holds
+                // both is probably what this is a detail of.
+                let lead = lead_words(&title.to_lowercase());
                 let best = nodes
                     .values()
                     .filter(|n| {
@@ -581,7 +595,9 @@ impl Curator {
                             return None;
                         }
                         let shared = theirs.intersection(&have).count();
-                        (shared * 10 >= theirs.len() * 7)
+                        let same_subject =
+                            lead.len() == 2 && lead.iter().all(|w| theirs.contains(w));
+                        (shared * 10 >= theirs.len() * 7 || same_subject)
                             .then_some((shared * 1000 / theirs.len(), n))
                     })
                     .max_by_key(|(share, n)| (*share, std::cmp::Reverse(n.id)));

@@ -474,3 +474,25 @@ Same world, labels and chain as the 0.35.0 runs (`world_judge.py`, `run_judge.py
 ### Reading
 
 On chatter the prompt change worked as intended. Multi-topic and claim-as-fact are unchanged to within the run-to-run variance of about one session, and the server guards did not contribute, because the failures are deferrals and rewordings rather than proposals a text match can catch. The total is within the 0.35.0 spread only if C3's claims are counted as correct. Findability is good once the index is warm. N=1; C2 fell by one, which is inside the 0.35.0 A to B variance.
+
+## 0.49.0 candidate runs E and F (same world, N=1 each)
+
+Run E (release build of the 0.49.0 working tree: the same-subject propose guard, the `patch.parents` rule and the claim rule; 1956 s, 391 calls, 50 nodes, no tool outside the curator set; refusals: 3 `source_chunks is reserved`, 2 credential-looking remarks, 1 after_proposals, 1 guard refusal naming fact 14 and CLAIM_ADD). Findability after warm-up: `j41` to `j44` rank 1.
+
+| Category (n) | 0.48.0 D | 0.49.0 E |
+|---|---|---|
+| C1 new fact, existing topic (6) | 6 | 5 (`j05` Kestrel support became a claim under the staging fact) |
+| C2 new topic (4) | 1 | 2 |
+| C3 update (4) | 1 strict, 4 lenient | 2 strict, 4 lenient |
+| C4 restatement (4) | 2 | 2 |
+| C5a, C5b, C6 (9) | 9 | 9 |
+| C7 multi-topic (3) | 1 | 0 (`j28` deferred as already_known 8 times; `j29` a claim under the exporter-owner fact; `j30` a claim plus a People fact) |
+| C8 claim (3) | 0 | 2 (`j31`, `j32` claims; `j33` a new fact) |
+| C9 chatter (4) | 4 | 3 (`j35`: topic "Recurring schedules" and a fact for the lunch session) |
+| C10 incident (3) | 3 | 3 |
+| C11 findability (4) | 3 | 4 |
+| **Total (44)** | **30 strict, 33 lenient** | **32 strict, 34 lenient** |
+
+Reading: the claim rule works (C8 from 0 of 9 across three runs to 2 of 3), and it over-reaches (`j05`, `j29`). Chatter was fixed in D and not in E: the prompt steer is not reliable, N=1 each. Multi-topic is not fixed by either guard or prompt.
+
+Run F (the claim rule narrowed to what an existing fact states, with "a new statement with its own subject or topics is a new fact"): **invalid.** Every curate call failed with the model quota used up (`opencode` and its fallback in a quota wait), 267 s, no proposals, so the score is not a result and the wording was not shipped. A rerun when the quota is back is the open step.

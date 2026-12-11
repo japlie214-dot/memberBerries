@@ -504,6 +504,8 @@ Guidelines (use your judgment; the method is yours):\n\
 - UPDATE and RETRACT remove information, so they need clear evidence: inspect the node first, and act only when a chunk says the recorded value is wrong, replaced or no longer true, and is newer than what the node records. A chunk that only mentions or repeats a value is not that: defer it as already_known. One RETRACT per node, citing only the chunks that say so. When in doubt, defer.\n\
 - Durable test, applied to every candidate before you propose it: will it still be true and useful in two weeks, and would a future session be worse off without it? Meals, schedules of one day, greetings, who said what, moods and one-off plans fail it: defer them as not_durable, and never open a topic for them. A topic is a standing subject (a project, person, tool, system or place), never an event.\n\
 - A fact that belongs under several topics is ONE node: list every topic in `parents` (search each topic the evidence ties it to), and do not split it, and do not defer it as already_known because a fact exists under only one of those topics: the missing topic link is the news.\n\
+- A fact the graph already holds that the evidence ties to one more topic is not already_known: UPDATE that node with `patch.parents` listing every topic it should have (its current ones and the new one).\n\
+- A date, review, audit, renewal, source or other detail about a subject the graph already holds a fact on (search the subject's name first) is a claim about that fact: CLAIM_ADD under it, never a new fact and never not_durable. A detail that is durable for the fact is durable.\n\
 - A detail, reason, exception or constraint of a fact that is already in the graph is a CLAIM_ADD under that fact, never a new fact. memb refuses a new fact that names a topic it is not under, or that mostly restates a fact of the graph, and says which node: follow its hint or acknowledge_similar.\n\
 - Write `desc` as one plain sentence that says the fact with its key value (a search matches on it), and keep names, numbers, times and versions in `properties` too. A session with several durable things deserves several nodes, not one vague one.\n\
 - propose queues one proposal (up to {max_proposals} in this run). A fact can hang under a topic you proposed in this run, and a claim under a fact you proposed, by naming it in after_proposals and leaving parents empty. A refusal comes back as an error that names the field: read it and call again. review shows what you queued and what is still unanswered; withdraw takes one of yours back.\n\
@@ -685,6 +687,8 @@ mod tests {
             "A topic is a standing subject",
             "is ONE node",
             "never a new fact",
+            "is not already_known: UPDATE that node",
+            "never not_durable",
             "UPDATE and RETRACT remove information",
             "One RETRACT per node",
             "one plain sentence",
