@@ -5,6 +5,15 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.48.0 (2026-12-11)
+
+The agentic curator is steered on the three weaknesses its 0.34.0 judgement run found (multi-topic facts, claims written as facts, chatter stored as facts).
+
+- **`propose` refuses a fact that names a topic it is not listed under.** A `KNOWLEDGE_UPSERT` whose title or description names an active topic of the graph as whole words, while `parents` leaves that topic out, is refused with the node id: add it to `parents`, or `acknowledge_similar:[id]` if it does not belong there. Names under 4 characters are ignored.
+- **`propose` refuses a fact that mostly restates a fact of the graph.** When 70% or more of the words (4 letters or digits or more, common words such as "that" and "with" left out) of an existing fact's title, at least 3 of them, stand in the new fact's text, the refusal names that fact and says a reason, exception or constraint of it is a `CLAIM_ADD` under it; `acknowledge_similar:[id]` keeps a separate fact.
+- **The curator prompt** now gives a durability test (meals, one-day schedules, greetings, moods and one-off plans are deferred, and no topic is opened for them; a topic is a standing subject, never an event), says a fact under several topics is one node with every topic in `parents` and is not split or deferred as already known, and says a detail of an existing fact is a claim.
+- **Not changed:** the text protocol, the other actions and their checks, the proposal budget, the store format. Chatter is steered by the prompt only: memb has no rule that can tell a meal from a decision, so a model that ignores the test can still propose it, and it still waits for approval unless `curator.auto_apply` is on.
+
 ## 0.47.0 (2026-12-11)
 
 The search filters are hardened.

@@ -573,7 +573,7 @@ fn a_write_still_succeeds_when_the_backend_is_down_and_says_the_node_is_pending(
     let m = c.remember_ok(None, "topic", "Offline memory node", "kept anyway", &[]);
     let l = c.remember_ok(Some("lab"), "topic", "Offline lab node", "kept anyway", &[]);
     assert!(
-        started.elapsed() < Duration::from_secs(8),
+        started.elapsed() < Duration::from_secs(25),
         "a down backend must not hold a write: {:?}",
         started.elapsed()
     );

@@ -401,6 +401,97 @@ fn proposals_are_checked_against_the_graph_and_every_refusal_names_the_field() {
     assert!(outcome.finished);
 }
 
+#[test]
+fn a_fact_must_list_the_topics_it_names_and_must_not_restate_a_fact_of_the_graph() {
+    let run = Run::new("guards", 8, 600_000);
+    let store = Store::open(&run.root).unwrap();
+    let billing = node(&store, Form::Topic, "Billing", None);
+    let data = node(&store, Form::Topic, "Warehouse data", None);
+    let export = node(
+        &store,
+        Form::Fact,
+        "Invoices export nightly to the warehouse",
+        Some(data),
+    );
+    drop(store);
+    let mut a = run.agent();
+    let fact = |title: &str, desc: &str, parents: Value| {
+        json!({"action": "KNOWLEDGE_UPSERT", "title": title, "desc": desc,
+               "parents": parents, "source_chunks": [CHUNK]})
+    };
+    // A fact that names the topic Billing but hangs under another topic only is refused, with
+    // the node and the two ways out.
+    let one = fact(
+        "Refunds above the limit need approval",
+        "Billing refunds above the limit need a second person",
+        json!([run.topic]),
+    );
+    let (msg, err) = a.tool("propose", one.clone());
+    assert!(
+        err && msg.contains(&format!("topic {billing}"))
+            && msg.contains("parents")
+            && msg.contains(&format!("acknowledge_similar:[{billing}]")),
+        "{msg}"
+    );
+    // Both topics listed: queued. Acknowledged: queued too.
+    let mut both = one.clone();
+    both["parents"] = json!([run.topic, billing]);
+    let (ok, err) = a.tool("propose", both);
+    assert!(!err, "{ok}");
+    let mut acked = fact(
+        "Refund approvals are logged",
+        "Billing keeps a log of refund approvals",
+        json!([run.topic]),
+    );
+    acked["acknowledge_similar"] = json!([billing]);
+    let (ok, err) = a.tool("propose", acked);
+    assert!(!err, "{ok}");
+    // A name inside a longer word is not the topic: "Billings" does not name Billing.
+    let (ok, err) = a.tool(
+        "propose",
+        fact(
+            "Billings table is wide",
+            "The billings table has many columns",
+            json!([run.topic]),
+        ),
+    );
+    assert!(!err, "{ok}");
+    // A new fact that mostly restates an existing fact is pointed at a claim under it.
+    let restate = fact(
+        "Invoices export nightly to warehouse",
+        "Invoices export nightly to the warehouse, also on weekends",
+        json!([run.topic]),
+    );
+    let (msg, err) = a.tool("propose", restate.clone());
+    assert!(
+        err && msg.contains(&format!("fact {export}"))
+            && msg.contains(&format!("CLAIM_ADD with parents [{export}]")),
+        "{msg}"
+    );
+    let mut acked = restate;
+    acked["acknowledge_similar"] = json!([export]);
+    let (ok, err) = a.tool("propose", acked);
+    assert!(!err, "{ok}");
+    // The other actions are not held to these checks: a claim may name any topic or restate.
+    let (ok, err) = a.tool(
+        "propose",
+        json!({"action": "CLAIM_ADD", "title": "Billing note on the export",
+               "desc": "Invoices export nightly to the warehouse, billing aware",
+               "parents": [export], "source_chunks": [CHUNK]}),
+    );
+    assert!(!err, "{ok}");
+    // A genuinely new fact passes both checks.
+    let (ok, err) = a.tool(
+        "propose",
+        fact(
+            "Tags are signed",
+            "Release tags are signed with a hardware key",
+            json!([run.topic]),
+        ),
+    );
+    assert!(!err, "{ok}");
+}
+
 /// One real agentic curation run: opencode (azure gpt-6-luna, high) as a subagent through the
 /// real `memb curate`, on a temp profile. Prints what the agent did. Costs model quota, so it
 /// is ignored; run it with `cargo test -p memb --test curator_server real_ -- --ignored --nocapture`.

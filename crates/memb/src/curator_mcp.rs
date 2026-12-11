@@ -64,7 +64,7 @@ pub fn tool_list() -> Vec<Value> {
             "description":"The newest active nodes (id, form, title, age), optionally of one form (topic, fact or claim).",
             "inputSchema":{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":100},"form":{"type":"string","enum":["topic","fact","claim"]}},"additionalProperties":false}}),
         json!({"name":"propose",
-            "description":"Queue one proposal. It is only queued: a person (or memb's own rules) decides whether it applies. Actions: TOPIC_ADD {title, desc, properties} adds a topic when none fits; KNOWLEDGE_UPSERT {title, desc, parents:[topic ids]} adds a fact under existing topics; CLAIM_ADD {title, desc, parents:[fact ids]} adds a claim about existing facts; CLAIM_SUPERSEDE {old_id, title, desc, parents} replaces a claim with new evidence; UPDATE {id, patch:{title?, desc?, properties?, edges?}} edits a node; RETRACT {id, migrate_to_topic_id?} withdraws a node. Every proposal needs source_chunks: 1 to 16 chunk ids of this run that support it. Ids are integers. Write `desc` as one plain sentence that says the fact with its key value, and keep the structured values in `properties` too. A refusal comes back as an error that names the field and the rule: fix it and call again. If a node with the same title exists, you are told its id; add acknowledge_similar:[id] only when yours is really a different node. To hang a fact under a topic you proposed in this run (or a claim under a fact you proposed), leave parents empty and name that proposal in after_proposals: it is attached when the proposals are applied in order.",
+            "description":"Queue one proposal. It is only queued: a person (or memb's own rules) decides whether it applies. Actions: TOPIC_ADD {title, desc, properties} adds a topic when none fits; KNOWLEDGE_UPSERT {title, desc, parents:[topic ids]} adds a fact under existing topics; CLAIM_ADD {title, desc, parents:[fact ids]} adds a claim about existing facts; CLAIM_SUPERSEDE {old_id, title, desc, parents} replaces a claim with new evidence; UPDATE {id, patch:{title?, desc?, properties?, edges?}} edits a node; RETRACT {id, migrate_to_topic_id?} withdraws a node. Every proposal needs source_chunks: 1 to 16 chunk ids of this run that support it. Ids are integers. Write `desc` as one plain sentence that says the fact with its key value, and keep the structured values in `properties` too. A refusal comes back as an error that names the field and the rule: fix it and call again. If a node with the same title exists, you are told its id; add acknowledge_similar:[id] only when yours is really a different node. The same refusal names a topic a new fact mentions but is not listed under (add it to parents), and a fact it mostly restates (a detail of it is a CLAIM_ADD under it). To hang a fact under a topic you proposed in this run (or a claim under a fact you proposed), leave parents empty and name that proposal in after_proposals: it is attached when the proposals are applied in order.",
             "inputSchema":{"type":"object","properties":{
                 "action":{"type":"string","enum":["TOPIC_ADD","KNOWLEDGE_UPSERT","CLAIM_ADD","CLAIM_SUPERSEDE","UPDATE","RETRACT"]},
                 "title":{"type":"string"},"desc":{"type":"string"},
@@ -137,6 +137,40 @@ fn age(now: u64, ms: u64) -> String {
         7200..=172_799 => format!("{}h", d / 3600),
         _ => format!("{}d", d / 86_400),
     }
+}
+
+/// Common 4-letter words that say nothing about what a fact is about.
+const COMMON_WORDS: [&str; 24] = [
+    "that", "with", "this", "from", "have", "will", "they", "been", "into", "when", "what",
+    "which", "also", "only", "your", "their", "them", "than", "then", "there", "were", "does",
+    "each", "some",
+];
+
+/// The words of a lowercase text that are 4 or more letters or digits long, without the common ones.
+fn words_of(text: &str) -> std::collections::BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 4 && !COMMON_WORDS.contains(w))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// True when `phrase` (4 or more characters) stands in `text` as whole words. Both are lowercase.
+fn names_phrase(text: &str, phrase: &str) -> bool {
+    if phrase.chars().count() < 4 {
+        return false;
+    }
+    let mut from = 0;
+    while let Some(at) = text[from..].find(phrase) {
+        let start = from + at;
+        let end = start + phrase.len();
+        let before = text[..start].chars().next_back();
+        let after = text[end..].chars().next();
+        if !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric) {
+            return true;
+        }
+        from = start + phrase.chars().next().map_or(1, char::len_utf8);
+    }
+    false
 }
 
 fn clip(text: &str, n: usize) -> String {
@@ -503,11 +537,64 @@ impl Curator {
                 similar(Form::Topic, title)
             }
             A::KnowledgeUpsert {
-                title, parents: ps, ..
+                title,
+                desc,
+                parents: ps,
+                ..
             } => {
                 waits("TOPIC_ADD")?;
                 parents(ps, Form::Topic)?;
-                similar(Form::Fact, title)
+                similar(Form::Fact, title)?;
+                let text = format!("{title} {desc}").to_lowercase();
+                // A fact that names a topic of the graph belongs under it too (0.48.0).
+                let mut named: Vec<&Node> = nodes
+                    .values()
+                    .filter(|n| {
+                        n.status == NodeStatus::Active
+                            && n.form == Form::Topic
+                            && !ps.contains(&n.id)
+                            && !p.acknowledged.contains(&n.id)
+                            && names_phrase(&text, &n.title.trim().to_lowercase())
+                    })
+                    .collect();
+                named.sort_by_key(|n| n.id);
+                if let Some(n) = named.first() {
+                    return Err(format!(
+                        "the text names topic {} ({}) but parents does not list it; add it to parents if the fact belongs under it too, or add acknowledge_similar:[{}] if it does not",
+                        n.id,
+                        clip(&n.title, 60),
+                        n.id
+                    ));
+                }
+                // A fact that mostly restates a fact of the graph is a detail of it (0.48.0).
+                let have = words_of(&text);
+                let best = nodes
+                    .values()
+                    .filter(|n| {
+                        n.status == NodeStatus::Active
+                            && n.form == Form::Fact
+                            && !p.acknowledged.contains(&n.id)
+                    })
+                    .filter_map(|n| {
+                        let theirs = words_of(&n.title.to_lowercase());
+                        if theirs.len() < 3 {
+                            return None;
+                        }
+                        let shared = theirs.intersection(&have).count();
+                        (shared * 10 >= theirs.len() * 7)
+                            .then_some((shared * 1000 / theirs.len(), n))
+                    })
+                    .max_by_key(|(share, n)| (*share, std::cmp::Reverse(n.id)));
+                if let Some((_, n)) = best {
+                    return Err(format!(
+                        "this reads like a detail of fact {} ({}): if it is a reason, exception or constraint on it, propose CLAIM_ADD with parents [{}]; if it is a separate fact, add acknowledge_similar:[{}]",
+                        n.id,
+                        clip(&n.title, 80),
+                        n.id,
+                        n.id
+                    ));
+                }
+                Ok(())
             }
             A::ClaimAdd {
                 title, parents: ps, ..
