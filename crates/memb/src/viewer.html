@@ -32,6 +32,10 @@ code{background:var(--surface2);border:1px solid var(--line);padding:0 5px;borde
 .dot.ok{background:var(--ok);animation:beat 2s ease-in-out infinite}.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}
 @keyframes beat{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--ok) 55%,transparent)}50%{box-shadow:0 0 0 6px transparent}}
 .search{position:relative}
+.search{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.filters{display:flex;gap:6px}
+.filters input{width:min(96px,24vw)}
+.filters input+input{width:min(150px,34vw)}
 .search input{width:min(260px,60vw);background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:7px 12px}
 .results{position:absolute;right:0;top:calc(100% + 6px);width:min(360px,92vw);background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);overflow:hidden;z-index:30}
 .results button{display:flex;align-items:center;gap:9px;width:100%;text-align:left;border:0;border-radius:0;border-bottom:1px solid var(--line);padding:8px 12px;background:transparent}
@@ -136,7 +140,7 @@ dialog.reader{width:min(760px,calc(100% - 24px));max-height:calc(100% - 48px);bo
 <header class="top">
 <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="9" r="5" fill="var(--c-topic)"/><circle cx="8" cy="22" r="4" fill="var(--c-fact)"/><circle cx="24" cy="22" r="4" fill="var(--c-claim)"/><path d="M16 9 8 22M16 9l8 13" stroke="var(--edge)" stroke-width="1.6" fill="none"/></svg>memberBerries</div>
 <div class="pills" id="pills" aria-label="Status"></div>
-<div class="search"><input id="q" type="search" maxlength="512" placeholder="Find a node (Shift+Enter asks memb)" aria-label="Find a node" autocomplete="off"><div class="results" id="results" hidden role="listbox"></div></div>
+<div class="search"><input id="q" type="search" maxlength="512" placeholder="Find a node (Shift+Enter asks memb)" aria-label="Find a node" autocomplete="off"><div class="filters"><input id="qform" type="text" maxlength="64" placeholder="form" aria-label="Limit memb search to a form" autocomplete="off" spellcheck="false"><input id="qwhere" type="text" maxlength="400" placeholder="property=value, …" aria-label="Limit memb search to nodes with these property values" autocomplete="off" spellcheck="false"></div><div class="results" id="results" hidden role="listbox"></div></div>
 <button id="refresh" type="button">Refresh</button><span class="updated" id="updated" role="status" aria-live="polite">Connecting…</span>
 </header>
 <main>
@@ -538,9 +542,22 @@ function shortChunk(id){id=String(id);return id.length>28?'…'+id.slice(-24):id
 function btn(text,fn){const b=h('button',{type:'button'},text);b.addEventListener('click',fn);return b;}
 function clickable(li,fn){li.addEventListener('click',fn);li.addEventListener('keydown',e=>{if(e.key==='Enter')fn();});return li;}
 function jump(id){const n=G.byId.get(String(id));if(n){$('hero').scrollIntoView({block:'start'});select(n.id);}}
+function readWhere(text){
+  // "status=accepted, owner=Dewi": a comma starts a new property only when "name=" follows it.
+  const parts=[];for(const seg of text.split(',')){if(!seg.trim())continue;if(parts.length&&!/^\s*[^=\s][^=]*=/.test(seg))parts[parts.length-1]+=','+seg;else parts.push(seg);}
+  const o={};
+  for(const part of parts){if(!part.trim())continue;const i=part.indexOf('=');if(i<1)throw new Error('where is property=value, separated by commas');
+    const k=part.slice(0,i).trim(),raw=part.slice(i+1).trim();if(!k)throw new Error('where is property=value, separated by commas');
+    let v=raw;if(raw==='true'||raw==='false')v=raw==='true';else if(raw!==''&&Number.isFinite(Number(raw))&&String(Number(raw))===raw)v=Number(raw);if(Object.prototype.hasOwnProperty.call(o,k))throw new Error('where names '+k+' twice');o[k]=v;}
+  return o;
+}
 async function askMemb(text){
-  const box=$('searchpanel');box.hidden=false;$('sr-title').textContent='Search: '+text;$('sr-sub').textContent='asking memb…';
-  try{renderSearch(await api('search?query='+enc(text)+(P.id!=='memory'?'&pocket='+enc(P.id):'')));}
+  const box=$('searchpanel');box.hidden=false;
+  const form=$('qform').value.trim(),where=$('qwhere').value.trim();
+  $('sr-title').textContent='Search: '+text+(form?' · form '+form:'')+(where?' · '+where:'');$('sr-sub').textContent='asking memb…';
+  try{
+    let extra='';if(form)extra+='&form='+enc(form);if(where)extra+='&where='+enc(JSON.stringify(readWhere(where)));
+    renderSearch(await api('search?query='+enc(text)+(P.id!=='memory'?'&pocket='+enc(P.id):'')+extra));}
   catch(e){$('sr-sub').textContent=e.message||String(e);$('sr').replaceChildren();}
   box.scrollIntoView({behavior:RM?'auto':'smooth',block:'start'});
 }

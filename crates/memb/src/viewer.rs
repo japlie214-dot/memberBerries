@@ -99,7 +99,7 @@ pub fn search(store: &Store, sw: &Switches, args: &Value) -> Result<Value, Strin
     let args = args.as_object().ok_or("invalid arguments")?;
     if args
         .keys()
-        .any(|k| !matches!(k.as_str(), "query" | "pocket"))
+        .any(|k| !matches!(k.as_str(), "query" | "pocket" | "form" | "where"))
     {
         return Err("unexpected argument".into());
     }
@@ -116,9 +116,21 @@ pub fn search(store: &Store, sw: &Switches, args: &Value) -> Result<Value, Strin
         .get("pocket")
         .map(|v| v.as_str().ok_or("invalid pocket"))
         .transpose()?;
+    // The filters are the ones `search` takes: `form` is a name, `where` is a JSON object text.
+    let mut filter_args = serde_json::Map::new();
+    if let Some(form) = args.get("form") {
+        filter_args.insert("form".into(), form.clone());
+    }
+    if let Some(text) = args.get("where") {
+        let text = text.as_str().ok_or("where must be properties")?;
+        let parsed: Value = serde_json::from_str(text).map_err(|_| "where must be properties")?;
+        filter_args.insert("where".into(), parsed);
+    }
+    let filter = crate::search_filter(&mut filter_args).map_err(String::from)?;
     let opened = open_pocket_of(store, sw, pocket)?;
     let target = opened.as_ref().unwrap_or(store);
-    let view = crate::run_search(target, query).map_err(|_| "search failed".to_string())?;
+    let view = crate::run_search_filtered(target, query, &filter)
+        .map_err(|_| "search failed".to_string())?;
     serde_json::from_str(&view.json()).map_err(|_| "search failed".to_string())
 }
 

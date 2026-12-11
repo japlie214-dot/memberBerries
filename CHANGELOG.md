@@ -5,6 +5,14 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.50.0 (2026-12-11)
+
+The inspector's own search takes the same limits as the `search` tool.
+
+- **Two boxes beside the find box** limit what Shift+Enter asks memb: a form name, and properties as `name=value, name=value` (a number that reads back the same, such as `2026`, and true/false are read as such; `007` and `1.0` stay text; a name given twice is refused; blank entries between commas are skipped). The result title names the limits; a malformed entry is answered with the rule and nothing is searched.
+- **`/api/search` takes `form` and `where`** (`where` is a JSON object). The same refusals as the tool: a form name that is not one, `where` of 0 or more than 8 properties, a list or object value, a text over 256 bytes, text that is not an object.
+- **Not changed:** the find box (it filters the loaded graph by title), the graph, the other endpoints, the store, the ranking. The page stays read-only.
+
 ## 0.49.0 (2026-12-11)
 
 The agentic curator is pointed at claims and at missing topic links, measured with a real model.

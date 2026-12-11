@@ -175,6 +175,7 @@ fn args(query: &str) -> Result<Value, &'static str> {
                     | "retired"
                     | "id"
                     | "form"
+                    | "where"
                     | "status"
                     | "offset"
                     | "limit"
@@ -485,6 +486,38 @@ mod tests {
         );
         assert!(exchange("/api/search?query=Soup&pocket=orchard", hdr)
             .starts_with("HTTP/1.1 200 OK\r\n"));
+        // The filters of `search` (0.50.0): a form name and a JSON object of properties.
+        let by_form = exchange("/api/search?query=Orchard&form=claim", hdr);
+        assert!(
+            by_form.starts_with("HTTP/1.1 200 OK\r\n") && by_form.contains("\"hits\":[]"),
+            "{by_form}"
+        );
+        let by_old_name = exchange("/api/search?query=Orchard&form=knowledge", hdr);
+        assert!(
+            by_old_name.starts_with("HTTP/1.1 200 OK\r\n"),
+            "{by_old_name}"
+        );
+        let by_prop = exchange(
+            "/api/search?query=Orchard&where=%7B%22status%22%3A%22accepted%22%7D",
+            hdr,
+        );
+        assert!(
+            by_prop.starts_with("HTTP/1.1 200 OK\r\n") && by_prop.contains("\"hits\":[]"),
+            "{by_prop}"
+        );
+        for bad in [
+            "form=Not%20A%20Form",
+            "where=%7B%7D",
+            "where=not-json",
+            "where=%5B1%5D",
+            "where=%7B%22k%22%3A%5B1%5D%7D",
+        ] {
+            let path = format!("/api/search?query=Orchard&{bad}");
+            assert!(
+                exchange(&path, hdr).starts_with("HTTP/1.1 400 Bad Request\r\n"),
+                "{path}"
+            );
+        }
         let list = exchange("/api/proposals", hdr);
         assert!(
             list.starts_with("HTTP/1.1 200 OK\r\n") && list.contains("\"proposals\":[]"),
