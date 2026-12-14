@@ -22,11 +22,32 @@ button:hover:not(:disabled){border-color:var(--accent)}button:active:not(:disabl
 code{background:var(--surface2);border:1px solid var(--line);padding:0 5px;border-radius:5px;font-size:12.5px}
 [hidden]{display:none!important}
 
-.top{position:relative;z-index:20;display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:10px clamp(14px,2.4vw,32px);background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.top{position:relative;z-index:20;display:flex;align-items:center;gap:6px 16px;flex-wrap:wrap;padding:8px clamp(14px,2.4vw,32px) 0;background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:10px;font-weight:750;letter-spacing:-.02em;font-size:17px}
 .brand svg{width:26px;height:26px}
-.pills{display:flex;gap:8px;flex-wrap:wrap;flex:1;min-width:0}
-.pill{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--surface);border-radius:99px;padding:4px 12px;font-size:12.5px;color:var(--muted);white-space:nowrap}
+.pills{display:flex;gap:6px;flex-wrap:wrap;flex:0 1 auto;min-width:0;justify-content:flex-end;order:9;margin-left:auto;padding-bottom:6px}
+.search{order:1;flex:1 1 420px}.top .brand{order:0}#refresh{order:2}.updated{order:3}
+.brk{flex:0 0 100%;height:0;order:7;margin:-6px 0}
+.tabs{order:8;display:flex;gap:2px;flex:1 1 auto;min-width:0;overflow-x:auto;scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}
+.tabs button{border:0;background:transparent;border-radius:8px 8px 0 0;padding:6px 12px;font-size:13.5px;color:var(--muted);white-space:nowrap;border-bottom:2px solid transparent;cursor:pointer}
+.tabs button:hover{color:var(--ink)}
+.tabs button[aria-selected=true]{color:var(--ink);font-weight:650;border-bottom-color:var(--c-topic)}
+.nomem .tabs .mo{display:none}
+.tab[hidden]{display:none}
+.tbl{width:100%;border-collapse:collapse;font-size:13px}
+.tbl th{text-align:left;font-weight:600;color:var(--muted);font-size:12px;padding:6px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.tbl td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:middle}
+.tbl tr:last-child td{border-bottom:0}
+.tbl .what{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:var(--ink);font-weight:550;max-width:60ch}
+.tbl .what.none{color:var(--muted);font-weight:400}
+.tbl .id{color:var(--muted);font-size:12px;margin-top:2px}
+.tbl .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tbl td.when{white-space:nowrap}
+.tbl .strip{margin:0;max-width:220px}
+.tblwrap{overflow-x:auto}
+.scrolls-hint{color:var(--muted);font-size:12.5px;margin:2px 0 8px}
+.tab>.band:first-child{margin-top:8px}
+.pill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--surface);border-radius:99px;padding:2px 10px;font-size:12px;color:var(--muted);white-space:nowrap}
 .pill b{color:var(--ink);font-weight:650}
 .dot{width:9px;height:9px;border-radius:50%;background:var(--muted);flex:none}
 .dot.ok{background:var(--ok);animation:beat 2s ease-in-out infinite}.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}
@@ -137,7 +158,7 @@ dialog.reader{width:min(760px,calc(100% - 24px));max-height:calc(100% - 48px);bo
 .ask{color:var(--accent);font-weight:600}
 .fm summary{cursor:pointer;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.fm small{color:var(--muted)}
 @media(min-width:1100px){.top{position:sticky;top:0}}
-@media(max-width:1099px){.pills{flex:1 1 100%;order:9}}
+@media(max-width:1099px){.pills{flex:1 1 100%;justify-content:flex-start;margin-left:0}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 @media(max-width:700px){.legend{max-width:150px}.drawer{bottom:12px}.hero{height:70vh}}
 </style>
@@ -145,12 +166,16 @@ dialog.reader{width:min(760px,calc(100% - 24px));max-height:calc(100% - 48px);bo
 <body>
 <header class="top">
 <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="9" r="5" fill="var(--c-topic)"/><circle cx="8" cy="22" r="4" fill="var(--c-fact)"/><circle cx="24" cy="22" r="4" fill="var(--c-claim)"/><path d="M16 9 8 22M16 9l8 13" stroke="var(--edge)" stroke-width="1.6" fill="none"/></svg>memberBerries</div>
-<div class="pills" id="pills" aria-label="Status"></div>
 <div class="search"><input id="q" type="search" maxlength="512" placeholder="Find a node (Shift+Enter asks memb)" aria-label="Find a node" autocomplete="off"><div class="filters"><input id="qform" type="text" maxlength="64" placeholder="form" aria-label="Limit memb search to a form" autocomplete="off" spellcheck="false"><input id="qwhere" type="text" maxlength="400" placeholder="property=value, …" aria-label="Limit memb search to nodes with these property values" autocomplete="off" spellcheck="false"></div><div class="results" id="results" hidden role="listbox"></div></div>
 <button id="refresh" type="button">Refresh</button><span class="updated" id="updated" role="status" aria-live="polite">Connecting…</span>
+<i class="brk"></i>
+<nav class="tabs" id="tabs" role="tablist" aria-label="Sections"><button type="button" role="tab" data-t="graph">Graph</button><button type="button" role="tab" data-t="forms">Forms</button><button type="button" role="tab" class="mo" data-t="pulse">Pulse</button><button type="button" role="tab" class="mo" data-t="activity">Activity</button><button type="button" role="tab" class="mo" data-t="curator">Curator</button><button type="button" role="tab" class="mo" data-t="evidence">Scrolls</button><button type="button" role="tab" class="mo" data-t="history">History</button><button type="button" role="tab" class="mo" data-t="checks">Checks</button><button type="button" role="tab" class="mo" data-t="settings">Settings</button><button type="button" role="tab" class="mo" data-t="health">Health</button></nav>
+<div class="pills" id="pills" aria-label="Status"></div>
 </header>
 <main>
 <nav class="pockets" id="pockets" aria-label="Pockets"></nav>
+<div id="searchpanel" hidden><div class="band"><h2 id="sr-title">Search</h2><span id="sr-sub"></span></div><div class="cards" id="sr"></div></div>
+<div class="tab" data-tab="graph">
 <section class="hero" id="hero" aria-label="Memory graph">
 <canvas id="g" tabindex="0" aria-label="Memory graph. Drag to pan, scroll to zoom, click a node to open it. Use the find box to reach any node by keyboard."></canvas>
 <div class="empty" id="empty"><strong>Loading the graph</strong><span>Reading nodes…</span></div>
@@ -160,31 +185,49 @@ dialog.reader{width:min(760px,calc(100% - 24px));max-height:calc(100% - 48px);bo
 <aside class="drawer" id="drawer" aria-label="Node details"></aside>
 <dialog class="reader" id="reader" aria-label="Reader"></dialog>
 </section>
-<div id="searchpanel" hidden><div class="band"><h2 id="sr-title">Search</h2><span id="sr-sub"></span></div><div class="cards" id="sr"></div></div>
 <div class="band"><h2 id="pk-title">Pocket</h2><span id="pk-sub"></span></div>
 <div class="cards" id="pocketinfo"></div>
+</div>
+<div class="tab" data-tab="forms">
 <div class="band"><h2>Forms</h2><span>what an agent writes against; open one for its fields and edge rules</span></div>
 <div class="cards" id="forms"></div>
+</div>
 <div id="memonly">
+<div class="tab" data-tab="pulse">
 <div class="band"><h2>Pulse</h2><span id="pulse-sub"></span></div>
 <div class="cards" id="pulse"></div>
 <div id="waiting"></div>
+</div>
+<div class="tab" data-tab="activity">
 <div class="band"><h2>Activity</h2><span>latest curator work and node versions</span></div>
 <div class="cards" id="activity"></div>
+</div>
+<div class="tab" data-tab="curator">
 <div class="band"><h2>Curator</h2><span id="cu-sub">runs and proposals; open one to see what happened</span></div>
 <div class="cards" id="curator"></div>
 <div class="cards" id="cu-detail"></div>
-<div class="band"><h2>Evidence</h2><span id="ev-sub">captured sessions and what became of them</span></div>
+</div>
+<div class="tab" data-tab="evidence">
+<div class="band"><h2>Scrolls</h2><span id="ev-sub">captured sessions and what became of them</span></div>
 <div class="cards" id="evidence"></div>
+</div>
+<div class="tab" data-tab="history">
 <div class="band"><h2>History</h2><span>every change to the graph, newest first; open a node to compare its versions</span></div>
 <div class="cards" id="history"></div>
+</div>
+<div class="tab" data-tab="checks">
 <div class="band"><h2>Checks</h2><span>the graph rules, the curator's report and the embedding model</span></div>
 <div class="cards" id="checks"></div>
+<details><summary>Curator report, last 7 days</summary><pre id="report"></pre></details>
+</div>
+<div class="tab" data-tab="settings">
 <div class="band"><h2>Settings</h2><span>every config.toml setting, the switches and the daemon; a change is previewed and then confirmed</span></div>
 <div class="cards" id="settings"></div>
+</div>
+<div class="tab" data-tab="health">
 <div class="band"><h2>Health</h2><span id="hl-sub"></span></div>
 <div class="cards" id="health"></div>
-<details><summary>Curator report, last 7 days</summary><pre id="report"></pre></details>
+</div>
 </div>
 <p class="status" id="status"></p>
 <p class="status">This page only reads. Decide with <code>memb proposals apply|reject &lt;id&gt;</code>, undo with <code>memb proposals rollback &lt;id&gt;</code>, restore a version with <code>memb restore --node &lt;id&gt; --rev &lt;revision&gt;</code>.</p>
@@ -193,9 +236,21 @@ dialog.reader{width:min(760px,calc(100% - 24px));max-height:calc(100% - 48px);bo
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
-const KEY=location.hash.slice(1);
+const KEYRE=/^[0-9a-f]{32}$/,KEYSLOT='memb-viewer-key';
+const KEY=(()=>{const f=location.hash.slice(1);try{if(KEYRE.test(f)){localStorage.setItem(KEYSLOT,f);return f;}const k=localStorage.getItem(KEYSLOT);if(k&&KEYRE.test(k))return k;}catch(e){}return f;})();
+const NEEDKEY='This page needs its private address. Run memb web url and open that address once; this browser then remembers it.';
+function keyError(){try{localStorage.removeItem(KEYSLOT);}catch(e){}const e=new Error(NEEDKEY);e.needKey=true;return e;}
 const RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
 const NS='http://www.w3.org/2000/svg';
+const TABSLOT='memb-viewer-tab';
+function setTab(t,keep){CUR=t;const ok=[...document.querySelectorAll('#tabs button')].some(b=>b.dataset.t===t&&!(b.classList.contains('mo')&&document.body.classList.contains('nomem')));if(!ok)t='graph';CUR=t;
+  for(const b of document.querySelectorAll('#tabs button'))b.setAttribute('aria-selected',String(b.dataset.t===t));
+  for(const e of document.querySelectorAll('.tab'))e.hidden=e.dataset.tab!==t;
+  if(!keep){try{localStorage.setItem(TABSLOT,t);}catch(e){}}
+  if(t==='graph')requestAnimationFrame(()=>window.dispatchEvent(new Event('resize')));return t;}
+let CUR='graph';try{CUR=localStorage.getItem(TABSLOT)||'graph';}catch(e){}
+document.getElementById('tabs').addEventListener('click',e=>{const b=e.target.closest('button[data-t]');if(b)setTab(b.dataset.t);});
+setTab(CUR,true);
 const DAY=86400000;
 
 /* ---------- small helpers ---------- */
@@ -210,7 +265,7 @@ function dur(ms){if(!ms&&ms!==0)return '';const x=Math.round(ms/1000);return x<6
 function prettyTimes(text){return String(text).replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g,m=>when(m));}
 function num(n){return Number(n||0).toLocaleString();}
 function css(name){return getComputedStyle(document.documentElement).getPropertyValue(name).trim();}
-async function api(name){if(!/^[0-9a-f]{32}$/.test(KEY))throw new Error('Open the complete private URL printed by memb web (it ends with #<key>).');const r=await fetch('/api/'+name,{headers:{'X-Memb-Viewer':KEY},cache:'no-store'});let d=null;try{d=await r.json();}catch(e){}if(d&&d.error)throw new Error(d.error);if(!r.ok||!d)throw new Error('memb answered '+r.status+' for '+name+'.');return d;}
+async function api(name){if(!/^[0-9a-f]{32}$/.test(KEY))throw keyError();const r=await fetch('/api/'+name,{headers:{'X-Memb-Viewer':KEY},cache:'no-store'});let d=null;try{d=await r.json();}catch(e){}if(d&&d.error)throw new Error(d.error);if(r.status===403)throw keyError();if(!r.ok||!d)throw new Error('memb answered '+r.status+' for '+name+'.');return d;}
 function formColor(form){const f=String(form);if(f==='topic'||f==='fact'||f==='claim')return css('--c-'+f);let x=0;for(const c of f)x=(x*31+c.charCodeAt(0))>>>0;return 'hsl('+(x%360)+' 55% '+(matchMedia('(prefers-color-scheme: dark)').matches?'68%':'42%')+')';}
 function colorDot(c){const e=h('i',{class:'sw'});e.style.setProperty('background',c);return e;}
 function swatch(form){const e=h('span',{class:'sw '+(['topic','fact','claim'].includes(form)?form:'')});if(!['topic','fact','claim'].includes(form))e.style.setProperty('background',formColor(form));return e;}
@@ -531,12 +586,34 @@ function renderEvidence(d){
     h('div',{class:'chips'},h('span',{},'waiting '+num(t.waiting)),h('span',{},'staged '+num(t.staged)),h('span',{},'curated '+num(t.curated))),
     h('small',{},'Waiting: captured, not yet queued for the curator. Staged: queued. Curated: judged. Click a square to read the words of that chunk.'));
   const by=new Map();for(const c of d.chunks){if(!by.has(c.session))by.set(c.session,[]);by.get(c.session).push(c);}
-  const rows=d.sessions.slice(0,12).map(x=>{
-    const strip=h('div',{class:'strip'},...(by.get(x.session)||[]).slice().sort((a,b)=>a.index-b.index).map(c=>{const sq=h('i',{class:'sq '+c.state,tabindex:'0',role:'button','aria-label':'Read chunk '+c.index});sq.addEventListener('click',()=>readChunk(c.chunk,0));sq.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();readChunk(c.chunk,0);}});
-      return hot(sq,'chunk '+c.index+' · '+c.state,num(c.messages)+' messages · '+when(c.created_ms)+(c.summarized?' · summarized':'')+(c.explicit_signal?' · explicit request':''));}));
-    return h('li',{},h('b',{},x.cli),' '+shortId(x.session)+' · '+num(x.chunks)+' chunk(s) · '+num(x.open_messages)+' open message(s) · '+ago(x.last_active_ms,now)+' ',btn('Read scroll',()=>readScroll(x.session,0)),strip);});
-  $('evidence').replaceChildren(flow,card('Sessions',rows.length?h('ul',{class:'tl'},...rows):h('div',{class:'none'},'No captured sessions yet. Capture is on once the hooks are installed.')));
+  const first=new Map();for(const c of d.chunks){const t=toMs(c.created_ms);if(t&&(!first.has(c.session)||t<first.get(c.session)))first.set(c.session,t);}
+  const head=h('tr',{},...['What it is about','Client','First captured','Last active','Open messages','Chunks',''].map(t=>h('th',{class:t==='Open messages'?'num':''},t)));
+  const row=x=>{
+    const ti=TITLES.get(x.session)||{},text=ti.topic||ti.opens_with||'';
+    const start=Math.min(...[toMs(x.first_ms),first.get(x.session)||0].filter(Boolean),Infinity);
+    const sq=(by.get(x.session)||[]).slice().sort((a,b)=>a.index-b.index).map(c=>{const q=h('i',{class:'sq '+c.state,tabindex:'0',role:'button','aria-label':'Read chunk '+c.index});q.addEventListener('click',()=>readChunk(c.chunk,0));q.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();readChunk(c.chunk,0);}});
+      return hot(q,'chunk '+c.index+' · '+c.state,num(c.messages)+' messages · '+when(c.created_ms)+(c.summarized?' · summarized':'')+(c.explicit_signal?' · explicit request':''));});
+    return h('tr',{},
+      h('td',{},h('div',{class:'what'+(text?'':' none'),title:text},text||(TITLES_WHY||(TITLES_READY?'no text':'reading…'))),h('div',{class:'id',title:x.session},shortId(x.session))),
+      h('td',{},x.cli==='cc'?'Claude Code':x.cli),
+      h('td',{class:'when',title:Number.isFinite(start)?when(start):''},Number.isFinite(start)?fmtDate.format(start):'unknown'),
+      h('td',{class:'when',title:when(x.last_active_ms)},ago(x.last_active_ms,now)),
+      h('td',{class:'num'},num(x.open_messages)),
+      h('td',{},h('div',{},num(x.chunks)),sq.length?h('div',{class:'strip'},...sq):null),
+      h('td',{},btn('Read scroll',()=>readScroll(x.session,0))));};
+  const open=x=>(by.get(x.session)||[]).some(c=>c.state!=='curated')||(!x.chunks&&x.open_messages>0);
+  const waiting=d.sessions.filter(open),done=d.sessions.filter(x=>!open(x));
+  const group=(title,list,none)=>h('details',{open:true},h('summary',{},title+' ('+num(list.length)+')'),list.length?h('div',{class:'tblwrap'},h('table',{class:'tbl'},h('thead',{},head.cloneNode(true)),h('tbody',{},...list.map(row)))):h('div',{class:'none'},none));
+  const list=card('Scrolls',
+    h('div',{class:'scrolls-hint'},'Newest first, up to 100 sessions. Read scroll shows the messages not yet cut into a chunk; click a square to read a chunk. Waiting: not yet cut into chunks, or some chunk not yet judged. Consumed: every chunk judged (a few latest messages may still be open).'),
+    group('Waiting for the curator',waiting,'Nothing is waiting: every captured scroll has been judged.'),
+    group('Consumed by the curator',done,'No scroll has been judged yet.'),
+    d.sessions.length?null:h('div',{class:'none'},'No captured sessions yet. Capture is on once the hooks are installed.'));
+  list.style.setProperty('grid-column','1/-1');$('evidence').replaceChildren(flow,list);
+  EVLAST=d;
 }
+const TITLES=new Map();let TITLES_WHY='',TITLES_READY=false,EVLAST=null;
+async function loadTitles(){try{const d=await api('scrolltitles');TITLES.clear();for(const x of d.sessions)TITLES.set(x.session,x);TITLES_WHY='';}catch(e){if(e instanceof TypeError)return;TITLES_WHY='(not shown: '+(e.message||'refused')+')';}TITLES_READY=true;if(EVLAST)renderEvidence(EVLAST);}
 function renderHealth(d){
   const order={fail:0,warn:1,info:2,ok:3},list=d.checks.slice().sort((a,b)=>order[a.status]-order[b.status]);
   const bad=list.filter(c=>c.status==='fail').length,warn=list.filter(c=>c.status==='warn').length;
@@ -668,7 +745,7 @@ $('retired').addEventListener('change',e=>{P.retired=e.target.checked;resetGraph
 /* ======================================================
    0.51.0: SCROLLS, HISTORY, CHECKS AND SETTINGS
    ====================================================== */
-async function post(name){if(!/^[0-9a-f]{32}$/.test(KEY))throw new Error('Open the complete private URL printed by memb web (it ends with #<key>).');const r=await fetch('/api/'+name,{method:'POST',headers:{'X-Memb-Viewer':KEY},cache:'no-store'});let d=null;try{d=await r.json();}catch(e){}if(d&&d.error)throw new Error(d.error);if(!r.ok||!d)throw new Error('memb answered '+r.status+' for '+name+'.');return d;}
+async function post(name){if(!/^[0-9a-f]{32}$/.test(KEY))throw keyError();const r=await fetch('/api/'+name,{method:'POST',headers:{'X-Memb-Viewer':KEY},cache:'no-store'});let d=null;try{d=await r.json();}catch(e){}if(d&&d.error)throw new Error(d.error);if(r.status===403)throw keyError();if(!r.ok||!d)throw new Error('memb answered '+r.status+' for '+name+'.');return d;}
 async function readScroll(id,offset){
   openReader('Scroll '+shortId(id),h('div',{class:'none'},'Loading…'));
   try{
@@ -757,7 +834,7 @@ async function load(){
     let cur=P.pockets.find(p=>p.id===P.id);
     if(!cur){P.id='memory';resetGraph();renderPockets(pk.trashed);again=true;return;}
     const on=cur.state==='on';
-    $('memonly').hidden=!mem;renderPockets(pk.trashed);
+    $('memonly').hidden=!mem;document.body.classList.toggle('nomem',!mem);setTab(CUR,true);renderPockets(pk.trashed);
     if(!mem){G.monitorVersions=[];$('pills').replaceChildren(h('span',{class:'pill'},stateText(cur)));}
     if(!on)$('empty').replaceChildren(h('strong',{},'This pocket is '+cur.state),h('span',{},cur.off_reason||'Its nodes are not read.')),$('empty').hidden=false;
     $('updated').textContent='Updated '+fmtDate.format(Date.now());
@@ -765,12 +842,12 @@ async function load(){
     await Promise.all([
       soft(on?gP:Promise.resolve({nodes:[]}),g=>{readPalette();mergeGraph(g);renderLegend();if(G.sel)select(G.sel);}),
       soft(Promise.all([mP,prP]),([m,pr])=>{if(m){G.monitorVersions=m.versions.recent;pills(m);renderPulse(m);if(pr)renderCurator(m,pr.proposals);}}),
-      soft(evP,renderEvidence),
+      soft(evP,d=>{renderEvidence(d);loadTitles();}),
       soft(infoP,info=>renderPocketInfo(info.pocket)),
       soft(formsP,f=>renderForms(f.forms)),
     ]);
     if(errs.length){st.className='status error';st.textContent=errs[0];}else{st.className='status';st.textContent='Refreshes every 30 seconds while this tab is open.';}
-  }catch(e){failed=true;const gone=e instanceof TypeError;st.className='status error';st.textContent=gone?'Cannot reach memb. The daemon may be restarting; trying again every 5 seconds.':(e.message||String(e));$('updated').textContent=gone?'Reconnecting…':'Not connected';$('empty').hidden=G.nodes.length>0;}
+  }catch(e){failed=true;const gone=e instanceof TypeError;st.className='status error';st.textContent=gone?'Cannot reach memb. The daemon may be restarting; trying again every 5 seconds.':(e.message||String(e));$('updated').textContent=gone?'Reconnecting…':'Not connected';if(e.needKey)$('empty').replaceChildren(h('strong',{},'Not connected'),h('span',{},NEEDKEY));$('empty').hidden=G.nodes.length>0;}
   finally{loading=false;timer=setTimeout(()=>{if(!document.hidden)load();else timer=setTimeout(load,30000);},again?100:failed?5000:30000);}
 }
 $('refresh').addEventListener('click',()=>{MORE.done=false;load();});

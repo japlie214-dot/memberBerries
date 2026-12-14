@@ -5,6 +5,16 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.52.4 (2026-12-14)
+
+The page says what it needs when it has no key, remembers the key, and is split into tabs.
+
+- **Found by opening the plain address.** `http://127.0.0.1:7741/` carries no key, so every call was refused (403) and the page sat on "Loading the graph" with "Not connected" and no reason. Now the page shows "Not connected: this page needs its private address. Run memb web url and open that address once; this browser then remembers it."
+- **The key is remembered.** Opening the private address once stores the key in this browser (localStorage, this address only); later visits to the plain address connect. A refused key is forgotten and the same message shows, so a key replaced by deleting `web.key` is picked up by opening the new private address.
+- **Sections are tabs.** The page was one scroll of about 12,000 px. A sticky bar now shows one section at a time (Graph, Forms, Pulse, Activity, Curator, Evidence, History, Checks, Settings, Health); the last tab is remembered in this browser, and the Memory Pocket-only tabs hide on other pockets. The status chips sit under the search box instead of running over it, and are smaller.
+- **Scrolls are a table.** The Evidence tab is named Scrolls and lists every captured session (up to 100, newest first) in two tables: waiting for the curator (not yet cut into chunks, or chunks not yet judged) and consumed (every chunk judged). Each row says what the session is about (the opening of its first summary, else the first words the user wrote), the client, when it was first captured and last active, its open messages and chunks, with Read scroll. It showed only 12 sessions, as a bare list of ids, before. The opening lines come from a new read, `/api/scrolltitles`, which needs the key, follows the scroll gate (capture on, memory on) and gives an empty line for any text that looks like a credential (judged whole, before it is cut); the evidence read itself still carries no conversation text.
+- **Not changed:** the graph, the server, the key file, which requests need the key, or the answer cache.
+
 ## 0.52.3 (2026-12-11)
 
 The health check and the forms are kept too.

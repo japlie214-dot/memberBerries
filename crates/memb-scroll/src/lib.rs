@@ -654,7 +654,7 @@ fn update_chunk(
     Ok(changed)
 }
 
-/// What the captured sessions hold, without any conversation text: per session its client, how
+/// What the captured sessions hold, without any conversation text (`session_openers` is the only function that returns some): per session its client, how
 /// many messages are still open, how many chunks it made and when it last moved; per chunk (the
 /// newest `max_chunks`) its place in the session, size and state (`waiting` = captured and not
 /// yet staged for the curator, `staged`, `curated`), and whether it has a summary and a vector.
@@ -688,9 +688,11 @@ pub fn evidence_overview(
                 let (chunks, last) = meta.map_or((0, scroll.updated_at_ms), |m| {
                     (m.total_chunks, m.last_active_ms.max(scroll.updated_at_ms))
                 });
+                let first_ms = scroll.messages.first().map_or(0, |m| m.ts_ms);
                 sessions.push((
                     last,
-                    json!({"session": key.value(), "cli": scroll.cli, "open_messages": scroll.messages.len(), "chunks": chunks, "last_active_ms": last}),
+                    json!({"session": key.value(), "cli": scroll.cli, "open_messages": scroll.messages.len(), "chunks": chunks, "last_active_ms": last,
+                           "first_ms": first_ms}),
                 ));
             }
         }
@@ -702,6 +704,8 @@ pub fn evidence_overview(
 
     let (mut waiting, mut staged_n, mut curated_n) = (0usize, 0usize, 0usize);
     let mut chunks: Vec<(u64, serde_json::Value)> = Vec::new();
+    // Per session: the chunk counts by state.
+    let mut by_state: std::collections::HashMap<String, [u32; 3]> = Default::default();
     match r.open_table(CHUNKS_TABLE) {
         Ok(table) => {
             let staged = match r.open_table(EVIDENCE_TABLE) {
@@ -727,6 +731,12 @@ pub fn evidence_overview(
                     waiting += 1;
                     "waiting"
                 };
+                by_state.entry(chunk.session_id.clone()).or_default()[[
+                    "waiting", "staged", "curated",
+                ]
+                .iter()
+                .position(|x| *x == state)
+                .unwrap_or(0)] += 1;
                 chunks.push((
                     chunk.created_at_ms,
                     json!({"chunk": chunk.chunk_id, "session": chunk.session_id, "index": chunk.chunk_index,
@@ -739,6 +749,11 @@ pub fn evidence_overview(
         Err(redb::TableError::TableDoesNotExist(_)) => {}
         Err(e) => return Err(e.to_string()),
     }
+    for (_, v) in sessions.iter_mut() {
+        let id = v["session"].as_str().unwrap_or_default().to_string();
+        let [w, st, c] = by_state.get(&id).copied().unwrap_or_default();
+        v["chunk_states"] = json!({"waiting": w, "staged": st, "curated": c});
+    }
     let total = chunks.len();
     chunks.sort_by_key(|c| std::cmp::Reverse(c.0));
     chunks.truncate(max_chunks);
@@ -747,6 +762,89 @@ pub fn evidence_overview(
         "chunks": chunks.into_iter().map(|c| c.1).collect::<Vec<_>>(),
         "totals": {"chunks": total, "waiting": waiting, "staged": staged_n, "curated": curated_n},
     }))
+}
+
+/// What names each captured session: its first summarized chunk's summary when it has one, else the first
+/// words the user wrote in the live scroll, each cut to one line. This is conversation text; the caller
+/// decides who may see it; `clean` is asked about the whole text before it is cut, and a text it refuses
+/// gives an empty line (cutting first could split a token so that no part of it is recognised).
+pub fn session_openers(
+    db: &Database,
+    max_sessions: usize,
+    clean: &dyn Fn(&str) -> bool,
+) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    let r = db.begin_read().map_err(|e| e.to_string())?;
+    let mut opens: Vec<(u64, String, String)> = Vec::new();
+    match r.open_table(SCROLLS_TABLE) {
+        Ok(table) => {
+            for entry in table.iter().map_err(|e| e.to_string())? {
+                let (key, value) = entry.map_err(|e| e.to_string())?;
+                let scroll: ChatScroll =
+                    serde_json::from_slice(value.value()).map_err(|e| e.to_string())?;
+                let first = scroll
+                    .messages
+                    .iter()
+                    .find(|m| matches!(m.role, Role::User))
+                    .map(|m| {
+                        if clean(&m.content) {
+                            snippet(&m.content, 160)
+                        } else {
+                            String::new()
+                        }
+                    })
+                    .unwrap_or_default();
+                opens.push((scroll.updated_at_ms, key.value().to_string(), first));
+            }
+        }
+        Err(redb::TableError::TableDoesNotExist(_)) => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    opens.sort_by_key(|o| std::cmp::Reverse(o.0));
+    opens.truncate(max_sessions);
+    let wanted: std::collections::HashSet<String> = opens.iter().map(|o| o.1.clone()).collect();
+    let mut topics: std::collections::HashMap<String, (u32, String)> = Default::default();
+    match r.open_table(CHUNKS_TABLE) {
+        Ok(table) => {
+            for entry in table.iter().map_err(|e| e.to_string())? {
+                let (_, value) = entry.map_err(|e| e.to_string())?;
+                let chunk: ScrollChunk =
+                    serde_json::from_slice(value.value()).map_err(|e| e.to_string())?;
+                if !wanted.contains(&chunk.session_id) {
+                    continue;
+                }
+                if let Some(text) = chunk.summary.as_ref().filter(|t| clean(t)) {
+                    let better = topics
+                        .get(&chunk.session_id)
+                        .is_none_or(|(i, _)| chunk.chunk_index < *i);
+                    if better {
+                        topics.insert(
+                            chunk.session_id.clone(),
+                            (chunk.chunk_index, snippet(text, 160)),
+                        );
+                    }
+                }
+            }
+        }
+        Err(redb::TableError::TableDoesNotExist(_)) => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    Ok(json!({"sessions": opens.into_iter().map(|(_, id, first)| {
+        let topic = topics.get(&id).map_or("", |t| t.1.as_str()).to_string();
+        json!({"session": id, "topic": topic, "opens_with": first})
+    }).collect::<Vec<_>>()}))
+}
+
+/// One line of text for a list: whitespace collapsed, cut to `max` characters with an ellipsis.
+fn snippet(text: &str, max: usize) -> String {
+    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max {
+        flat
+    } else {
+        let mut cut: String = flat.chars().take(max).collect();
+        cut.push('…');
+        cut
+    }
 }
 
 /// Read-only view of one live (not yet chunked) scroll. Used by hooks to avoid
@@ -1155,6 +1253,87 @@ mod tests {
         assert_eq!(capped["sessions"].as_array().unwrap().len(), 1);
         assert_eq!(capped["chunks"].as_array().unwrap().len(), 1);
         assert_eq!(capped["totals"]["chunks"], n, "totals count every chunk");
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn the_session_openers_name_each_session_in_one_short_line_and_the_overview_gives_counts_per_state(
+    ) {
+        let path = std::env::temp_dir().join(format!("memb_scroll_openers_{}.redb", now_ms()));
+        let db = Database::create(&path).unwrap();
+        let limits = ScrollLimits {
+            max_messages: 4,
+            retain_tail: 1,
+            ..ScrollLimits::default()
+        };
+        let long = format!("Fix   the\nweb page {}", "x".repeat(400));
+        append_message_with(
+            &db,
+            "cc_long",
+            "cc",
+            Role::Assistant,
+            "hello".into(),
+            true,
+            &limits,
+        )
+        .unwrap();
+        append_message_with(&db, "cc_long", "cc", Role::User, long, true, &limits).unwrap();
+        for i in 0..9 {
+            append_message_with(
+                &db,
+                "cc_chunked",
+                "cc",
+                Role::User,
+                format!("words {i}"),
+                true,
+                &limits,
+            )
+            .unwrap();
+        }
+        let o = session_openers(&db, 10, &|_| true).unwrap();
+        let list = o["sessions"].as_array().unwrap();
+        assert_eq!(list.len(), 2, "{o}");
+        let find = |id: &str| list.iter().find(|x| x["session"] == id).unwrap();
+        let line = find("cc_long")["opens_with"].as_str().unwrap();
+        assert!(line.starts_with("Fix the web page x"), "{line}");
+        assert!(
+            !line.contains('\n') && line.chars().count() <= 161,
+            "one short line: {line}"
+        );
+        assert!(line.ends_with('…'));
+        let capped = session_openers(&db, 1, &|_| true).unwrap();
+        assert_eq!(capped["sessions"].as_array().unwrap().len(), 1);
+        // The text is judged whole before it is cut: a marker that begins before the cut and ends after
+        // it must still make the line empty (capture itself refuses real credentials, so a stand-in is used).
+        let straddle = format!("{} ZZMARKER{}", "w".repeat(155), "A".repeat(36));
+        append_message_with(&db, "cc_token", "cc", Role::User, straddle, true, &limits).unwrap();
+        let o = session_openers(&db, 10, &|t| !t.contains("ZZMARKER")).unwrap();
+        let tok = o["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["session"] == "cc_token")
+            .unwrap();
+        assert_eq!(tok["opens_with"], "", "{tok}");
+        assert!(!o.to_string().contains("ZZMARK"));
+        // The overview stays text-free and counts each session's chunks by state.
+        let all = evidence_overview(&db, 10, 10).unwrap();
+        assert!(!all.to_string().contains("words 3"));
+        let chunked = all["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["session"] == "cc_chunked")
+            .unwrap();
+        let st = &chunked["chunk_states"];
+        assert_eq!(
+            st["waiting"].as_u64().unwrap()
+                + st["staged"].as_u64().unwrap()
+                + st["curated"].as_u64().unwrap(),
+            chunked["chunks"].as_u64().unwrap(),
+            "{chunked}"
+        );
         drop(db);
         let _ = std::fs::remove_file(path);
     }

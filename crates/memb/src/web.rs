@@ -634,7 +634,8 @@ fn handle(stream: &mut TcpStream, ctx: &Ctx, sw: &Switches) -> io::Result<()> {
         "/api/snapshot" | "/api/graph" | "/api/monitor" | "/api/pockets" | "/api/forms"
         | "/api/evidence" | "/api/health" | "/api/search" | "/api/proposals" | "/api/proposal"
         | "/api/run" | "/api/versions" | "/api/chunk" | "/api/scroll" | "/api/history"
-        | "/api/graphcheck" | "/api/report" | "/api/models" | "/api/config" => {
+        | "/api/graphcheck" | "/api/report" | "/api/models" | "/api/config"
+        | "/api/scrolltitles" => {
             if request.header("x-memb-viewer") != Some(access_key) {
                 return reject(stream, "403 Forbidden");
             }
@@ -673,6 +674,7 @@ fn handle(stream: &mut TcpStream, ctx: &Ctx, sw: &Switches) -> io::Result<()> {
                         "/api/models" => viewer::models(store, &args),
                         "/api/config" => viewer::config(store, sw, &args),
                         "/api/evidence" => viewer::evidence(store, &args),
+                        "/api/scrolltitles" => viewer::scroll_titles(store, &args),
                         "/api/health" => viewer::health(store, &args),
                         "/api/monitor" => monitor::snapshot(store).map_err(String::from),
                         _ => viewer::snapshot(store, &args).map_err(String::from),
@@ -1156,6 +1158,7 @@ mod tests {
         let keyed = "X-Memb-Viewer: 1\r\n";
         for path in [
             "/api/scroll?id=sess",
+            "/api/scrolltitles",
             "/api/history",
             "/api/graphcheck",
             "/api/report",
@@ -1237,11 +1240,30 @@ mod tests {
                 );
                 let second = exchange("/api/scroll?id=cc_webtest&offset=1&limit=1", keyed);
                 assert!(second.contains("second words of the scroll"), "{second}");
+                // The list names the session by its first words, one line, behind the same gate.
+                let titles = exchange("/api/scrolltitles", keyed);
+                assert!(
+                    titles.starts_with("HTTP/1.1 200 OK\r\n")
+                        && titles.contains("\"opens_with\":\"first words of the scroll\""),
+                    "{titles}"
+                );
+                assert_eq!(
+                    exchange("/api/scrolltitles?x=1", keyed)
+                        .lines()
+                        .next()
+                        .unwrap_or(""),
+                    "HTTP/1.1 400 Bad Request"
+                );
             } else {
                 // Capture is switched off in this environment: the gate answers, nothing leaks.
                 assert!(
                     page.contains("scroll access is disabled") && !page.contains("first words"),
                     "{page}"
+                );
+                let titles = exchange("/api/scrolltitles", keyed);
+                assert!(
+                    titles.contains("scroll access is disabled") && !titles.contains("first words"),
+                    "{titles}"
                 );
             }
         }

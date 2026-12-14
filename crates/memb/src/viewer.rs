@@ -381,6 +381,25 @@ pub fn evidence(store: &Store, args: &Value) -> Result<Value, String> {
         .map_err(|_| "Cannot read the local store.".to_string())
 }
 
+/// What names each captured session in the list (0.52.4): the opening of its first summary or of
+/// its live scroll, one line each. This is conversation text, so it is behind the same gate as
+/// reading a scroll, and a text that looks like a credential gives an empty line (judged whole, before the cut).
+pub fn scroll_titles(store: &Store, args: &Value) -> Result<Value, String> {
+    if !args.as_object().ok_or("invalid arguments")?.is_empty() {
+        return Err("unexpected argument".into());
+    }
+    scroll_gate(
+        crate::capture_enabled(),
+        memb_scroll::is_memory_disabled(None, &[]),
+    )?;
+    // Each text is judged whole, before it is cut to a line.
+    store
+        .with_db(|db| {
+            memb_scroll::session_openers(db, 100, &|t| memb_core::reject_secrets(t).is_ok())
+        })
+        .map_err(|_| "Cannot read the local store.".to_string())
+}
+
 /// One session's live scroll (0.51.0): its client, state and the messages still open, a page at a
 /// time. This is conversation text, so it is behind the same gate as a chunk and refused when it
 /// holds something that looks like a credential.
