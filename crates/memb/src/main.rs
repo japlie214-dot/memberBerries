@@ -1368,7 +1368,7 @@ fn start_inspector(store: &Store, cfg: &config::Config) {
         });
     match spawned {
         Ok(_) => daemon_log(&format!(
-            "memb: the inspector runs at http://127.0.0.1:{port}/ (its private address: `memb web url`)"
+            "memb: the inspector runs at http://127.0.0.1:{port}/ (changes need its private address: `memb web url`)"
         )),
         Err(_) => daemon_log("memb: the inspector could not start a thread"),
     }

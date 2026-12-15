@@ -329,10 +329,14 @@ pub fn run(
                     .spawn(move || {
                         let _guard = guard;
                         let now = sw.refresh(shared.store.root());
+                        // Read again for every request, like the switches. A config that cannot be
+                        // read keeps the key required.
+                        let need_key = crate::config::Config::load(shared.store.root())
+                            .map_or(true, |c| c.web.require_key);
                         let outcome =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                 // Client disconnects and timeouts end the request, nothing more.
-                                let _ = handle(&mut stream, &shared, &now);
+                                let _ = handle(&mut stream, &shared, &now, need_key);
                             }));
                         if outcome.is_err() {
                             log("memb: an inspector request stopped unexpectedly");
@@ -561,7 +565,9 @@ fn decode(value: &str) -> Result<String, &'static str> {
     String::from_utf8(decoded).map_err(|_| "invalid UTF-8 in query parameter")
 }
 
-fn handle(stream: &mut TcpStream, ctx: &Ctx, sw: &Switches) -> io::Result<()> {
+/// `need_key` is `web.require_key`: when it is off a read needs no key, but a change always does, and
+/// Host and Origin are checked either way (a web page cannot read this server).
+fn handle(stream: &mut TcpStream, ctx: &Ctx, sw: &Switches, need_key: bool) -> io::Result<()> {
     let (host, origin, store, access_key) = (
         ctx.host.as_str(),
         ctx.origin.as_str(),
@@ -636,7 +642,7 @@ fn handle(stream: &mut TcpStream, ctx: &Ctx, sw: &Switches) -> io::Result<()> {
         | "/api/run" | "/api/versions" | "/api/chunk" | "/api/scroll" | "/api/history"
         | "/api/graphcheck" | "/api/report" | "/api/models" | "/api/config"
         | "/api/scrolltitles" => {
-            if request.header("x-memb-viewer") != Some(access_key) {
+            if need_key && request.header("x-memb-viewer") != Some(access_key) {
                 return reject(stream, "403 Forbidden");
             }
             let life = cache_life(path, query);
@@ -923,6 +929,7 @@ mod tests {
             pending: std::sync::Mutex::new(None),
             cache: std::sync::Mutex::new(BTreeMap::new()),
         };
+        let need_key = std::cell::Cell::new(true);
         let send = |method: &str, target: &str, extra_headers: &str| {
             let mut client = TcpStream::connect(address).unwrap();
             client.set_read_timeout(Some(SOCKET_BUDGET)).unwrap();
@@ -932,7 +939,7 @@ mod tests {
             )
             .unwrap();
             let (mut server, _) = listener.accept().unwrap();
-            handle(&mut server, &ctx, &sw).unwrap();
+            handle(&mut server, &ctx, &sw, need_key.get()).unwrap();
             drop(server);
             let mut response = String::new();
             client.read_to_string(&mut response).unwrap();
@@ -1266,6 +1273,38 @@ mod tests {
                     "{titles}"
                 );
             }
+        }
+        // With web.require_key off (the default in the daemon) a read needs no key, but Host and
+        // Origin are still checked, and a change still needs the key.
+        {
+            need_key.set(false);
+            for path in ["/api/graph", "/api/pockets", "/api/evidence", "/api/health"] {
+                assert!(
+                    exchange(path, "").starts_with("HTTP/1.1 200 OK\r\n"),
+                    "{path} reads without a key when the setting is off"
+                );
+            }
+            assert!(
+                exchange("/api/graph", "Origin: http://evil.example\r\n")
+                    .starts_with("HTTP/1.1 403 Forbidden\r\n"),
+                "another site is still refused"
+            );
+            assert!(
+                exchange("/api/graph", "Sec-Fetch-Site: cross-site\r\n")
+                    .starts_with("HTTP/1.1 403 Forbidden\r\n"),
+                "a cross-site fetch is still refused"
+            );
+            let cfg = "/api/config/set?key=curator.staging_ttl_days&value=14";
+            let with_origin = format!("Origin: {origin}\r\n");
+            assert!(
+                send("POST", cfg, &with_origin).starts_with("HTTP/1.1 403 Forbidden\r\n"),
+                "a change still needs the key"
+            );
+            need_key.set(true);
+            assert!(
+                exchange("/api/graph", "").starts_with("HTTP/1.1 403 Forbidden\r\n"),
+                "with the setting on a read needs the key again"
+            );
         }
         // A change: POST only, from this page (Origin), with the key, previewed then confirmed.
         let origin_header = format!("Origin: {origin}\r\n");

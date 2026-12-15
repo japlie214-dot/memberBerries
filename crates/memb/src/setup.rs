@@ -320,6 +320,9 @@ const KEYS: &[(&str, Getter)] = &[
     }),
     ("web.enabled", |c: &Config| c.web.enabled.to_string()),
     ("web.port", |c: &Config| c.web.port.to_string()),
+    ("web.require_key", |c: &Config| {
+        c.web.require_key.to_string()
+    }),
 ];
 
 fn ids_literal(ids: &[String]) -> String {

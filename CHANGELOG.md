@@ -5,6 +5,15 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.52.5 (2026-12-14)
+
+The page opens at the plain address, without a key.
+
+- **Reading needs no key.** `http://127.0.0.1:7741/` loads everything. The owner chose this knowing that anyone who can reach the port on this machine can then read the page. Host and Origin are still checked, so a web page cannot read it, and the page still sends the key when it has one.
+- **Changes still need the key.** The settings, the switches and the daemon restart are refused without it; the page says so and `memb web url` prints the private address, which the browser remembers after one visit.
+- **A setting brings it back.** `web.require_key` (default false); `memb config set web.require_key true` asks for the key on reads again. It is read for every request. Writing it makes a memb from before 0.52.5 refuse config.toml (`memb config unset web.require_key` removes it).
+- **Not changed:** the key file, the private address, the answer cache, the page.
+
 ## 0.52.4 (2026-12-14)
 
 The page says what it needs when it has no key, remembers the key, and is split into tabs.

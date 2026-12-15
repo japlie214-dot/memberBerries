@@ -10,8 +10,17 @@ fn free_port() -> u16 {
     l.local_addr().unwrap().port()
 }
 
-fn start(dir: &std::path::Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_memb"))
+struct TestDaemon(Child);
+
+impl Drop for TestDaemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn start(dir: &std::path::Path) -> TestDaemon {
+    let child = Command::new(env!("CARGO_BIN_EXE_memb"))
         .arg("daemon")
         .current_dir(dir)
         .env_remove("MEMB_NO_WEB")
@@ -24,7 +33,8 @@ fn start(dir: &std::path::Path) -> Child {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .unwrap()
+        .unwrap();
+    TestDaemon(child)
 }
 
 fn get(port: u16, path: &str, key: Option<&str>) -> Option<String> {
@@ -64,14 +74,21 @@ fn the_daemon_serves_the_inspector_with_a_key_that_survives_a_restart() {
     let dir = folder("on");
     let port = free_port();
     std::fs::write(dir.join("config.toml"), format!("[web]\nport = {port}\n")).unwrap();
-    let mut first = start(&dir);
+    let first = start(&dir);
     assert!(wait_for_page(port), "the daemon did not serve the page");
     let key = std::fs::read_to_string(dir.join("web.key"))
         .unwrap()
         .trim()
         .to_string();
     assert!(key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()));
-    // The API needs the key; with it the pockets answer.
+    // Reads are keyless by default. Enabling the guard applies without a restart.
+    let without = get(port, "/api/pockets", None).unwrap();
+    assert!(without.starts_with("HTTP/1.1 200 OK"), "{without}");
+    std::fs::write(
+        dir.join("config.toml"),
+        format!("[web]\nport = {port}\nrequire_key = true\n"),
+    )
+    .unwrap();
     let without = get(port, "/api/pockets", None).unwrap();
     assert!(without.starts_with("HTTP/1.1 403 Forbidden"), "{without}");
     let wrong = get(port, "/api/pockets", Some(&"0".repeat(32))).unwrap();
@@ -103,18 +120,15 @@ fn the_daemon_serves_the_inspector_with_a_key_that_survives_a_restart() {
         String::from_utf8_lossy(&busy.stderr)
     );
     // The daemon ends: the port is free. A new daemon serves again with the same key.
-    first.kill().unwrap();
-    let _ = first.wait();
+    drop(first);
     assert!(get(port, "/", None).is_none(), "the port is released");
-    let mut second = start(&dir);
+    let _second = start(&dir);
     assert!(wait_for_page(port), "the restarted daemon did not serve");
     let again = get(port, "/api/pockets", Some(&key)).unwrap();
     assert!(
         again.starts_with("HTTP/1.1 200 OK"),
         "the old key still works: {again}"
     );
-    second.kill().unwrap();
-    let _ = second.wait();
 }
 
 #[test]
@@ -126,7 +140,7 @@ fn the_inspector_is_off_when_the_setting_says_so() {
         format!("[web]\nenabled = false\nport = {port}\n"),
     )
     .unwrap();
-    let mut daemon = start(&dir);
+    let _daemon = start(&dir);
     // The daemon is up (its lock is taken) but nothing listens on the port.
     let end = Instant::now() + Duration::from_secs(60);
     while Instant::now() < end && !dir.join("daemon.lock").exists() {
@@ -137,8 +151,6 @@ fn the_inspector_is_off_when_the_setting_says_so() {
         get(port, "/", None).is_none(),
         "web.enabled = false serves nothing"
     );
-    daemon.kill().unwrap();
-    let _ = daemon.wait();
 }
 
 #[test]
@@ -146,7 +158,7 @@ fn silent_connections_do_not_hold_up_the_page() {
     let dir = folder("silent");
     let port = free_port();
     std::fs::write(dir.join("config.toml"), format!("[web]\nport = {port}\n")).unwrap();
-    let mut daemon = start(&dir);
+    let _daemon = start(&dir);
     assert!(wait_for_page(port), "the daemon did not serve the page");
     let key = std::fs::read_to_string(dir.join("web.key"))
         .unwrap()
@@ -165,8 +177,6 @@ fn silent_connections_do_not_hold_up_the_page() {
         started.elapsed()
     );
     drop(silent);
-    daemon.kill().unwrap();
-    let _ = daemon.wait();
 }
 
 #[test]
@@ -174,7 +184,7 @@ fn connections_beyond_the_limit_are_refused_at_once_and_the_page_recovers() {
     let dir = folder("cap");
     let port = free_port();
     std::fs::write(dir.join("config.toml"), format!("[web]\nport = {port}\n")).unwrap();
-    let mut daemon = start(&dir);
+    let _daemon = start(&dir);
     assert!(wait_for_page(port), "the daemon did not serve the page");
     // Fifty clients that say nothing: the first 32 are held, the rest are turned away.
     let mut held: Vec<TcpStream> = (0..50)
@@ -202,6 +212,4 @@ fn connections_beyond_the_limit_are_refused_at_once_and_the_page_recovers() {
         get(port, "/", None).is_some_and(|r| r.starts_with("HTTP/1.1 200 OK")),
         "the page recovers"
     );
-    daemon.kill().unwrap();
-    let _ = daemon.wait();
 }

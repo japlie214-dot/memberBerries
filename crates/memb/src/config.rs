@@ -33,6 +33,9 @@ pub struct Web {
     pub enabled: bool,
     /// The port on 127.0.0.1.
     pub port: u16,
+    /// Whether reads need the access key (0.52.5). Off by default: the plain address works. A
+    /// change (config, switches, daemon restart) always needs the key.
+    pub require_key: bool,
 }
 
 impl Default for Web {
@@ -40,6 +43,7 @@ impl Default for Web {
         Self {
             enabled: true,
             port: 7741,
+            require_key: false,
         }
     }
 }
@@ -960,6 +964,13 @@ model = \"m;DROP\"
     fn the_inspector_defaults_to_on_at_7741_and_its_port_is_checked() {
         let d = Config::default();
         assert!(d.web.enabled && d.web.port == 7741);
+        assert!(!d.web.require_key, "reads need no key by default");
+        assert!(
+            Config::parse("[web]\nrequire_key = true\n")
+                .unwrap()
+                .web
+                .require_key
+        );
         let c = Config::parse("[web]\nenabled = false\nport = 8080\n").unwrap();
         assert!(!c.web.enabled && c.web.port == 8080);
         for bad in [

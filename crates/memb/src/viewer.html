@@ -239,7 +239,8 @@ const $=id=>document.getElementById(id);
 const KEYRE=/^[0-9a-f]{32}$/,KEYSLOT='memb-viewer-key';
 const KEY=(()=>{const f=location.hash.slice(1);try{if(KEYRE.test(f)){localStorage.setItem(KEYSLOT,f);return f;}const k=localStorage.getItem(KEYSLOT);if(k&&KEYRE.test(k))return k;}catch(e){}return f;})();
 const NEEDKEY='This page needs its private address. Run memb web url and open that address once; this browser then remembers it.';
-function keyError(){try{localStorage.removeItem(KEYSLOT);}catch(e){}const e=new Error(NEEDKEY);e.needKey=true;return e;}
+const CHANGEKEY='A change needs the private address. Run memb web url and open that address once; this browser then remembers it.';
+function keyError(msg){try{if(!msg)localStorage.removeItem(KEYSLOT);}catch(e){}const e=new Error(msg||NEEDKEY);e.needKey=!msg;return e;}
 const RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
 const NS='http://www.w3.org/2000/svg';
 const TABSLOT='memb-viewer-tab';
@@ -265,7 +266,7 @@ function dur(ms){if(!ms&&ms!==0)return '';const x=Math.round(ms/1000);return x<6
 function prettyTimes(text){return String(text).replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g,m=>when(m));}
 function num(n){return Number(n||0).toLocaleString();}
 function css(name){return getComputedStyle(document.documentElement).getPropertyValue(name).trim();}
-async function api(name){if(!/^[0-9a-f]{32}$/.test(KEY))throw keyError();const r=await fetch('/api/'+name,{headers:{'X-Memb-Viewer':KEY},cache:'no-store'});let d=null;try{d=await r.json();}catch(e){}if(d&&d.error)throw new Error(d.error);if(r.status===403)throw keyError();if(!r.ok||!d)throw new Error('memb answered '+r.status+' for '+name+'.');return d;}
+async function api(name){const r=await fetch('/api/'+name,{headers:KEYRE.test(KEY)?{'X-Memb-Viewer':KEY}:{},cache:'no-store'});let d=null;try{d=await r.json();}catch(e){}if(d&&d.error)throw new Error(d.error);if(r.status===403)throw keyError();if(!r.ok||!d)throw new Error('memb answered '+r.status+' for '+name+'.');return d;}
 function formColor(form){const f=String(form);if(f==='topic'||f==='fact'||f==='claim')return css('--c-'+f);let x=0;for(const c of f)x=(x*31+c.charCodeAt(0))>>>0;return 'hsl('+(x%360)+' 55% '+(matchMedia('(prefers-color-scheme: dark)').matches?'68%':'42%')+')';}
 function colorDot(c){const e=h('i',{class:'sw'});e.style.setProperty('background',c);return e;}
 function swatch(form){const e=h('span',{class:'sw '+(['topic','fact','claim'].includes(form)?form:'')});if(!['topic','fact','claim'].includes(form))e.style.setProperty('background',formColor(form));return e;}
@@ -745,7 +746,7 @@ $('retired').addEventListener('change',e=>{P.retired=e.target.checked;resetGraph
 /* ======================================================
    0.51.0: SCROLLS, HISTORY, CHECKS AND SETTINGS
    ====================================================== */
-async function post(name){if(!/^[0-9a-f]{32}$/.test(KEY))throw keyError();const r=await fetch('/api/'+name,{method:'POST',headers:{'X-Memb-Viewer':KEY},cache:'no-store'});let d=null;try{d=await r.json();}catch(e){}if(d&&d.error)throw new Error(d.error);if(r.status===403)throw keyError();if(!r.ok||!d)throw new Error('memb answered '+r.status+' for '+name+'.');return d;}
+async function post(name){if(!KEYRE.test(KEY))throw keyError(CHANGEKEY);const r=await fetch('/api/'+name,{method:'POST',headers:{'X-Memb-Viewer':KEY},cache:'no-store'});let d=null;try{d=await r.json();}catch(e){}if(d&&d.error)throw new Error(d.error);if(r.status===403)throw keyError();if(!r.ok||!d)throw new Error('memb answered '+r.status+' for '+name+'.');return d;}
 async function readScroll(id,offset){
   openReader('Scroll '+shortId(id),h('div',{class:'none'},'Loading…'));
   try{
