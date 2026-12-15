@@ -72,6 +72,50 @@ fn try_record(root: &Path, tool: &str, kind: &str, detail: &str) -> std::io::Res
     file.write_all(line.as_bytes())
 }
 
+const DAEMON_LOG: &str = "daemon.log";
+const DAEMON_ROTATED: &str = "daemon.log.1";
+
+/// Append an already formatted, private routine outcome. Only the daemon holding its lock writes.
+/// Unlike the tool-error log, rotate before the incoming line would cross the cap.
+pub(crate) fn record_maintenance(root: &Path, line: &str) {
+    let _ = append_maintenance(root, line.as_bytes());
+}
+
+fn append_maintenance(root: &Path, line: &[u8]) -> std::io::Result<()> {
+    if line.len() as u64 > CAP {
+        return Ok(());
+    }
+    let path = root.join(DAEMON_LOG);
+    let rotated = root.join(DAEMON_ROTATED);
+    let active_len = plain_len(&path)?;
+    let rotated_len = plain_len(&rotated)?;
+    // Leave unexpected oversized files untouched rather than retaining or extending them.
+    if active_len.unwrap_or(0) > CAP || rotated_len.unwrap_or(0) > CAP {
+        return Ok(());
+    }
+    let rotate = active_len.is_some_and(|len| len + line.len() as u64 > CAP);
+    if rotate {
+        if rotated_len.is_some() {
+            fs::remove_file(&rotated)?;
+        }
+        fs::rename(&path, &rotated)?;
+    }
+    let mut file = fs::OpenOptions::new()
+        .create_new(active_len.is_none() || rotate)
+        .append(true)
+        .open(&path)?;
+    file.write_all(line)
+}
+
+fn plain_len(path: &Path) -> std::io::Result<Option<u64>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if crate::setup::is_plain_file(path) => Ok(Some(meta.len())),
+        Ok(_) => Err(std::io::Error::other("log path is not a plain file")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 /// How many lines the log holds and the kinds of the last few, for `memb doctor`.
 pub fn summary(root: &Path) -> Option<(usize, Vec<String>)> {
     let path = root.join(LOG_NAME);
@@ -105,6 +149,55 @@ mod tests {
         ));
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn maintenance_rotates_before_exceeding_the_cap_and_replaces_history() {
+        let d = temp("maintenance-rotation");
+        let active = d.join(DAEMON_LOG);
+        let rotated = d.join(DAEMON_ROTATED);
+        let full = format!("{}\n", "a".repeat(CAP as usize - 1));
+        record_maintenance(&d, &full);
+        assert_eq!(fs::metadata(&active).unwrap().len(), CAP);
+        assert!(!rotated.exists());
+        let almost = format!("{}\n", "b".repeat(CAP as usize - 2));
+        record_maintenance(&d, &almost);
+        assert_eq!(fs::read_to_string(&rotated).unwrap(), full);
+        record_maintenance(&d, "new\n");
+        assert_eq!(fs::read_to_string(&rotated).unwrap(), almost);
+        assert_eq!(fs::read_to_string(&active).unwrap(), "new\n");
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 2);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn maintenance_leaves_blocked_and_oversized_paths_alone() {
+        let d = temp("maintenance-blocked");
+        let active = d.join(DAEMON_LOG);
+        let rotated = d.join(DAEMON_ROTATED);
+        fs::create_dir(&active).unwrap();
+        record_maintenance(&d, "new\n");
+        assert!(active.is_dir());
+        assert!(!rotated.exists());
+        fs::remove_dir(&active).unwrap();
+        let nearly_full = vec![b'a'; CAP as usize - 1];
+        fs::write(&active, &nearly_full).unwrap();
+        fs::create_dir(&rotated).unwrap();
+        record_maintenance(&d, "new\n");
+        assert_eq!(fs::read(&active).unwrap(), nearly_full);
+        assert!(rotated.is_dir());
+        fs::remove_dir(&rotated).unwrap();
+        let oversized = vec![b'b'; CAP as usize + 1];
+        fs::write(&rotated, &oversized).unwrap();
+        record_maintenance(&d, "new\n");
+        assert_eq!(fs::read(&active).unwrap(), nearly_full);
+        assert_eq!(fs::read(&rotated).unwrap(), oversized);
+        fs::remove_file(&rotated).unwrap();
+        fs::write(&active, &oversized).unwrap();
+        record_maintenance(&d, "new\n");
+        assert_eq!(fs::read(&active).unwrap(), oversized);
+        assert!(!rotated.exists());
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

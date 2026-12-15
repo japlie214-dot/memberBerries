@@ -157,6 +157,12 @@ Read-only commands for when something seems off. None of them prints node text o
 - **`chunk read`** prints a bounded page of a captured chunk as JSON. It refuses when capture is off (`scroll.capture = false` or `MEMB_SCROLL_CAPTURE=0`) and with `MEMB_NO_MEMORY=1` or in an ignored directory, exactly like the `scroll_chunk_read` tool. The text is untrusted and may be private.
 - **`routine run-now`** runs the daily routine (sweep, staging, mirror, expiry, and curation if `curator.daemon_enabled`) immediately, ignoring the time of day and the cooldown. It still takes the lease, so it prints `"ran": false` and exits 1 if the daemon, or another run, holds it.
 
+## Daemon maintenance history
+
+Open `daemon.log` directly from the memberBerries data folder to read the latest scheduled maintenance outcomes. `daemon.log.1`, if present, holds the previous batch. `memb doctor` does not display these logs. The daemon rolls over before a new line would put the active file over 256 KiB; it keeps only one older copy, for at most 512 KiB of daemon-generated history.
+
+The log contains UTC timestamps, success counts and fixed failure reasons, not paths, keys or captured text. Idle checks and `routine run-now` do not write to it. The console still reports outcomes if a log file cannot be written. If either log path is blocked by a link, folder or oversized file, move that entry aside to resume file logging.
+
 ## When a tool call fails
 
 A tool reply that says an error never quotes anything: no path, no node text, no query. It names the kind of failure in a fixed sentence. For a failure of the machine or the store, the technical text (which may contain a path) goes to `memb.log` in the data folder instead, and `memb doctor` has an `error log` line that says where it is and what the last failures were.

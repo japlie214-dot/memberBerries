@@ -1330,6 +1330,15 @@ fn daemon_log(message: &str) {
     eprintln!("{} {message}", utc_stamp(now_ms().unwrap_or(0)));
 }
 
+/// Only scheduled routine outcomes (fixed reasons and numeric counts) go to disk.
+fn daemon_maintenance_log(root: Option<&Path>, message: &str) {
+    let line = format!("{} {message}", utc_stamp(now_ms().unwrap_or(0)));
+    eprintln!("{line}");
+    if let Some(root) = root {
+        errlog::record_maintenance(root, &format!("{line}\n"));
+    }
+}
+
 /// The first line of the daemon console: what is running and where, so a glance says whether it
 /// is the right build on the right data folder.
 fn daemon_banner(store: &Store, cfg: &config::Config, mirror_root: Option<&Path>) -> String {
@@ -1460,7 +1469,9 @@ fn daemon(cli_mirror_root: Option<&Path>) -> Result<(), String> {
 
 fn daemon_run(cli_mirror_root: Option<&Path>) -> Result<(), String> {
     let (store, cfg) = settings_with_config()?;
-    let _single_daemon = acquire_daemon_lock(store.root())?;
+    let single_daemon = acquire_daemon_lock(store.root())?;
+    // Without the guard, keep reporting to stderr but don't race another log writer.
+    let log_root = single_daemon.as_ref().map(|_| store.root());
     // A directory given on the command line wins over `scheduler.obsidian_mirror_dir`.
     let mirror_root = cfg.mirror_root(cli_mirror_root)?;
     let mirror_root = mirror_root.as_deref();
@@ -1499,7 +1510,7 @@ fn daemon_run(cli_mirror_root: Option<&Path>) -> Result<(), String> {
         }
         let mut report = Maintenance::default();
         match daemon_once_report(&store, &cfg, now_ms()?, mirror_root, false, &mut report) {
-            Ok(Some((swept, staged))) => daemon_log(&format!(
+            Ok(Some((swept, staged))) => daemon_maintenance_log(log_root, &format!(
                 "memb: routine done; swept {swept}, staged {staged}, pruned {} thin scroll(s), proposed {} merge(s){}",
                 report.pruned_scrolls,
                 report.merges_proposed,
@@ -1509,7 +1520,10 @@ fn daemon_run(cli_mirror_root: Option<&Path>) -> Result<(), String> {
             Err(reason) => {
                 // A failed run does not start the cooldown, so without a pause a persistent
                 // fault (for example a bad mirror directory) would retry, and litter, every minute.
-                daemon_log(&format!("memb: routine failed at {reason}; retrying in 15 minutes"));
+                daemon_maintenance_log(
+                    log_root,
+                    &format!("memb: routine failed at {reason}; retrying in 15 minutes"),
+                );
                 std::thread::sleep(std::time::Duration::from_secs(14 * 60));
             }
         }
