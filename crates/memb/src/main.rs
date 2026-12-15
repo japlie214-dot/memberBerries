@@ -889,6 +889,7 @@ fn daemon_once(
         false,
         &mut Maintenance::default(),
     )
+    .map_err(str::to_owned)
 }
 
 /// What the Phase 4 maintenance steps of one routine pass did.
@@ -909,24 +910,28 @@ fn daemon_once_report(
     mirror_root: Option<&Path>,
     force: bool,
     report: &mut Maintenance,
-) -> Result<Option<(usize, usize)>, String> {
+) -> Result<Option<(usize, usize)>, &'static str> {
     let d = &cfg.scheduler;
     let policy =
-        memb_ops::RoutinePolicy::new(d.routine_wib_hour, d.routine_wib_minute, d.cooldown_hours)?;
+        memb_ops::RoutinePolicy::new(d.routine_wib_hour, d.routine_wib_minute, d.cooldown_hours)
+            .map_err(|_| "schedule: routine policy is invalid")?;
     let minute_of_day = ((now / 60_000) % 1440 + 7 * 60) % 1440; // WIB
     let (h, m) = ((minute_of_day / 60) as u8, (minute_of_day % 60) as u8);
-    let claimed = if force {
-        store.with_db(|db| memb_ops::claim_routine_now(db, now, 30 * 60 * 1000))?
-    } else {
-        store.with_db(|db| {
-            memb_ops::claim_daily_routine_with(&policy, db, now, h, m, 30 * 60 * 1000)
-        })?
-    };
+    let claimed = store
+        .with_db(|db| {
+            if force {
+                memb_ops::claim_routine_now(db, now, 30 * 60 * 1000)
+            } else {
+                memb_ops::claim_daily_routine_with(&policy, db, now, h, m, 30 * 60 * 1000)
+            }
+        })
+        .map_err(|_| "claim: could not acquire the routine lease")?;
     let Some(claim) = claimed else {
         return Ok(None);
     };
     let started = std::time::Instant::now();
-    let outcome = (|| -> Result<(usize, usize), String> {
+    // Only fixed diagnostics cross this boundary; store and I/O errors can contain private data.
+    let outcome = (|| -> Result<(usize, usize), &'static str> {
         let swept = store
             .with_db(|db| {
                 memb_scroll::sweep_idle_scrolls_with(
@@ -936,33 +941,49 @@ fn daemon_once_report(
                     d.idle_sweep_min_messages,
                     cfg.scroll.retain_tail,
                 )
-            })?
+            })
+            .map_err(|_| "scroll sweep: could not sweep idle scrolls")?
             .len();
         let mut staged = 0;
-        for chunk in store.with_db(|db| memb_scroll::list_uncurated_chunks(db, 100))? {
-            if store.with_db(|db| memb_scroll::stage_chunk_evidence(db, &chunk.chunk_id))? {
+        for chunk in store
+            .with_db(|db| memb_scroll::list_uncurated_chunks(db, 100))
+            .map_err(|_| "evidence staging: could not list uncurated chunks")?
+        {
+            if store
+                .with_db(|db| memb_scroll::stage_chunk_evidence(db, &chunk.chunk_id))
+                .map_err(|_| "evidence staging: could not stage a chunk")?
+            {
                 staged += 1;
             }
         }
         if let Some(root) = mirror_root {
             let dir = root.join(format!("mirror-{now}"));
-            std::fs::create_dir(&dir).map_err(|_| "mirror directory exists or is not creatable")?;
-            mirror_snapshot(store, &dir)?;
+            std::fs::create_dir(&dir).map_err(|err| match err.kind() {
+                io::ErrorKind::AlreadyExists => "mirror: snapshot directory already exists",
+                io::ErrorKind::PermissionDenied => {
+                    "mirror: permission denied creating snapshot directory"
+                }
+                _ => "mirror: could not create snapshot directory",
+            })?;
+            mirror_snapshot(store, &dir).map_err(|_| "mirror: could not write the snapshot")?;
         }
-        curate::expire_old(store, cfg, now)?;
+        curate::expire_old(store, cfg, now)
+            .map_err(|_| "curation cleanup: could not expire old proposals")?;
         // Past versions of a node: the newest 10 of each are kept.
         let _ = store.prune_revisions(memb_store::MAX_NODE_VERSIONS);
         // Phase 4 storage hygiene: a scroll that never reached the idle-sweep floor (or is
         // what is left of a session after its chunks were saved) is dropped after 14 days.
         // Nodes and chunks are never touched.
-        report.pruned_scrolls = store.with_db(|db| {
-            memb_scroll::prune_thin_idle_scrolls(
-                db,
-                now,
-                d.idle_sweep_min_messages,
-                14 * 24 * 3600 * 1000,
-            )
-        })?;
+        report.pruned_scrolls = store
+            .with_db(|db| {
+                memb_scroll::prune_thin_idle_scrolls(
+                    db,
+                    now,
+                    d.idle_sweep_min_messages,
+                    14 * 24 * 3600 * 1000,
+                )
+            })
+            .map_err(|_| "scroll pruning: could not prune thin idle scrolls")?;
         ensure_embedding_model(store.root(), cfg);
         // Phase 4 consolidation: near-duplicate knowledge or claims become pending merge
         // proposals (needs an embedding backend; nothing is applied here).
@@ -978,8 +999,11 @@ fn daemon_once_report(
         Ok((swept, staged))
     })();
     let done = now.saturating_add(started.elapsed().as_millis() as u64);
-    store.with_db(|db| memb_ops::finish_daily_routine(db, claim, done, outcome.is_ok()))?;
-    outcome.map(Some)
+    let finished =
+        store.with_db(|db| memb_ops::finish_daily_routine(db, claim, done, outcome.is_ok()));
+    let counts = outcome?;
+    finished.map_err(|_| "finish: could not record the routine outcome")?;
+    Ok(Some(counts))
 }
 
 /// The routine's model step: with `embeddings.auto_download = true`, no backend chosen and
@@ -1222,6 +1246,7 @@ fn run_routine_now() -> i32 {
             &mut report,
         )
         .map(|ran| (ran, report))
+        .map_err(str::to_owned)
     });
     match result {
         Ok((Some((swept, staged)), report)) => {
@@ -1481,10 +1506,10 @@ fn daemon_run(cli_mirror_root: Option<&Path>) -> Result<(), String> {
                 report.compacted.map_or(String::new(), |(a, b)| format!(", database {} -> {} KiB", a / 1024, b / 1024))
             )),
             Ok(None) => {}
-            Err(_) => {
+            Err(reason) => {
                 // A failed run does not start the cooldown, so without a pause a persistent
                 // fault (for example a bad mirror directory) would retry, and litter, every minute.
-                daemon_log("memb: routine failed; retrying in 15 minutes");
+                daemon_log(&format!("memb: routine failed at {reason}; retrying in 15 minutes"));
                 std::thread::sleep(std::time::Duration::from_secs(14 * 60));
             }
         }
@@ -3336,6 +3361,33 @@ mod daemon_tests {
         let mut cfg = config::Config::default();
         cfg.curator.daemon_enabled = false;
         cfg
+    }
+
+    #[test]
+    fn routine_mirror_failure_is_private_and_leaves_the_next_pass_eligible() {
+        let dir = std::env::temp_dir().join(format!("memb-private-mirror-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (data, mirror) = (dir.join("data"), dir.join("mirrors"));
+        std::fs::create_dir_all(&data).unwrap();
+        let now = 2 * 24 * 3600 * 1000 + 9 * 3600 * 1000;
+        let existing = mirror.join(format!("mirror-{now}"));
+        std::fs::create_dir_all(&existing).unwrap();
+        let store = Store::open(&data).unwrap();
+        let cfg = quiet_cfg();
+
+        let error = daemon_once(&store, &cfg, now, Some(&mirror)).unwrap_err();
+        assert_eq!(error, "mirror: snapshot directory already exists");
+        assert!(existing.is_dir());
+        assert_eq!(
+            daemon_once(&store, &cfg, now + 15 * 60 * 1000, Some(&mirror)).unwrap(),
+            Some((0, 0))
+        );
+        assert_eq!(
+            daemon_once(&store, &cfg, now + 16 * 60 * 1000, Some(&mirror)).unwrap(),
+            None
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

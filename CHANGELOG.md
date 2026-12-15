@@ -5,6 +5,10 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.52.6 (2026-12-15)
+
+- The daemon now names the maintenance step that failed and gives a fixed reason without printing paths or stored content. The 15-minute retry delay is unchanged.
+
 ## 0.52.5 (2026-12-14)
 
 The page opens at the plain address, without a key.
