@@ -207,6 +207,12 @@ fn cache_life(path: &str, query: &str) -> Option<Duration> {
         // these are kept for a short time only.
         "/api/pockets" | "/api/forms" | "/api/health" | "/api/monitor" | "/api/evidence"
         | "/api/proposals" | "/api/report" => Some(Duration::from_secs(10)),
+        // The page's fragments look at the machine and the pocket records too. Checks, settings
+        // and logs are read every time: whoever opens them asks for the state now.
+        "/ui/status" | "/ui/pockets" | "/ui/pocket" | "/ui/forms" | "/ui/form" | "/ui/pulse"
+        | "/ui/activity" | "/ui/curator" | "/ui/scrolls" | "/ui/history" | "/ui/health" => {
+            Some(Duration::from_secs(10))
+        }
         _ => None,
     }
 }
@@ -375,10 +381,11 @@ struct Pending {
 
 const CONFIRM_WINDOW: Duration = Duration::from_secs(60);
 /// The paths that change something. Everything else is read only.
-const WRITE_PATHS: [&str; 3] = [
+const WRITE_PATHS: [&str; 4] = [
     "/api/config/set",
     "/api/config/unset",
     "/api/daemon/restart",
+    "/api/scroll/title",
 ];
 
 fn remaining(deadline: Instant) -> io::Result<Duration> {
@@ -529,6 +536,14 @@ fn args(query: &str) -> Result<Value, &'static str> {
                     | "status"
                     | "offset"
                     | "limit"
+                    | "session"
+                    | "chunk"
+                    | "from"
+                    | "to"
+                    | "tz"
+                    | "source"
+                    | "problems"
+                    | "title"
             ) {
                 return Err("unexpected query parameter");
             }
@@ -565,6 +580,36 @@ fn decode(value: &str) -> Result<String, &'static str> {
     String::from_utf8(decoded).map_err(|_| "invalid UTF-8 in query parameter")
 }
 
+/// A kept answer to this exact request, while it is young enough and nothing it was made from has
+/// changed.
+fn cached(ctx: &Ctx, target: &str, life: Option<Duration>, print: Option<&str>) -> Option<String> {
+    let (life, print) = (life?, print?);
+    let cache = ctx.cache.lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .get(target)
+        .filter(|c| c.made.elapsed() < life && c.print == print)
+        .map(|c| c.body.clone())
+}
+
+/// Keeps an answer; without a `print` it is one that may not be kept.
+fn keep(ctx: &Ctx, target: &str, print: Option<String>, body: &str) {
+    let Some(print) = print.filter(|_| body.len() <= CACHE_BODY_MAX) else {
+        return;
+    };
+    let mut cache = ctx.cache.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= CACHE_ENTRIES {
+        cache.clear();
+    }
+    cache.insert(
+        target.to_string(),
+        Cached {
+            made: Instant::now(),
+            print,
+            body: body.to_string(),
+        },
+    );
+}
+
 /// `need_key` is `web.require_key`: when it is off a read needs no key, but a change always does, and
 /// Host and Origin are checked either way (a web page cannot read this server).
 fn handle(stream: &mut TcpStream, ctx: &Ctx, sw: &Switches, need_key: bool) -> io::Result<()> {
@@ -594,16 +639,22 @@ fn handle(stream: &mut TcpStream, ctx: &Ctx, sw: &Switches, need_key: bool) -> i
                 Ok(nonce) => nonce,
                 Err(_) => return reject(stream, "500 Internal Server Error"),
             };
-            // Only tag the trusted, static inline blocks from the shared HTML.
-            let page = viewer::HTML
-                .replace("<script>", &format!("<script nonce=\"{nonce}\">"))
-                .replace("<style>", &format!("<style nonce=\"{nonce}\">"));
+            let Ok(page) = crate::inspector::page(&nonce) else {
+                return reject(stream, "500 Internal Server Error");
+            };
             let policy = format!(
-                "; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'"
+                "; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; img-src 'self'"
             );
             respond(stream, "200 OK", HTML, page.as_bytes(), &policy)
         }
-        "/api/config/set" | "/api/config/unset" | "/api/daemon/restart" => {
+        "/favicon.svg" => respond(
+            stream,
+            "200 OK",
+            "image/svg+xml",
+            include_bytes!("inspector_views/favicon.svg"),
+            "; style-src 'unsafe-inline'",
+        ),
+        "/api/config/set" | "/api/config/unset" | "/api/daemon/restart" | "/api/scroll/title" => {
             // A change is a POST, never a GET.
             if request.method != "POST" {
                 return reject(stream, "405 Method Not Allowed");
@@ -647,17 +698,8 @@ fn handle(stream: &mut TcpStream, ctx: &Ctx, sw: &Switches, need_key: bool) -> i
             }
             let life = cache_life(path, query);
             let print = life.map(|_| fingerprint(store.root()));
-            if let (Some(life), Some(print)) = (life, &print) {
-                let hit = ctx
-                    .cache
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(request.target)
-                    .filter(|c| c.made.elapsed() < life && &c.print == print)
-                    .map(|c| c.body.clone());
-                if let Some(body) = hit {
-                    return respond(stream, "200 OK", JSON, body.as_bytes(), "");
-                }
+            if let Some(body) = cached(ctx, request.target, life, print.as_deref()) {
+                return respond(stream, "200 OK", JSON, body.as_bytes(), "");
             }
             let _place = Place::take();
             let (status, value) =
@@ -689,23 +731,35 @@ fn handle(stream: &mut TcpStream, ctx: &Ctx, sw: &Switches, need_key: bool) -> i
                     Err(message) => ("400 Bad Request", json!({"error":message})),
                 };
             let body = value.to_string();
-            if let (Some(_), Some(print), "200 OK", true) =
-                (life, print, status, body.len() <= CACHE_BODY_MAX)
-            {
-                let mut cache = ctx.cache.lock().unwrap_or_else(|e| e.into_inner());
-                if cache.len() >= CACHE_ENTRIES {
-                    cache.clear();
-                }
-                cache.insert(
-                    request.target.to_string(),
-                    Cached {
-                        made: Instant::now(),
-                        print,
-                        body: body.clone(),
-                    },
-                );
+            if status == "200 OK" {
+                keep(ctx, request.target, print, &body);
             }
             respond(stream, status, JSON, body.as_bytes(), "")
+        }
+        _ if crate::inspector::screen_of(path).is_some() => {
+            if need_key && request.header("x-memb-viewer") != Some(access_key) {
+                return reject(stream, "403 Forbidden");
+            }
+            let name = crate::inspector::screen_of(path).unwrap_or("");
+            let life = cache_life(path, query);
+            let print = life.map(|_| fingerprint(store.root()));
+            if let Some(html) = cached(ctx, request.target, life, print.as_deref()) {
+                return respond(stream, "200 OK", HTML, html.as_bytes(), "");
+            }
+            let _place = Place::take();
+            match args(query)
+                .map_err(String::from)
+                .and_then(|args| crate::inspector::screen(store, sw, name, &args))
+            {
+                Ok(html) => {
+                    keep(ctx, request.target, print, &html);
+                    respond(stream, "200 OK", HTML, html.as_bytes(), "")
+                }
+                Err(message) => {
+                    let body = json!({"error": message}).to_string();
+                    respond(stream, "400 Bad Request", JSON, body.as_bytes(), "")
+                }
+            }
         }
         _ => reject(stream, "404 Not Found"),
     }
@@ -724,6 +778,7 @@ fn change(
     let allowed: &[&str] = match path {
         "/api/config/set" => &["key", "value", "confirm"],
         "/api/config/unset" => &["key", "confirm"],
+        "/api/scroll/title" => &["session", "title", "confirm"],
         _ => &["confirm"],
     };
     if args.keys().any(|k| !allowed.contains(&k.as_str())) {
@@ -740,7 +795,13 @@ fn change(
     let key = text("key", 64)?;
     let value = text("value", 400)?;
     let confirm = text("confirm", 64)?;
-    if path != "/api/daemon/restart" && key.as_deref().is_none_or(str::is_empty) {
+    let session = text("session", 160)?.unwrap_or_default();
+    let title = text("title", 4 * memb_scroll::MAX_SESSION_TITLE_CHARS)?;
+    if path == "/api/scroll/title" && (session.is_empty() || title.is_none()) {
+        return Err("session and title are required; an empty title takes the name away".into());
+    }
+    let title = title.unwrap_or_default();
+    if path.starts_with("/api/config/") && key.as_deref().is_none_or(str::is_empty) {
         return Err("key is a setting name such as scroll.capture".into());
     }
     if path == "/api/config/set" && value.is_none() {
@@ -748,7 +809,7 @@ fn change(
     }
     // What this request is, so a confirmation only ever confirms the same request.
     let what = format!(
-        "{path}\u{1f}{}\u{1f}{}",
+        "{path}\u{1f}{}\u{1f}{}\u{1f}{session}\u{1f}{title}",
         key.as_deref().unwrap_or(""),
         value.as_deref().unwrap_or("")
     );
@@ -765,6 +826,10 @@ fn change(
             let (canon, from) = crate::setup::config_value(root, key)?;
             let (message, older) = crate::setup::config_unset(root, key, false)?;
             json!({"action": "unset", "key": canon, "from": from, "message": message, "older_memb_refuses": older})
+        }
+        "/api/scroll/title" => {
+            let (from, to) = viewer::name_scroll(store, &session, &title, false)?;
+            json!({"action": "title", "from": from, "to": to})
         }
         _ => {
             crate::setup::daemon_serves(root)?;
@@ -806,6 +871,10 @@ fn change(
             let (message, older) =
                 crate::setup::config_unset(root, key.as_deref().unwrap_or(""), true)?;
             json!({"message": message, "older_memb_refuses": older})
+        }
+        "/api/scroll/title" => {
+            let (_, to) = viewer::name_scroll(store, &session, &title, true)?;
+            json!({"title": to})
         }
         _ => json!({"message": crate::setup::restart_daemon(root)?}),
     };
@@ -1416,8 +1485,21 @@ mod tests {
                 "a preview never names a folder: {shown}"
             );
         }
+        // A title is a change like the others, and only for a session that exists.
+        for (path, headers, status) in [
+            ("/api/scroll/title?session=nobody&title=x", keyed, "403"),
+            ("/api/scroll/title?session=nobody&title=x", &both, "400"),
+        ] {
+            let got = post(path, headers);
+            assert!(got.starts_with(&format!("HTTP/1.1 {status} ")), "{got}");
+        }
+        assert!(exchange("/api/scroll/title?session=nobody&title=x", keyed)
+            .starts_with("HTTP/1.1 405 Method Not Allowed\r\n"));
         // Bad keys and values are refused with the rule, nothing offered.
         for bad in [
+            "/api/scroll/title?session=nobody",
+            "/api/scroll/title?title=x",
+            "/api/config/set?key=curator.staging_ttl_days&value=14&title=x",
             "/api/config/set?key=nope.nothing&value=1",
             "/api/config/set?key=curator.staging_ttl_days&value=999",
             "/api/config/set?key=curator.staging_ttl_days",

@@ -1,0 +1,8 @@
+{% import "memb::ui" as ui %}
+<article data-rev="{{ to|default('') }}"><header><a class="back" href="#/history">{{ ui.icon("back") }}History</a><h1>{% if title is defined and title %}{{ title }}{% else %}Node {{ node }}{% endif %}</h1><p class="meta">{{ ui.node(node, "Open in the graph", pocket) }}<span>the newest {{ kept }} versions are kept</span></p></header>
+{% if versions %}
+<form class="inline" data-versions="{{ node }}" data-pocket="{{ pocket }}">{% for name, word, chosen in [["from", "Compare", from], ["to", "with", to]] %}<label for="v-{{ name }}">{{ word }}</label><select id="v-{{ name }}" name="{{ name }}">{% for v in versions %}<option value="{{ v.revision }}"{% if v.revision == chosen %} selected{% endif %} data-ms="{{ v.ts_ms }}" data-kind="full">{{ v.op }} {{ v.revision }}, </option>{% endfor %}</select>{% endfor %}</form>
+{% if versions|length == 1 %}<p class="aside">Only one version is kept, so there is nothing to compare yet</p>{% endif %}
+{{ ui.diff(rows) }}
+{% if pocket == "memory" %}<h2>Go back to the first of the two</h2>{{ ui.command("memb restore --node %s --rev %s"|format(node, from)) }}{% endif %}
+{% else %}<p class="empty">No versions are kept for this node.</p>{% endif %}</article>

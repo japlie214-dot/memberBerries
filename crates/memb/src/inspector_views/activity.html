@@ -1,0 +1,8 @@
+{% import "memb::ui" as ui %}
+<header><h1>Activity</h1><p>What the curator decided and which memories changed</p></header>
+<div class="duo even">
+<section><h2>Changed memories <small>newest {{ versions.kept_per_node }} versions of each are kept</small></h2>
+<ul class="rows">{% for r in versions.recent %}<li class="row"><a class="rowlink" href="#/history/{{ r.node }}/{{ r.revision }}"><strong>{{ r.title or "Node %s"|format(r.node) }}</strong><span class="meta"><span>{{ r.op }}</span><span>node {{ r.node }}</span><span>{{ ui.time(r.ts_ms) }}</span>{% if r.changed %}<span>{{ r.changed|join(", ") }}</span>{% endif %}</span></a></li>{% else %}<li class="empty">No versions yet.</li>{% endfor %}</ul></section>
+<section><h2>Decided proposals</h2>
+<ul class="rows">{% for p in proposals.decided %}<li class="row"><a class="rowlink" href="#/curator/proposal/{{ p.id }}"><strong>{{ p.title or p.action }}</strong><span class="meta"><span>#{{ p.id }}</span><span class="st {{ p.status }}">{{ p.status }}{% if p.auto %} automatically{% endif %}</span><span>{{ ui.time(p.created_ms) }}</span></span></a></li>{% else %}<li class="empty">No decided proposals yet.</li>{% endfor %}</ul></section>
+</div>

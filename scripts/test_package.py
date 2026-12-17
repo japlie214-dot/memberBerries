@@ -71,6 +71,23 @@ class MarketplaceChecks(unittest.TestCase):
         self.refuses(doc, "archive source")
 
 
+class SkillHeaders(unittest.TestCase):
+    """A plain YAML value must not hold ": " or " #": a strict reader then drops the whole skill, silently."""
+
+    def test_every_skill_header_is_plain_yaml(self):
+        files = sorted((HERE.parent / "packages" / "cowork" / "skills").glob("*/SKILL.md"))
+        self.assertGreaterEqual(len(files), 3)
+        for path in files:
+            lines = path.read_text(encoding="utf-8").split("---")[1].strip().splitlines()
+            keys = dict(line.split(": ", 1) for line in lines)
+            self.assertEqual(keys["name"], path.parent.name)
+            for value in keys.values():
+                if value[0] == "'" == value[-1]:
+                    self.assertNotIn("'", value[1:-1].replace("''", ""), path)
+                else:
+                    self.assertNotRegex(value, r": | #|^[\"\[{&*!|>%@`]", path)
+
+
 class CommittedFile(unittest.TestCase):
     def test_the_committed_marketplace_file_is_sound(self):
         self.assertTrue(package.MARKETPLACE_FILE.is_file(), "run the release build once to create it")

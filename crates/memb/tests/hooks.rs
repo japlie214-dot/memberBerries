@@ -535,6 +535,67 @@ fn titles_in(context: &str) -> Vec<String> {
         .collect()
 }
 
+/// A request to remember gets a reminder that agreeing saves nothing; other prompts do not.
+#[test]
+fn a_request_to_remember_is_pointed_at_memb() {
+    let e = Env::new("nudge");
+    drop(Store::open(&e.data).unwrap());
+    let ask = |i: usize, text: &str| {
+        let body = json!({"session_id": format!("s{i}"), "cwd": cwd(&e), "prompt": text});
+        e.capture("cc", "prompt-submit", &body).0
+    };
+    let yes = [
+        "Remember this: deploy with hcx",
+        "From now on, answer in short sentences",
+        "Mulai sekarang jawab saya dengan kalimat pendek. Ingat itu untuk seterusnya.",
+        "ingat ya",
+        "Forget that the roster comes from Excel",
+    ];
+    for (i, text) in yes.iter().enumerate() {
+        assert!(ask(i, text).contains("agreeing saves nothing"), "{text}");
+    }
+    let no = [
+        "Do you remember how the roster is imported into the console?",
+        "Tolong perbaiki peringatan di layar utama sebelum rilis",
+        "<task-notification>remember this</task-notification>",
+    ];
+    for (i, text) in no.iter().enumerate() {
+        assert_eq!(ask(10 + i, text), "", "{text}");
+    }
+}
+
+/// A busy store must not cost a message: the hook writes it down and the next one stores it.
+#[test]
+fn a_reply_that_meets_a_busy_store_is_stored_by_the_next_hook() {
+    let e = Env::new("busy-store");
+    drop(Store::open(&e.data).unwrap());
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(e.data.join("store.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let reply =
+        |text: &str| json!({"session_id": "s", "cwd": cwd(&e), "last_assistant_message": text});
+    e.capture(
+        "cc",
+        "assistant-stop",
+        &reply("the reply nobody should lose"),
+    );
+    let log = std::fs::read_to_string(e.data.join("hooks.log")).unwrap();
+    assert!(log.contains("outcome=kept-for-later"), "{log}");
+    assert!(!log.contains("nobody should lose"));
+    lock.unlock().unwrap();
+    e.capture("cc", "assistant-stop", &reply("the reply after it"));
+    let have = e.messages("cc_s");
+    assert_eq!(have.len(), 2, "{have:?}");
+    assert!(format!("{:?}", have[0]).contains("nobody should lose"));
+    assert_eq!(
+        std::fs::read_dir(e.data.join("pending")).unwrap().count(),
+        0
+    );
+}
+
 #[test]
 fn a_hook_never_injects_more_than_the_configured_budget_and_skipped_nodes_come_later() {
     let e = Env::new("inject-cap");
@@ -555,7 +616,7 @@ fn a_hook_never_injects_more_than_the_configured_budget_and_skipped_nodes_come_l
     }
     drop(store);
     let prompt = format!(
-        "{} orchard irrigation schedule question",
+        "{} orchard irrigation schedule of every plot",
         "please remind me about the ".repeat(4)
     );
     let payload = |s: &str| json!({"session_id": s, "cwd": cwd(&e), "prompt": prompt});

@@ -1,10 +1,13 @@
-use redb::{Database, ReadableTable, TableDefinition};
+pub use redb::Database;
+use redb::{ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SCROLL_MAX_MESSAGES: usize = 90;
 pub const SCROLL_RETAIN_TAIL: usize = 10;
-pub const MIN_PROMPT_CHARS_FOR_RETRIEVAL: usize = 100;
+/// Short commands ("commit and push the change") are where a standing rule matters most; what
+/// keeps small talk quiet is `memb_rag::recall`, not the length.
+pub const MIN_PROMPT_CHARS_FOR_RETRIEVAL: usize = 20;
 pub const DEFAULT_DEDUP_RESET_CHUNKS: u32 = 7;
 
 pub const SCROLLS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("scrolls_v1");
@@ -15,6 +18,10 @@ pub const INJECTIONS_TABLE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("session_injections_v1");
 pub const EVIDENCE_TABLE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("scroll_evidence_staged_v1");
+/// The names the owner gave sessions: session id to one line. Only the Inspector shows them. They
+/// are never evidence: no chunk, summary, vector or curator prompt holds or reads them.
+pub const TITLES_TABLE: TableDefinition<&str, &str> = TableDefinition::new("session_titles_v1");
+pub const MAX_SESSION_TITLE_CHARS: usize = 120;
 pub const IDLE_SWEEP_MIN_MESSAGES: usize = 45;
 pub const DEFAULT_IDLE_MS: u64 = 24 * 60 * 60 * 1000;
 pub const MAX_CHUNK_LIST: usize = 100;
@@ -107,7 +114,22 @@ pub fn should_retrieve_for_prompt(latest_user_msg: &str) -> bool {
 
 pub fn should_retrieve_for_prompt_with(latest_user_msg: &str, limits: &ScrollLimits) -> bool {
     let prompt = latest_user_msg.trim();
-    !is_slash_command(prompt) && prompt.chars().count() >= limits.min_prompt_chars
+    !is_slash_command(prompt)
+        && !is_host_notice(prompt)
+        && prompt.chars().count() >= limits.min_prompt_chars
+}
+
+/// A message the host wrote in the person's place (a finished background task, a reminder, another agent): kept
+/// in the scroll, but nobody asked anything. Words of the person after the notice make it theirs.
+pub fn is_host_notice(text: &str) -> bool {
+    const TAGS: [&str; 3] = ["task-notification", "system-reminder", "agent-message"];
+    let text = text.trim();
+    let opens = TAGS.iter().any(|tag| {
+        text.strip_prefix(&format!("<{tag}"))
+            .is_some_and(|rest| rest.starts_with(['>', ' ']))
+    });
+    let closes = TAGS.iter().any(|tag| text.ends_with(&format!("</{tag}>")));
+    text.starts_with("[SYSTEM NOTIFICATION") || (opens && closes)
 }
 
 /// A slash command (`^/[A-Za-z0-9_-]+`, such as `/help` or `/review the diff ...`) is
@@ -169,6 +191,30 @@ pub fn append_message_with(
     capture_opt_in: bool,
     limits: &ScrollLimits,
 ) -> Result<Option<ScrollChunk>, String> {
+    append_message_at(
+        db,
+        session_id,
+        cli,
+        role,
+        content,
+        capture_opt_in,
+        limits,
+        now_ms(),
+    )
+}
+
+/// `append_message_with` for a message said at `ts`, which may be a while ago.
+#[allow(clippy::too_many_arguments)]
+pub fn append_message_at(
+    db: &Database,
+    session_id: &str,
+    cli: &str,
+    role: Role,
+    content: String,
+    capture_opt_in: bool,
+    limits: &ScrollLimits,
+    ts: u64,
+) -> Result<Option<ScrollChunk>, String> {
     if limits.retain_tail == 0 || limits.retain_tail >= limits.max_messages {
         return Err("invalid scroll limits".into());
     }
@@ -178,7 +224,6 @@ pub fn append_message_with(
     for value in [content.as_str(), session_id, cli] {
         memb_core::reject_secrets(value).map_err(|_| "potential secret rejected".to_string())?;
     }
-    let ts = now_ms();
     let w = db.begin_write().map_err(|e| e.to_string())?;
     let rolled_chunk = {
         let mut scrolls = w.open_table(SCROLLS_TABLE).map_err(|e| e.to_string())?;
@@ -764,7 +809,56 @@ pub fn evidence_overview(
     }))
 }
 
-/// What names each captured session: its first summarized chunk's summary when it has one, else the first
+/// The owner's name for a session as it is stored: one line, whitespace collapsed. Empty means
+/// "no name of its own".
+pub fn session_title(text: &str) -> Result<String, String> {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().any(char::is_control) {
+        return Err("a title is plain text on one line".into());
+    }
+    if line.chars().count() > MAX_SESSION_TITLE_CHARS {
+        return Err(format!(
+            "a title is at most {MAX_SESSION_TITLE_CHARS} characters"
+        ));
+    }
+    Ok(line)
+}
+
+/// Whether anything of this session was captured.
+pub fn session_exists(db: &Database, session: &str) -> Result<bool, String> {
+    let r = db.begin_read().map_err(|e| e.to_string())?;
+    for table in [SCROLLS_TABLE, SESSION_META_TABLE] {
+        match r.open_table(table) {
+            Ok(t) if t.get(session).map_err(|e| e.to_string())?.is_some() => return Ok(true),
+            Ok(_) | Err(redb::TableError::TableDoesNotExist(_)) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(false)
+}
+
+/// Names a session, or with an empty title takes its name away. Nothing else is written: the
+/// messages, chunks and summaries the curator reads stay as they are.
+pub fn set_session_title(db: &Database, session: &str, title: &str) -> Result<(), String> {
+    let title = session_title(title)?;
+    if !session_exists(db, session)? {
+        return Err("no such session".into());
+    }
+    let w = db.begin_write().map_err(|e| e.to_string())?;
+    {
+        let mut titles = w.open_table(TITLES_TABLE).map_err(|e| e.to_string())?;
+        if title.is_empty() {
+            titles.remove(session).map_err(|e| e.to_string())?;
+        } else {
+            titles
+                .insert(session, title.as_str())
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    w.commit().map_err(|e| e.to_string())
+}
+
+/// What names each captured session: the owner's own `name` when there is one, its first summarized chunk's summary when it has one, else the first
 /// words the user wrote in the live scroll, each cut to one line. This is conversation text; the caller
 /// decides who may see it; `clean` is asked about the whole text before it is cut, and a text it refuses
 /// gives an empty line (cutting first could split a token so that no part of it is recognised).
@@ -785,7 +879,7 @@ pub fn session_openers(
                 let first = scroll
                     .messages
                     .iter()
-                    .find(|m| matches!(m.role, Role::User))
+                    .find(|m| matches!(m.role, Role::User) && !is_host_notice(&m.content))
                     .map(|m| {
                         if clean(&m.content) {
                             snippet(&m.content, 160)
@@ -829,10 +923,34 @@ pub fn session_openers(
         Err(redb::TableError::TableDoesNotExist(_)) => {}
         Err(e) => return Err(e.to_string()),
     }
-    Ok(json!({"sessions": opens.into_iter().map(|(_, id, first)| {
-        let topic = topics.get(&id).map_or("", |t| t.1.as_str()).to_string();
-        json!({"session": id, "topic": topic, "opens_with": first})
-    }).collect::<Vec<_>>()}))
+    let mut names: std::collections::BTreeMap<String, String> = Default::default();
+    match r.open_table(TITLES_TABLE) {
+        Ok(table) => {
+            for entry in table.iter().map_err(|e| e.to_string())? {
+                let (key, value) = entry.map_err(|e| e.to_string())?;
+                if clean(value.value()) {
+                    names.insert(key.value().to_string(), value.value().to_string());
+                }
+            }
+        }
+        Err(redb::TableError::TableDoesNotExist(_)) => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    let mut rows: Vec<serde_json::Value> = opens
+        .into_iter()
+        .map(|(_, id, first)| {
+            let topic = topics.get(&id).map_or("", |t| t.1.as_str());
+            let name = names.remove(&id).unwrap_or_default();
+            json!({"session": id, "name": name, "topic": topic, "opens_with": first})
+        })
+        .collect();
+    // A named session whose live scroll was cleaned up, or is past the cap, keeps its name.
+    rows.extend(
+        names
+            .into_iter()
+            .map(|(id, name)| json!({"session": id, "name": name, "topic": "", "opens_with": ""})),
+    );
+    Ok(json!({"sessions": rows}))
 }
 
 /// One line of text for a list: whitespace collapsed, cut to `max` characters with an ellipsis.
@@ -896,6 +1014,7 @@ pub fn prune_thin_idle_scrolls(
             .open_table(SESSION_META_TABLE)
             .map_err(|e| e.to_string())?;
         let mut injections = w.open_table(INJECTIONS_TABLE).map_err(|e| e.to_string())?;
+        let mut titles = w.open_table(TITLES_TABLE).map_err(|e| e.to_string())?;
         for session in &doomed {
             scrolls
                 .remove(session.as_str())
@@ -911,6 +1030,7 @@ pub fn prune_thin_idle_scrolls(
                 .unwrap_or(0);
             if chunks == 0 {
                 metas.remove(session.as_str()).map_err(|e| e.to_string())?;
+                titles.remove(session.as_str()).map_err(|e| e.to_string())?;
             }
             let prefix = format!("{}:{session}:", session.len());
             let keys: Vec<String> = injections
@@ -1084,15 +1204,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prompt_gate_enforces_100_chars() {
+    fn a_host_notice_recalls_nothing_and_the_persons_words_after_one_do() {
+        let notice = "<task-notification> <summary>Background command finished</summary> </task-notification>";
+        assert!(is_host_notice(notice) && !should_retrieve_for_prompt(notice));
+        assert!(is_host_notice(
+            "<agent-message from=\"a1\">done</agent-message>"
+        ));
+        assert!(!is_host_notice(
+            "<agent-messages> is a tag I want to rename </agent-message>"
+        ));
+        let mine = format!("{notice}\nplease deploy the console now");
+        assert!(!is_host_notice(&mine) && should_retrieve_for_prompt(&mine));
+        assert!(should_retrieve_for_prompt("commit and push the change"));
+        assert!(!should_retrieve_for_prompt("ok, thanks"));
+    }
+
+    #[test]
+    fn prompt_gate_enforces_the_minimum_length() {
+        let least = MIN_PROMPT_CHARS_FOR_RETRIEVAL;
         assert!(!should_retrieve_for_prompt("short prompt"));
-        assert!(!should_retrieve_for_prompt(&"a".repeat(99)));
-        assert!(should_retrieve_for_prompt(&"a".repeat(100)));
+        assert!(!should_retrieve_for_prompt(&"a".repeat(least - 1)));
+        assert!(should_retrieve_for_prompt(&"a".repeat(least)));
         assert!(!should_retrieve_for_prompt(&format!(
             " {} ",
-            "a".repeat(99)
+            "a".repeat(least - 1)
         )));
-        assert!(should_retrieve_for_prompt(&"é".repeat(100)));
+        assert!(should_retrieve_for_prompt(&"é".repeat(least)));
     }
 
     #[test]
@@ -1317,6 +1454,38 @@ mod tests {
             .unwrap();
         assert_eq!(tok["opens_with"], "", "{tok}");
         assert!(!o.to_string().contains("ZZMARK"));
+        // The owner's name is kept beside the evidence: no byte the curator reads changes.
+        let evidence = |db: &Database| {
+            let r = db.begin_read().unwrap();
+            let mut all = Vec::new();
+            for table in [SCROLLS_TABLE, CHUNKS_TABLE, SESSION_META_TABLE] {
+                for row in r.open_table(table).unwrap().iter().unwrap() {
+                    let (k, v) = row.unwrap();
+                    all.push((k.value().to_string(), v.value().to_vec()));
+                }
+            }
+            all
+        };
+        let before = evidence(&db);
+        set_session_title(&db, "cc_chunked", "  Pier   plans ").unwrap();
+        assert_eq!(evidence(&db), before);
+        let name = |id: &str| {
+            let o = session_openers(&db, 10, &|_| true).unwrap();
+            let row = o["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["session"] == id)
+                .cloned();
+            row.unwrap()["name"].as_str().unwrap().to_string()
+        };
+        assert_eq!(name("cc_chunked"), "Pier plans");
+        assert_eq!(name("cc_long"), "");
+        set_session_title(&db, "cc_chunked", "").unwrap();
+        assert_eq!(name("cc_chunked"), "");
+        assert!(set_session_title(&db, "cc_nobody", "x").is_err());
+        assert!(set_session_title(&db, "cc_long", &"x".repeat(121)).is_err());
+        assert!(session_title("a\u{7}b").is_err());
         // The overview stays text-free and counts each session's chunks by state.
         let all = evidence_overview(&db, 10, 10).unwrap();
         assert!(!all.to_string().contains("words 3"));

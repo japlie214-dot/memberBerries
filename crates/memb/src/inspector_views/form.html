@@ -1,0 +1,30 @@
+{% import "memb::ui" as ui %}
+{% set def = definition %}
+{% macro line(name, accepts, required, what="", value=none) %}<li><div class="q"><b>{{ name }}</b>{% if not required %}<small>optional</small>{% endif %}</div><div class="a"><span>{{ accepts }}</span>{% if value is not none %}<span>otherwise {{ value }}</span>{% endif %}</div>{% if what %}<p>{{ what }}</p>{% endif %}{{ caller() if caller else "" }}</li>{% endmacro %}
+<article data-form-row="{{ name }}"><header><a class="back" href="#/forms">{{ ui.icon("back") }}Forms</a><h1>{{ ui.berry(name) }}{{ name }}</h1>
+{% if def.instruction %}<p class="lead">{{ def.instruction }}</p>{% endif %}
+<p class="meta"><span>version {{ version }}</span><span>{{ "built in" if builtin else "custom" }}</span>{% if retired %}<span class="st pending">retired, takes no new memories</span>{% endif %}</p></header>
+
+<section class="sheet" aria-label="What to fill in"><ol>
+{{ line("Title", "one line, up to %s bytes"|format(def.title.max_bytes), true) }}
+{{ line("Description", "text, up to %s bytes"|format(def.desc.max_bytes), def.desc.mode == "required") }}
+{% for f in fields %}{% call line(f.name|replace("_", " ")|capitalize, f.accepts, f.required, f.description or "", f.default) %}{% if f["values"] %}<p class="picks">{% for v in f["values"] %}<span>{{ v }}</span>{% endfor %}</p>{% endif %}{% endcall %}{% endfor %}
+{{ line("Other properties", "any name and value" if def.extra_properties == "allow" else "none, only the fields above", def.extra_properties != "allow") }}
+</ol></section>
+
+<h2>What it is tied to</h2>
+{% if ties or incoming %}<ul class="ties">
+{% for t in ties %}<li><span class="end">{{ ui.berry(name) }}{{ name }}</span><span class="stem {{ t.dir }}"><em>{{ t.label }}</em></span><span class="end">{% for x in t.targets %}<a href="#/forms/{{ x }}">{{ ui.berry(x) }}{{ x }}</a>{% endfor %}</span><span class="many">{{ t.many }}</span>{% if t.description or t.free %}<p>{{ t.description }}{% if t.free %}{% if t.description %}. {% endif %}An agent may name this edge differently{% endif %}</p>{% endif %}</li>{% endfor %}
+{% for t in incoming %}<li><span class="end"><a href="#/forms/{{ t.form }}">{{ ui.berry(t.form) }}{{ t.form }}</a></span><span class="stem {{ t.dir }}"><em>{{ t.label }}</em></span><span class="end">{{ ui.berry(name) }}{{ name }}</span><span class="many">from others</span></li>{% endfor %}
+</ul>{% else %}<p class="empty">Nothing. Each one stands on its own.</p>{% endif %}
+
+<h2>Rules</h2>
+<ul class="plain wide">
+<li>{% if def.supersedable %}A newer memory can replace an older one{% else %}It cannot be replaced by a newer one, only updated{% endif %}</li>
+<li>{% if def.retract == "builtin" %}Withdrawing one that others depend on needs an explicit choice for them{% else %}It cannot be withdrawn while other memories point at it, unless that is forced{% endif %}</li>
+<li>A description over {{ def.hygiene.warn_desc_bytes }} bytes gets a warning{% if def.hygiene.dump_heuristics %}, and so does text that looks like a raw dump{% endif %}</li>
+</ul>
+
+<h2>Where it is used</h2>
+<ul class="plain wide">{% for p in pockets %}<li><a href="#/graph/{{ p.pocket }}">{{ p.pocket }}</a>{% if p.state and p.state != "on" %}<em>{{ p.state }}</em>{% endif %}{% if p.nodes is defined and p.nodes is not none %}<small>{{ p.nodes }} memories</small>{% endif %}</li>{% else %}<li>In no pocket yet</li>{% endfor %}</ul>
+<details id="f-raw"><summary>Stored definition</summary>{{ ui.rows(rows) }}</details></article>

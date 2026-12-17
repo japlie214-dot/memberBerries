@@ -255,6 +255,25 @@ impl Registry {
         Ok(out)
     }
 
+    /// Every form with its definition, in the order of `list`.
+    pub fn all(&self) -> Result<Vec<StoredForm>, String> {
+        let mut out: Vec<StoredForm> = builtin_forms().iter().map(builtin_entry).collect();
+        let names: Vec<String> = self
+            .list()?
+            .into_iter()
+            .filter(|f| !f.builtin)
+            .map(|f| f.name)
+            .collect();
+        let stored = self.read(|db| {
+            names
+                .iter()
+                .filter_map(|n| load(db, n, None).transpose())
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        out.extend(stored.unwrap_or_default());
+        Ok(out)
+    }
+
     /// A form at its latest version.
     pub fn get(&self, name: &str) -> Result<Option<StoredForm>, String> {
         if let Some(def) = builtin_form(name) {

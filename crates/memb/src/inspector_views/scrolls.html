@@ -1,0 +1,12 @@
+{% import "memb::ui" as ui %}
+<header><h1>Scrolls</h1><p>{{ totals.chunks }} chunks from {{ waiting|length + done|length }} sessions</p></header>
+<dl class="ripeness">
+<div data-tip="Captured, not yet queued for the curator"><dt><span class="bead waiting"><i></i></span>Waiting</dt><dd>{{ totals.waiting }}</dd></div>
+<div data-tip="Queued for the curator"><dt><span class="bead staged"><i></i></span>Staged</dt><dd>{{ totals.staged }}</dd></div>
+<div data-tip="Read and judged by the curator"><dt><span class="bead curated"><i></i></span>Curated</dt><dd>{{ totals.curated }}</dd></div>
+</dl>
+{% if why %}<p class="aside">Titles are not shown: {{ why }}</p>{% endif %}
+{% if not waiting and not done %}<p class="empty">No captured sessions yet. Capture starts once the hooks are installed.</p>{% else %}
+<details open id="s-waiting"><summary>Waiting for the curator <small>{{ waiting|length }}</small></summary><ul class="rows">{% for s in waiting %}{{ ui.session(s) }}{% else %}<li class="empty">Every captured scroll has been judged.</li>{% endfor %}</ul></details>
+<details open id="s-done"><summary>Consumed <small>{{ done|length }}</small></summary><ul class="rows">{% for s in done %}{{ ui.session(s) }}{% else %}<li class="empty">No scroll has been judged yet.</li>{% endfor %}</ul></details>
+{% endif %}

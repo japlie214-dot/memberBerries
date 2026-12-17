@@ -1588,12 +1588,13 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
 pub const UNINSTALL_USAGE: &str = "Usage: memb uninstall [--yes] [--also-env] [--data-dir-too]   (without --yes it only lists what would be removed)";
 
 /// The files and folders memb itself creates in a data folder.
-const OWN_ENTRIES: [&str; 12] = [
+const OWN_ENTRIES: [&str; 13] = [
     "memory.redb",
     "config.toml",
     "config.toml.tmp",
     "kb.version",
     "store.lock",
+    "store.queue",
     MARKER,
     STARTED,
     LOCK,

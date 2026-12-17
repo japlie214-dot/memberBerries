@@ -331,6 +331,11 @@ pub fn write_obsidian_mirror(nodes: &BTreeMap<u64, Node>, dir: &Path) -> Result<
     for node in nodes.values().filter(|n| n.status == NodeStatus::Active) {
         let form = node.form.name();
         let path = dir.join(format!("{form}-{}.md", node.id));
+        // Keys in alphabetical order, so a page of the mirror changes only when its node does.
+        let mut node = node.clone();
+        node.properties
+            .values_mut()
+            .for_each(serde_json::Value::sort_all_objects);
         let properties = serde_json::to_string(&node.properties).map_err(|e| e.to_string())?;
         // JSON values are valid YAML scalars/collections and escape newlines.
         let title = serde_json::to_string(&node.title).map_err(|e| e.to_string())?;

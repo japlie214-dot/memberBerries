@@ -1,0 +1,8 @@
+{% import "memb::ui" as ui %}
+<dl>
+<div><dt>Daemon</dt><dd class="{{ 'ok' if daemon.running == true else 'bad' if daemon.running == false else 'warn' }}">{{ "running" if daemon.running == true else "not running" if daemon.running == false else "unknown" }}</dd></div>
+<div><dt>Curation</dt><dd class="{{ 'ok' if daemon.curation else 'warn' }}">{% if not daemon.curation %}off{% elif daemon.last_curation_ms %}{{ ui.time(daemon.last_curation_ms) }}{% else %}on{% endif %}</dd></div>
+<div><dt>Auto-apply</dt><dd class="{{ 'ok' if curator.auto_apply and not curator.auto_apply_paused else 'warn' }}">{% if not curator.auto_apply %}off{% elif curator.auto_apply_paused %}paused{% elif curator.max_auto_edits == 0 %}on, no limit{% else %}on, up to {{ curator.max_auto_edits }}{% endif %}</dd></div>
+<div><dt>Routine</dt><dd>{{ daemon.routine }}</dd></div>
+<div><dt>Version</dt><dd>{{ version }}</dd></div>
+</dl>

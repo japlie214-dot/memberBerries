@@ -1,0 +1,25 @@
+{% macro icon(name) %}<svg class="icon" aria-hidden="true"><use href="#i-{{ name }}"/></svg>{% endmacro %}
+
+{% macro time(ms, kind="ago") %}{% if ms %}<time data-ms="{{ ms }}" data-kind="{{ kind }}"></time>{% else %}never{% endif %}{% endmacro %}
+
+{% macro berry(form) %}<svg class="berry" data-form="{{ form }}" aria-hidden="true"><use href="#i-berry"/></svg>{% endmacro %}
+
+{% macro node(id, text="", pocket="memory") %}<a class="nodelink" href="#/graph/{{ pocket }}/{{ id }}">{% if text %}{{ text }}{% else %}Node {{ id }}{% endif %}</a>{% endmacro %}
+
+{% macro bead(c, session, current="") %}<a class="bead {{ c.state }}" href="#/scrolls/{{ session }}/{{ c.chunk }}"{% if c.chunk == current %} aria-current="true"{% endif %} aria-label="Chunk {{ c.index }}, {{ c.state }}" data-tip="Chunk {{ c.index }}, {{ c.state }}" data-sub="{{ c.messages }} messages{% if c.summarized %}, summarized{% endif %}{% if c.explicit_signal %}, explicit request{% endif %}" data-sub-ms="{{ c.created_ms }}"><i></i></a>{% endmacro %}
+
+{% macro rows(list) %}<dl class="tree">{% for r in list %}<div class="d{{ r.depth }}"><dt>{{ r.key }}</dt><dd>{{ r.text }}</dd></div>{% endfor %}</dl>{% endmacro %}
+
+{% macro diff(list) %}<div class="diff" role="table" aria-label="Before and after"><div class="diffrow head" role="row"><span role="columnheader">Field</span><span role="columnheader">Before</span><span role="columnheader">After</span></div>{% for r in list %}<div class="diffrow{% if r.changed %} changed{% endif %}" role="row"><span role="rowheader">{{ r.field }}</span><div role="cell">{{ r.before or "empty" }}</div><div role="cell">{{ r.after or "empty" }}</div></div>{% endfor %}</div>{% endmacro %}
+
+{% macro command(text) %}<button type="button" class="command" data-copy="{{ text }}"><code>{{ text }}</code><span>Copy</span></button>{% endmacro %}
+
+{% macro client(cli) %}{% if cli == "cc" %}Claude Code{% elif cli == "codex" %}Codex{% elif cli == "opencode" %}OpenCode{% else %}{{ cli }}{% endif %}{% endmacro %}
+
+{% macro pager(session, earlier, later) %}<nav class="pager" aria-label="Pages">{% if earlier %}<a class="button" rel="prev" href="#/scrolls/{{ session }}/{{ earlier.chunk or 'open' }}/{{ earlier.offset }}">{{ icon("back") }}{{ earlier.text }}</a>{% endif %}{% if later %}<a class="button" rel="next" href="#/scrolls/{{ session }}/{{ later.chunk or 'open' }}/{{ later.offset }}">{{ later.text }}{{ icon("next") }}</a>{% endif %}</nav>{% endmacro %}
+
+{% macro session(s) %}<li class="row" data-session="{{ s.session }}">
+<a class="rowlink" href="#/scrolls/{{ s.session }}"><strong{% if not s.title %} class="dim"{% endif %}>{{ s.title or "Untitled session" }}</strong>
+<span class="meta"><span>{{ client(s.cli) }}</span><span>{{ time(s.last_active_ms) }}</span>{% if s.first %}<span>from {{ time(s.first, "day") }}</span>{% endif %}<span>{{ s.open_messages }} open</span></span></a>
+<div class="beads">{% for c in s.beads %}{{ bead(c, s.session) }}{% endfor %}{% if s.chunks > s.beads|length %}<small>{{ s.chunks - s.beads|length }} older</small>{% endif %}</div>
+</li>{% endmacro %}

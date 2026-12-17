@@ -2,8 +2,6 @@ use crate::switches::Switches;
 use memb_store::{check_pocket_id, Store, MEMORY_POCKET};
 use serde_json::Value;
 
-pub const HTML: &str = include_str!("viewer.html");
-
 /// The whole graph of one pocket: the Memory Pocket by default, or `pocket=<id>`; `retired=1` adds
 /// the superseded and retracted nodes. A pocket the owner switched off is not opened.
 pub fn graph(store: &Store, sw: &Switches, args: &Value) -> Result<Value, String> {
@@ -398,6 +396,39 @@ pub fn scroll_titles(store: &Store, args: &Value) -> Result<Value, String> {
             memb_scroll::session_openers(db, 100, &|t| memb_core::reject_secrets(t).is_ok())
         })
         .map_err(|_| "Cannot read the local store.".to_string())
+}
+
+/// The owner's name for a session, checked and, with `apply`, stored: the name it has now and the
+/// one it gets, both empty when it goes by its own words. Behind the same gate as the titles.
+pub fn name_scroll(
+    store: &Store,
+    session: &str,
+    title: &str,
+    apply: bool,
+) -> Result<(String, String), String> {
+    scroll_gate(
+        crate::capture_enabled(),
+        memb_scroll::is_memory_disabled(None, &[]),
+    )?;
+    let to = memb_scroll::session_title(title)?;
+    memb_core::reject_secrets(&to)
+        .map_err(|_| "the title looks like it holds a credential".to_string())?;
+    if !store.with_db(|db| memb_scroll::session_exists(db, session))? {
+        return Err("no such session".into());
+    }
+    let titles = scroll_titles(store, &serde_json::json!({}))?;
+    let from = titles["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|t| t["session"] == session)
+        .and_then(|t| t["name"].as_str())
+        .unwrap_or("")
+        .to_string();
+    if apply {
+        store.with_db(|db| memb_scroll::set_session_title(db, session, &to))?;
+    }
+    Ok((from, to))
 }
 
 /// One session's live scroll (0.51.0): its client, state and the messages still open, a page at a

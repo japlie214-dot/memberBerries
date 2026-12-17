@@ -163,6 +163,12 @@ Open `daemon.log` directly from the memberBerries data folder to read the latest
 
 The log contains UTC timestamps, success counts and fixed failure reasons, not paths, keys or captured text. Idle checks and `routine run-now` do not write to it. The console still reports outcomes if a log file cannot be written. If either log path is blocked by a link, folder or oversized file, move that entry aside to resume file logging.
 
+## Hook activity
+
+Open `hooks.log` in the data folder to see which prompt and stop hooks ran. Each line records Unix time (UTC), host, event, outcome, stage, elapsed milliseconds, and counts for messages captured and nodes matched and injected. A failure names its stage without including paths, session IDs, prompts, replies, node contents, or credentials.
+
+`hooks.log.1` holds the previous batch. The two files are capped at 256 KiB each. Concurrent hooks may skip a log write rather than wait. Hooks disabled by environment switches do not write activity; a capture switch in `config.toml` can be reported as `capture-disabled` when the data folder already exists. Logging does not change hook stdout or exit status.
+
 ## When a tool call fails
 
 A tool reply that says an error never quotes anything: no path, no node text, no query. It names the kind of failure in a fixed sentence. For a failure of the machine or the store, the technical text (which may contain a path) goes to `memb.log` in the data folder instead, and `memb doctor` has an `error log` line that says where it is and what the last failures were.

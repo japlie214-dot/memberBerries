@@ -1016,6 +1016,15 @@ pub fn run_curate(
             let (applied, held) = auto_apply(store, cfg, &ids, now, notice)?;
             summary.auto_applied = applied;
             summary.held_for_review = held;
+            // The next prompt may need what was just learned, and a hook never embeds a node.
+            if !summary.auto_applied.is_empty()
+                && !memb_rag::complete_index(store, std::time::Duration::from_secs(120))
+            {
+                let _ = writeln!(
+                    notice,
+                    "memb: the search index is not complete yet; new nodes are found by keywords until it is"
+                );
+            }
         }
     }
     Ok(summary)

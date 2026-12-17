@@ -46,7 +46,7 @@ pub fn tool_list() -> Vec<Value> {
             "description":"Read this run's evidence packets: for each packet why it was built, how many distinct sessions back it, a conflict hint, the existing nodes its chunks are linked to (id, form, title, description, similarity) and a summary of each chunk. With `index` you get one packet. Start here.",
             "inputSchema":{"type":"object","properties":{"index":{"type":"integer","minimum":1}},"additionalProperties":false}}),
         json!({"name":"scroll_chunk_read",
-            "description":"Read the original conversation of one chunk of this run, a page at a time (offset, limit 1 to 50 messages). Use it when a summary is not enough to judge whether something is durable, who said it, or whether it was corrected later.",
+            "description":"Read the original conversation of one chunk of this run, a page at a time (offset, limit 1 to 50 messages; a page also ends when it is full). `next_offset` says where the rest begins: read on until it is null, the last messages often correct the first. Use it when a summary is not enough to judge whether something is durable, who said it, or whether it was corrected later.",
             "inputSchema":{"type":"object","properties":{"chunk_id":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["chunk_id"],"additionalProperties":false}}),
         json!({"name":"search",
             "description":"Search the graph (hybrid keyword and meaning search, ranked by relevance only). Use it to find the topic a new fact belongs under, the fact a claim is about, and anything that already says what you are about to propose.",
@@ -106,6 +106,51 @@ const TOOLS: [&str; 12] = [
     "finish",
 ];
 
+/// The most a page of conversation holds. An agent host cuts a longer reply (opencode at about 50
+/// KB, and it then shows none of it), and the agent would judge a chunk it has hardly read.
+const PAGE_BYTES: usize = 36_000;
+
+/// Cuts one read of a chunk to a page that arrives whole: the person's words are kept longest,
+/// the agent's replies shorter, the host's own notices to a line; then as many messages as fit.
+/// Says where the rest begins.
+fn fit_page(chunk: &mut Value, offset: usize) {
+    let total = chunk["total_messages"].as_u64().unwrap_or(0) as usize;
+    let mut kept = Vec::new();
+    let mut used = 0;
+    for mut m in chunk["messages"]
+        .as_array_mut()
+        .map(std::mem::take)
+        .unwrap_or_default()
+    {
+        let text = m["content"].as_str().unwrap_or("");
+        let most = if memb_scroll::is_host_notice(text) {
+            300
+        } else if m["role"] == "user" {
+            6_000
+        } else {
+            2_500
+        };
+        let length = text.chars().count();
+        if length > most {
+            let cut: String = text.chars().take(most).collect();
+            m["content"] = json!(format!("{cut} [{} more characters]", length - most));
+        }
+        let size = m.to_string().len();
+        if !kept.is_empty() && used + size > PAGE_BYTES {
+            break;
+        }
+        used += size;
+        kept.push(m);
+    }
+    let next = offset + kept.len();
+    chunk["messages"] = Value::Array(kept);
+    chunk["next_offset"] = if next < total {
+        json!(next)
+    } else {
+        Value::Null
+    };
+}
+
 struct Curator {
     root: PathBuf,
     store: Store,
@@ -162,6 +207,14 @@ fn lead_words(title: &str) -> Vec<String> {
         .filter(|w| w.chars().count() >= 4 && !COMMON_WORDS.contains(w))
         .take(2)
         .map(str::to_owned)
+        .collect()
+}
+
+/// Letters and digits only, in lowercase: "Kanban Board" and "kanbanBoard" are the same name.
+fn squashed(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
         .collect()
 }
 
@@ -336,7 +389,9 @@ impl Curator {
                 "the chunk holds something that looks like a credential; it is not shown".into(),
             );
         }
-        Ok((marked(text), json!({})))
+        let mut view = serde_json::to_value(&data).map_err(|_| "unable to read the chunk")?;
+        fit_page(&mut view, offset);
+        Ok((marked(json!({"chunk": view}).to_string()), json!({})))
     }
 
     fn neighbors(&self, id: u64) -> Reply {
@@ -582,32 +637,60 @@ impl Curator {
                 // The first two words of the new title name its subject: a fact whose title holds
                 // both is probably what this is a detail of.
                 let lead = lead_words(&title.to_lowercase());
-                let best = nodes
-                    .values()
-                    .filter(|n| {
-                        n.status == NodeStatus::Active
-                            && n.form == Form::Fact
-                            && !p.acknowledged.contains(&n.id)
-                    })
+                // Unless those words name the whole project: a topic is called that, or several
+                // facts open with them. Every fact of the project would then look like a detail of
+                // every other one ("Pier Console ..."), and the agent ends up filing rules as
+                // claims under whichever fact was named.
+                let joined = lead.concat();
+                let facts = || {
+                    nodes
+                        .values()
+                        .filter(|n| n.status == NodeStatus::Active && n.form == Form::Fact)
+                };
+                let holds_lead = |n: &Node| {
+                    let theirs = words_of(&n.title.to_lowercase());
+                    lead.iter().all(|w| theirs.contains(w))
+                };
+                let names_project = lead.len() == 2
+                    && (facts().filter(|n| holds_lead(n)).count() > 1
+                        || nodes.values().any(|n| {
+                            n.status == NodeStatus::Active
+                                && n.form == Form::Topic
+                                && squashed(&n.title).contains(&joined)
+                        }));
+                let mut close: Vec<(usize, &Node)> = facts()
+                    .filter(|n| !p.acknowledged.contains(&n.id))
                     .filter_map(|n| {
                         let theirs = words_of(&n.title.to_lowercase());
                         if theirs.len() < 3 {
                             return None;
                         }
                         let shared = theirs.intersection(&have).count();
-                        let same_subject =
-                            lead.len() == 2 && lead.iter().all(|w| theirs.contains(w));
+                        let same_subject = lead.len() == 2 && !names_project && holds_lead(n);
                         (shared * 10 >= theirs.len() * 7 || same_subject)
                             .then_some((shared * 1000 / theirs.len(), n))
                     })
-                    .max_by_key(|(share, n)| (*share, std::cmp::Reverse(n.id)));
-                if let Some((_, n)) = best {
+                    .collect();
+                close.sort_by_key(|(share, n)| (std::cmp::Reverse(*share), n.id));
+                close.truncate(5);
+                if let Some((_, n)) = close.first() {
+                    // Every close fact is named at once, so one answer settles it.
+                    let also: String = close[1..]
+                        .iter()
+                        .map(|(_, n)| format!(", {} ({})", n.id, clip(&n.title, 60)))
+                        .collect();
+                    let also = if also.is_empty() {
+                        also
+                    } else {
+                        format!(" Also close: {}.", &also[2..])
+                    };
+                    let ids: Vec<String> = close.iter().map(|(_, n)| n.id.to_string()).collect();
                     return Err(format!(
-                        "this reads like a detail of fact {} ({}): if it is a reason, exception or constraint on it, propose CLAIM_ADD with parents [{}]; if it is a separate fact, add acknowledge_similar:[{}]",
+                        "this reads like a detail of fact {} ({}): if it only means something together with that fact (a reason, exception or constraint on it), propose CLAIM_ADD with parents [{}]; if it is true and useful on its own, it is a separate fact: propose it again with acknowledge_similar:[{}].{also}",
                         n.id,
                         clip(&n.title, 80),
                         n.id,
-                        n.id
+                        ids.join(", ")
                     ));
                 }
                 Ok(())
@@ -1047,4 +1130,34 @@ pub fn serve() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_page_of_conversation_always_arrives_whole_and_says_where_the_rest_begins() {
+        use super::{fit_page, PAGE_BYTES};
+        use serde_json::json;
+        let messages: Vec<_> = (0..50)
+            .map(|i| {
+                let role = if i % 2 == 0 { "user" } else { "assistant" };
+                json!({"role": role, "content": format!("{i} {}", "word ".repeat(900))})
+            })
+            .collect();
+        let mut page = json!({"total_messages": 90, "messages": messages});
+        fit_page(&mut page, 0);
+        let n = page["messages"].as_array().unwrap().len();
+        assert!(n > 5 && n < 50, "{n}");
+        assert!(page.to_string().len() < PAGE_BYTES + 1_000);
+        assert_eq!(page["next_offset"], n);
+        assert!(page["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .ends_with("more characters]"));
+        // The last page ends the chunk.
+        let mut last =
+            json!({"total_messages": 90, "messages": [{"role": "user", "content": "x"}]});
+        fit_page(&mut last, 89);
+        assert!(last["next_offset"].is_null());
+    }
 }

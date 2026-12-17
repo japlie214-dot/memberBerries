@@ -1,0 +1,3 @@
+<header><h1>Health</h1><p>{% if fail %}{{ fail }} failing{% if warn %}, {{ warn }} to look at{% endif %}{% elif warn %}{{ warn }} to look at, nothing failing{% else %}Every check passes{% endif %}</p></header>
+<ul class="checks">{% for c in checks %}<li><span class="state {{ c.status }}">{{ {"ok": "Good", "info": "Info", "warn": "Look", "fail": "Failing"}[c.status] }}</span><b>{{ c.name }}</b><p>{{ c.detail }}</p></li>{% endfor %}</ul>
+<p class="aside">The same checks as <code>memb doctor</code>, with every folder name left out</p>

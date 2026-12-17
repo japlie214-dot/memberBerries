@@ -43,3 +43,17 @@ When `memb daemon` runs, the inspector runs with it: on `http://127.0.0.1:7741/`
 **Since 0.52.4:** the sections are tabs (Graph, Forms, Pulse, Activity, Curator, Scrolls, History, Checks, Settings, Health), the last one is remembered in this browser. The private address is needed once: opening it stores the key in this browser, and the plain address connects after that; without a key the page says so. **Scrolls** is a table of every captured session (up to 100): what it is about, client, first captured, last active, open messages, chunks and Read scroll, in two groups, waiting for the curator and consumed. The opening lines come from `/api/scrolltitles` (key, capture on, credential-looking text left out). The key is kept in this browser's local storage for this address only; a refused key is forgotten.
 
 **Since 0.52.5 the page needs no key to read** (`web.require_key`, default false; `memb config set web.require_key true` brings the key back for reads). Changes, which are the settings, the switches and the daemon restart, still need the private address from `memb web url`, opened once in a browser. Anyone who can reach the port on this machine can read the page while the key is off.
+
+## The rebuilt page
+
+The page is rendered on the server with Laravel views (`crates/memb/src/inspector.rs`, views in `inspector_views/`). It replaces the single page described above; everything that page did is still there.
+
+- **Addresses.** Every screen has its own: `#/graph/<pocket>/<node>`, `#/scrolls/<session>/<chunk>/<offset>`, `#/curator/proposal/<id>`, `#/history/<node>/<revision>`. Back and Forward work. The key leaves the address bar once it is stored.
+- **Graph.** One berry per node and one drupelet per connection, up to 24. The wheel zooms without Ctrl.
+- **Ripeness.** A chunk is a green ring while it waits, half coloured once staged and dark once curated.
+- **Scrolls.** A session reads from its first chunk to its open messages with Earlier and Later, 20 messages a page. **Edit title** gives a session a name of your own (one line, up to 120 characters, refused when it looks like a credential). It is stored beside the conversation in its own table and shown only in the Inspector: the messages, chunks and summaries the curator reads are not touched. *Use the automatic title* takes the name away.
+- **Show retired.** Off by default; your choice is remembered in this browser. It draws memories that were superseded or retracted as hollow berries: they are kept but never recalled.
+- **Logs.** `hooks.log`, `daemon.log` and `memb.log` as one list, newest first, by source or problems only, with every path taken out.
+- **Access.** Fragments come from `/ui/<screen>` under the same Host, Origin and key rules as `/api/`. Changes are still keyed POSTs that are previewed and then confirmed.
+
+To look at it with invented data: `cargo run -p memb --example inspector_seed -- <empty folder>`, then `memb web --port <port>` with `MEMB_DATA_DIR` set to that folder.

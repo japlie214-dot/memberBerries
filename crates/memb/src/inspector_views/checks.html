@@ -1,0 +1,9 @@
+{% import "memb::ui" as ui %}
+<header><h1>Checks</h1><p>The graph rules, the embedding model and the curator's report</p></header>
+<section><h2>Graph rules</h2>
+{% if graph.issues %}<p class="verdict bad">{{ graph.issues|length }} broken rules in {{ graph.checked }} active memories</p>
+<ul class="plain wide">{% for i in graph.issues[:50] %}<li>{{ ui.node(i.id) }} <em>{{ i.form }}</em> {{ i.rule }}</li>{% endfor %}</ul>
+{% else %}<p class="verdict ok">{{ graph.checked }} active memories checked, no rule broken</p>{% endif %}
+<button type="button" data-reload>Run the check again</button></section>
+<section><h2>Embedding model</h2><p class="verdict {{ 'ok' if models.ready else 'warn' }}">{{ "A model is ready" if models.ready else "No model is ready" }}</p><pre tabindex="0">{{ models.lines|join("\n") }}</pre></section>
+<section><h2>Curator report</h2><nav class="filter" aria-label="Report period">{% for v, t in [["1d", "Last day"], ["7d", "Last 7 days"], ["30d", "Last 30 days"]] %}<a href="#/checks?since={{ v }}"{% if since == v %} aria-current="true"{% endif %}>{{ t }}</a>{% endfor %}</nav><pre tabindex="0" data-times>{{ report }}</pre></section>

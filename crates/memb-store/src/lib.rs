@@ -105,7 +105,15 @@ fn stored_node_value(node: &Node) -> Result<serde_json::Value, String> {
 }
 
 fn stored_node(node: &Node) -> Result<Vec<u8>, String> {
-    serde_json::to_vec(&stored_node_value(node)?).map_err(|e| e.to_string())
+    sorted_bytes(stored_node_value(node)?)
+}
+
+/// JSON with its keys in alphabetical order, whatever order a caller gave them in: the web
+/// framework turns on serde_json's `preserve_order` for the whole program, and the same node must
+/// still be the same bytes.
+fn sorted_bytes(mut value: serde_json::Value) -> Result<Vec<u8>, String> {
+    value.sort_all_objects();
+    serde_json::to_vec(&value).map_err(|e| e.to_string())
 }
 
 fn stored_rev(rev: &Revision) -> Result<Vec<u8>, String> {
@@ -117,7 +125,7 @@ fn stored_rev(rev: &Revision) -> Result<Vec<u8>, String> {
             }
         }
     }
-    serde_json::to_vec(&value).map_err(|e| e.to_string())
+    sorted_bytes(value)
 }
 
 /// One thing `Store::graph_check` found: the node, its form and the rule it breaks (a fixed
@@ -173,23 +181,52 @@ impl Drop for OsLockGuard {
     }
 }
 
+/// The lock every store call takes, for at most three seconds of waiting.
+///
+/// A waiter can only look now and then, so a process that makes one call after another could let
+/// go and take the lock again before anyone looked, and starve the others until they gave up.
+/// `store.queue` prevents that: whoever holds it is next, and a process that just finished must
+/// take it like everyone else. It is let go once the store lock is held. It only orders the
+/// waiters. `store.lock` alone protects the store, so an older memb that does not know the queue
+/// stays safe beside this one, and a queue that cannot be used is passed over.
 fn acquire_os_lock(root: &Path) -> Result<OsLockGuard, String> {
     fs::create_dir_all(root).map_err(|e| format!("create data dir: {e}"))?;
+    let open = |path: &Path| {
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)
+    };
     let lock_path = root.join("store.lock");
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&lock_path)
-        .map_err(|e| format!("open lock file {}: {e}", lock_path.display()))?;
+    let file =
+        open(&lock_path).map_err(|e| format!("open lock file {}: {e}", lock_path.display()))?;
 
     let deadline = Instant::now() + Duration::from_secs(3);
+    let mut next = None;
+    if let Ok(queue) = open(&root.join("store.queue")) {
+        loop {
+            match queue.try_lock() {
+                Ok(()) => {
+                    next = Some(OsLockGuard { file: queue });
+                    break;
+                }
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                // Out of time, or no locking here: one last look at the store lock itself.
+                Err(_) => break,
+            }
+        }
+    }
+    // Only the one that is next looks often.
+    let pause = Duration::from_millis(if next.is_some() { 3 } else { 25 });
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(OsLockGuard { file }),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(25));
+                std::thread::sleep(pause);
             }
             Err(TryLockError::WouldBlock) => {
                 return Err(format!(
@@ -380,12 +417,29 @@ impl Store {
         self.root.join("memory.redb")
     }
 
+    /// Whether the store already has its tables and the migration marker, so that opening it has
+    /// nothing to write.
+    fn is_initialized(db: &Database) -> bool {
+        let Ok(r) = db.begin_read() else { return false };
+        let Ok(meta) = r.open_table(META_TABLE) else {
+            return false;
+        };
+        r.open_table(NODES_TABLE).is_ok()
+            && r.open_table(REVISIONS_TABLE).is_ok()
+            && matches!(meta.get("migrated_v1_to_v2"), Ok(Some(_)))
+    }
+
     /// Fail-closed atomic migration from `projects_v1` -> `notes_v2`.
     /// - Reads legacy `next` field (with `next_id` alias).
     /// - Aborts the entire transaction (never setting `migrated_v1_to_v2`) if ANY project fails to deserialize
     ///   or if any migrated node count mismatches the legacy count.
     /// - Keeps `projects_v1` intact as a read-only backup.
     fn init_and_migrate_locked(db: &Database) -> Result<(), String> {
+        // Every session, hook and command opens the store: a write each time would keep the
+        // others waiting for a disk flush that changes nothing.
+        if Self::is_initialized(db) {
+            return Ok(());
+        }
         let w = db.begin_write().map_err(|e| e.to_string())?;
         {
             let mut nodes = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
@@ -2394,6 +2448,45 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A process that makes one call after another must not keep the others out: the first
+    /// waiter holds the queue, so the busy one has to line up behind it.
+    #[test]
+    fn a_busy_caller_lines_up_behind_whoever_waits() {
+        let dir = temp_dir("queue");
+        drop(Store::open(&dir).unwrap());
+        let held = acquire_os_lock(&dir).unwrap();
+        let root = dir.clone();
+        let waiter = std::thread::spawn(move || {
+            let got = acquire_os_lock(&root).is_ok();
+            (got, Instant::now())
+        });
+        let queue = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.join("store.queue"))
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(2);
+        while queue.try_lock().is_ok() {
+            queue.unlock().unwrap();
+            assert!(Instant::now() < end, "the waiter never took the queue");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(held);
+        // The busy caller asks again at once, and still comes second.
+        let again = acquire_os_lock(&dir).unwrap();
+        let second = Instant::now();
+        let (got, first) = waiter.join().unwrap();
+        assert!(got && first <= second);
+        drop(again);
+
+        // An entry in the queue's place that cannot be locked never blocks the store.
+        drop(queue);
+        fs::remove_file(dir.join("store.queue")).unwrap();
+        fs::create_dir(dir.join("store.queue")).unwrap();
+        drop(acquire_os_lock(&dir).unwrap());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn revisions_list_newest_first_filter_by_node_and_respect_the_limit() {
         let dir = temp_dir("revlist");
@@ -3010,6 +3103,24 @@ mod tests {
             raw.contains("\"pocket\":\"memory\"") && raw.contains("\"form_version\":1"),
             "{raw}"
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_stored_node_has_its_keys_in_order_whatever_order_they_came_in() {
+        let dir = temp_dir("key_order");
+        let store = Store::open(&dir).unwrap();
+        let draft = Draft {
+            title: "Order".into(),
+            desc: "Keys".into(),
+            form: Form::Topic,
+            edges: vec![],
+            properties: BTreeMap::from([("p".to_string(), json!({"z": 1, "a": {"y": 1, "b": 2}}))]),
+        };
+        let node = store.remember(draft).unwrap();
+        let text = String::from_utf8(stored_node(&node).unwrap()).unwrap();
+        assert!(text.contains(r#""p":{"a":{"b":2,"y":1},"z":1}"#), "{text}");
+        assert!(text.starts_with(r#"{"created_at_ms""#), "{text}");
         fs::remove_dir_all(dir).unwrap();
     }
 

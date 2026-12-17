@@ -1,0 +1,4 @@
+<ul class="pockets" aria-label="Pockets">
+{% for p in pockets %}<li><a href="#/graph/{{ p.id }}" data-pocket="{{ p.id }}" data-state="{{ p.state }}" data-why="{{ p.off_reason|default('') or '' }}"><span>{{ p.title or p.id }}</span><small>{% if p.active is defined and p.active is not none %}{{ p.active }}{% else %}{{ p.state }}{% endif %}</small></a></li>{% endfor %}
+</ul>
+{% if trashed is defined and trashed %}<p class="trashed">{{ trashed }} in the trash</p>{% endif %}

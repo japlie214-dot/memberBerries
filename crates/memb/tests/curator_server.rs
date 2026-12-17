@@ -555,6 +555,72 @@ fn a_fact_that_opens_with_the_subject_of_a_fact_is_pointed_at_a_claim_and_an_upd
     assert!(!err, "{ok}");
 }
 
+/// The first words of a title often name the project, not the subject: facts of one project are
+/// not details of each other, and a refusal names every close fact at once.
+#[test]
+fn facts_of_one_project_are_not_details_of_each_other_and_a_refusal_names_every_close_fact() {
+    let run = Run::new("project", 6, 600_000);
+    let store = Store::open(&run.root).unwrap();
+    let topic = node(&store, Form::Topic, "pierConsole", None);
+    node(
+        &store,
+        Form::Fact,
+        "Pier Console must be tested on the real handheld",
+        Some(topic),
+    );
+    let other = node(&store, Form::Topic, "Harbour work", None);
+    let a1 = node(
+        &store,
+        Form::Fact,
+        "Tide Feed caches tables for hours",
+        Some(other),
+    );
+    let a2 = node(
+        &store,
+        Form::Fact,
+        "Tide Feed caches tables per harbour",
+        Some(other),
+    );
+    drop(store);
+    let mut a = run.agent();
+    let fact = |title: &str, desc: &str, parent: u64| {
+        json!({"action": "KNOWLEDGE_UPSERT", "title": title, "desc": desc,
+               "parents": [parent], "source_chunks": [CHUNK]})
+    };
+    // The topic is called that, written differently.
+    let (ok, err) = a.tool(
+        "propose",
+        fact(
+            "Pier Console keeps the caller's role",
+            "Nobody can switch roles",
+            topic,
+        ),
+    );
+    assert!(!err, "{ok}");
+    // No topic is called that, but two facts open with it.
+    let (ok, err) = a.tool(
+        "propose",
+        fact("Tide Feed speaks JSON", "Answers are JSON documents", other),
+    );
+    assert!(!err, "{ok}");
+    // Really close to two facts: both are named, and one acknowledgement settles it.
+    let mut near = fact(
+        "Tide Feed caches tables for every harbour, hours at a time",
+        "Kept",
+        other,
+    );
+    let (msg, err) = a.tool("propose", near.clone());
+    assert!(
+        err && msg.contains(&a1.to_string())
+            && msg.contains(&a2.to_string())
+            && msg.contains("acknowledge_similar:["),
+        "{msg}"
+    );
+    near["acknowledge_similar"] = json!([a1, a2]);
+    let (ok, err) = a.tool("propose", near);
+    assert!(!err, "{ok}");
+}
+
 /// One real agentic curation run: opencode (azure gpt-6-luna, high) as a subagent through the
 /// real `memb curate`, on a temp profile. Prints what the agent did. Costs model quota, so it
 /// is ignored; run it with `cargo test -p memb --test curator_server real_ -- --ignored --nocapture`.

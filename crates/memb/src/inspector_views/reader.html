@@ -1,0 +1,27 @@
+{% import "memb::ui" as ui %}
+<article class="reader" data-session="{{ session }}">
+<header>
+<a class="back" href="#/scrolls">{{ ui.icon("back") }}Scrolls</a>
+<h1>{{ title or "Untitled session" }}</h1>
+<details class="rename" id="f-rename"><summary>Edit title</summary><form data-title="{{ session }}"><input aria-label="Title" name="title" maxlength="120" autocomplete="off" value="{{ title[:120] }}"><button type="submit" class="primary">Save</button>{% if title_kind == "yours" %}<button type="submit" name="clear" value="1">Use the automatic title</button>{% endif %}</form><p class="where">Shown only in this Inspector. The curator keeps reading the original conversation.</p><div class="change" aria-live="polite"></div></details>
+<nav class="parts" aria-label="Parts of this session">{% for c in beads %}{{ ui.bead(c, session, chunk) }}{% endfor %}<a class="live" href="#/scrolls/{{ session }}"{% if not chunk %} aria-current="true"{% endif %}>Open messages</a></nav>
+<p class="where">{% if chunk %}Chunk {{ chunk_index }}{% if state_of %}, {{ state_of }}{% endif %}{% else %}Not yet cut into a chunk{% endif %}<span>{% if total_messages %}Messages {{ from }} to {{ to }} of {{ total_messages }}{% else %}No messages{% endif %}</span></p>
+</header>
+{% if chunk and summary is defined and summary and summary != title %}<aside class="summary"><h2>Summary</h2><p>{{ summary }}</p></aside>{% endif %}
+{% if earlier %}{{ ui.pager(session, earlier, none) }}{% endif %}
+<ol class="talk">
+{% for m in messages %}<li class="{{ "notice" if m.notice else m.role }}"><div class="who"><b>{{ "Notice" if m.notice else "You" if m.role == "user" else "Agent" if m.role == "assistant" else m.role }}</b>{% if m.ts_ms is defined and m.ts_ms %}{{ ui.time(m.ts_ms, "clock") }}{% endif %}</div><div class="said">{% for s in m.parts %}{% if s.code %}<pre tabindex="0">{{ s.text }}</pre>{% else %}<div class="words-of">{% for l in s.lines %}<p class="{{ l.kind }}">{% for r in l.runs %}{% if r.kind == "b" %}<b>{{ r.text }}</b>{% elif r.kind == "code" %}<code>{{ r.text }}</code>{% else %}{{ r.text }}{% endif %}{% endfor %}</p>{% endfor %}</div>{% endif %}{% endfor %}</div></li>
+{% else %}<li class="empty">{% if chunk %}This chunk holds no messages.{% else %}Every message was cut into a chunk.{% endif %}</li>{% endfor %}
+</ol>
+{% if earlier or later %}{{ ui.pager(session, earlier, later) }}{% endif %}
+{% if not chunk and state is defined %}
+<footer><h2>Session</h2><dl class="facts">
+<div><dt>Id</dt><dd><code>{{ session }}</code></dd></div>
+<div><dt>Client</dt><dd>{{ ui.client(cli) }}</dd></div>
+<div><dt>Last active</dt><dd>{{ ui.time(state.last_active_ms, "full") }}</dd></div>
+<div><dt>Chunks made</dt><dd>{{ state.total_chunks }}</dd></div>
+<div><dt>Dedup epoch</dt><dd>{{ state.dedup_epoch }}</dd></div>
+<div><dt>Recalled here</dt><dd class="words">{% for i in state.injected_node_ids %}<a href="#/graph/memory/{{ i }}" data-node="{{ i }}">#{{ i }}</a>{% else %}nothing in this epoch{% endfor %}</dd></div>
+</dl></footer>
+{% endif %}
+</article>

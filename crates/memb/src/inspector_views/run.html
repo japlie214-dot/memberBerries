@@ -1,0 +1,13 @@
+{% import "memb::ui" as ui %}
+<article data-run="{{ run }}"><header><a class="back" href="#/curator">{{ ui.icon("back") }}Curator</a><h1>Curator run</h1><p class="meta"><code>{{ run }}</code><span>{{ "finished" if summary.finished else "did not finish" }}</span></p></header>
+<dl class="facts">
+<div><dt>Tool calls</dt><dd>{{ summary.tool_calls }}{% if summary.tools %} ({% for k, v in summary.tools|items %}{{ k }} {{ v }}{% if not loop.last %}, {% endif %}{% endfor %}){% endif %}</dd></div>
+<div><dt>Refused</dt><dd>{{ summary.tool_errors }}</dd></div>
+<div><dt>Chunks cited</dt><dd>{{ summary.cited_chunks }}</dd></div>
+{% if summary.proposals %}<div><dt>Proposed</dt><dd class="words">{% for i in summary.proposals %}<a href="#/curator/proposal/{{ i }}">#{{ i }}</a>{% endfor %}</dd></div>{% endif %}
+{% if summary.withdrawn %}<div><dt>Withdrawn</dt><dd class="words">{% for i in summary.withdrawn %}<a href="#/curator/proposal/{{ i }}">#{{ i }}</a>{% endfor %}</dd></div>{% endif %}
+</dl>
+{% if summary.first_errors %}<h2>First refusals</h2><ul class="plain wide">{% for e in summary.first_errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+{% if summary.deferred %}<h2>Set aside</h2><ul class="plain wide">{% for c, why in summary.deferred|items %}<li><a href="#/scrolls/-/{{ c }}">{{ c }}</a> <em>{{ why|replace("_", " ") }}</em></li>{% endfor %}</ul>{% endif %}
+<h2>Timeline</h2>
+<ol class="steps">{% for e in events %}<li{% if e.ok|default(true) == false %} class="off"{% endif %}>{{ ui.time(e.ts_ms|default(0), "seconds") }}<div><b>{{ e.tool|default("event") }}</b>{% if e.proposal is defined %} <a href="#/curator/proposal/{{ e.proposal }}">#{{ e.proposal }}</a>{% endif %}{% if e.kind is defined %} {{ e.kind }}{% endif %}{% if e.chunks is defined and e.chunks is sequence %}<span>{{ e.chunks|length }} chunk{{ "" if e.chunks|length == 1 else "s" }}</span>{% endif %}{% for k in ["reason", "remark", "error"] %}{% if e[k] is defined and e[k] %}<span>{{ e[k]|replace("_", " ") }}</span>{% endif %}{% endfor %}</div></li>{% else %}<li class="empty">The log is empty.</li>{% endfor %}</ol></article>

@@ -1,0 +1,3 @@
+{% import "memb::ui" as ui %}
+<header><h1>Forms</h1><p>What an agent fills in to write a memory</p></header>
+<ul class="rows">{% for f in forms %}<li class="row" data-form-row="{{ f.form }}"><a class="rowlink" href="#/forms/{{ f.form }}"><strong>{{ ui.berry(f.form) }}{{ f.form }}</strong>{% if f.instruction %}<span class="desc">{{ f.instruction }}</span>{% endif %}<span class="meta"><span>version {{ f.version }}</span>{% if f.builtin|default(false) %}<span>built in</span>{% endif %}{% if f.retired|default(false) %}<span>retired</span>{% endif %}<span>{% if f.attached_to %}in {{ f.attached_to|join(", ") }}{% else %}attached nowhere{% endif %}</span></span></a></li>{% endfor %}</ul>

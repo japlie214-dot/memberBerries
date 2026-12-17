@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>memberBerries</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<style nonce="{{ nonce }}">{{ css|safe }}</style>
+</head>
+<body>
+{% import "memb::ui" as ui %}
+{% include "memb::icons" %}
+<a class="skip" href="#main">Skip to content</a>
+<nav class="side" id="side" aria-label="Inspector">
+  <a class="brand" href="#/graph/memory"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-mark"/></svg>memberBerries</a>
+  <div class="navscroll">
+    <ul class="nav">
+      <li><a href="#/graph" data-nav="graph">{{ ui.icon("graph") }}Graph</a><div id="pockets"></div></li>
+      <li><a href="#/scrolls" data-nav="scrolls">{{ ui.icon("scroll") }}Scrolls</a></li>
+      <li><a href="#/forms" data-nav="forms">{{ ui.icon("form") }}Forms</a></li>
+      <li><a href="#/history" data-nav="history">{{ ui.icon("history") }}History</a></li>
+    </ul>
+    <h2>Curation</h2>
+    <ul class="nav">
+      <li><a href="#/pulse" data-nav="pulse">{{ ui.icon("pulse") }}Pulse</a></li>
+      <li><a href="#/curator" data-nav="curator">{{ ui.icon("curator") }}Curator</a></li>
+      <li><a href="#/activity" data-nav="activity">{{ ui.icon("activity") }}Activity</a></li>
+    </ul>
+    <h2>Upkeep</h2>
+    <ul class="nav">
+      <li><a href="#/checks" data-nav="checks">{{ ui.icon("check") }}Checks</a></li>
+      <li><a href="#/health" data-nav="health">{{ ui.icon("health") }}Health</a></li>
+      <li><a href="#/logs" data-nav="logs">{{ ui.icon("log") }}Logs</a></li>
+      <li><a href="#/settings" data-nav="settings">{{ ui.icon("settings") }}Settings</a></li>
+    </ul>
+  </div>
+  <div class="foot" id="status"></div>
+</nav>
+<div class="shell">
+  <header class="bar">
+    <button type="button" class="quiet menu" id="menu" aria-label="Menu" aria-controls="side" aria-expanded="false">{{ ui.icon("menu") }}</button>
+    <form class="find" id="find" role="search">
+      {{ ui.icon("search") }}
+      <input id="q" type="search" maxlength="512" placeholder="Find a memory" aria-label="Find a memory" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits" aria-autocomplete="list">
+      <kbd>/</kbd>
+      <div class="hits" id="hits" role="listbox" aria-label="Matches" hidden></div>
+    </form>
+    <span class="updated" id="updated" role="status">Connecting</span>
+    <button type="button" class="quiet" id="refresh" aria-label="Refresh" data-tip="Refresh">{{ ui.icon("refresh") }}</button>
+  </header>
+  <main id="main" tabindex="-1">
+    <section class="graph" id="graph" aria-label="Memory graph" hidden>
+      <div class="field" id="field">
+        <canvas id="canvas" tabindex="0" aria-label="Memory graph. Arrow keys pan, plus and minus zoom, Escape clears. Use Find a memory to reach any node by keyboard."></canvas>
+        <div class="legend" id="legend" role="group" aria-label="Show or hide forms"></div>
+        <div class="blank" id="blank" hidden></div>
+        <div class="card" id="card" hidden></div>
+        <p class="counts" id="counts"></p>
+        <div class="tools" role="group" aria-label="Graph view">
+          <label class="check" data-tip="Also show memories that were replaced or withdrawn" data-sub="Drawn as hollow berries. They are kept, but never recalled"><input type="checkbox" id="retired">Show retired</label>
+          <button type="button" id="shake">Shake</button>
+          <button type="button" id="fit">Fit</button>
+          <button type="button" id="zout" aria-label="Zoom out">{{ ui.icon("minus") }}</button>
+          <button type="button" id="zin" aria-label="Zoom in">{{ ui.icon("plus") }}</button>
+        </div>
+      </div>
+      <aside class="panel" id="panel" aria-label="Details" tabindex="-1"></aside>
+    </section>
+    <section class="view" id="view" hidden></section>
+    <section class="split" id="split" hidden><div class="list" id="list"></div><div class="detail" id="detail" tabindex="-1"></div></section>
+  </main>
+</div>
+<div class="tip" id="tip" role="tooltip"></div>
+<script nonce="{{ nonce }}">{{ js|safe }}</script>
+</body>
+</html>

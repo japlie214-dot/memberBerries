@@ -221,6 +221,125 @@ pub fn search_explained(store: &Store, query: &str) -> Result<(Vec<Node>, Signal
     Ok((nodes?, signals, trace))
 }
 
+/// How close every node was to the last query of this thread that had a vector.
+struct Closeness {
+    backend: Backend,
+    mean: f32,
+    cosine: std::collections::BTreeMap<u64, f32>,
+}
+
+thread_local! {
+    static CLOSENESS: std::cell::RefCell<Option<Closeness>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Recall nobody asked for (the prompt hook) must be worth its place, so it needs one of these:
+/// a keyword match at least this good,
+const RECALL_KEYWORD: f64 = 0.45;
+/// or a best node this far above the average node. EmbeddingGemma gives small talk about 0.7
+/// against everything, so the score itself says little; how far the best one stands out does.
+/// Measured on a real graph of 131 nodes with 33 prompts (the example `recall_probe`): prompts
+/// that need no memory 0.066 to 0.118, prompts that need one 0.091 to 0.267.
+const RECALL_STANDS_OUT: f32 = 0.12;
+/// In a short prompt a keyword match must also stand out a little: two common words can match a
+/// title by chance ("no, the other one").
+const RECALL_KEYWORD_STANDS_OUT: f32 = 0.085;
+/// What counts as short. Without vectors such a prompt says too little to match on words alone.
+const RECALL_SHORT_PROMPT: usize = 100;
+/// The other nodes of an answer stand out at least this far.
+const RECALL_KEEP: f32 = 0.08;
+/// Below this many nodes an average says nothing: the best score itself decides.
+const RECALL_SMALL_GRAPH: usize = 20;
+const RECALL_SMALL_SCORE: f32 = 0.75;
+
+/// `search` for a prompt that did not ask for memory: the nodes that are really about it, or
+/// none. A node that is linked to the best one comes along (a claim on a rule matters as much as
+/// the rule); a topic only when it matched itself.
+pub fn recall(store: &Store, query: &str) -> Result<Vec<Node>, String> {
+    CLOSENESS.with(|c| c.borrow_mut().take());
+    let found = search(store, query)?;
+    if found.is_empty() {
+        return Ok(found);
+    }
+    let close = CLOSENESS.with(|c| c.borrow_mut().take());
+    let short = query.chars().count() < RECALL_SHORT_PROMPT;
+    if close.is_none() && short {
+        return Ok(Vec::new());
+    }
+    let mut keyword: std::collections::BTreeMap<u64, f64> =
+        Store::lexical_scored_in(&store.load_all_nodes()?, query, 10, None)?
+            .into_iter()
+            .filter(|(_, s)| *s >= RECALL_KEYWORD)
+            .collect();
+    // A long prompt dilutes the keyword score, but naming a whole title is never an accident.
+    let words = |text: &str| -> std::collections::BTreeSet<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() >= 4)
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let asked = words(query);
+    for n in &found {
+        let title = words(&n.title);
+        if title.len() >= 2 && title.is_subset(&asked) {
+            keyword.insert(n.id, 1.0);
+        }
+    }
+    Ok(worth_recalling(found, close.as_ref(), &keyword, short))
+}
+
+fn worth_recalling(
+    found: Vec<Node>,
+    close: Option<&Closeness>,
+    keyword: &std::collections::BTreeMap<u64, f64>,
+    short: bool,
+) -> Vec<Node> {
+    let mut least = f32::INFINITY;
+    let mut words_count = true;
+    if let Some(c) = close {
+        let best = c.cosine.values().copied().fold(f32::NEG_INFINITY, f32::max);
+        // The scores of the other backends keep unrelated nodes below their floor.
+        if c.backend != Backend::Gemma {
+            least = default_score_floor(c.backend);
+        } else if c.cosine.len() < RECALL_SMALL_GRAPH {
+            if best >= RECALL_SMALL_SCORE {
+                least = RECALL_SMALL_SCORE - 0.05;
+            }
+        } else {
+            words_count = !short || best - c.mean >= RECALL_KEYWORD_STANDS_OUT;
+            if best - c.mean >= RECALL_STANDS_OUT {
+                least = c.mean + RECALL_KEEP;
+            }
+        }
+    }
+    let direct = |n: &Node| {
+        (words_count && keyword.contains_key(&n.id))
+            || close
+                .and_then(|c| c.cosine.get(&n.id))
+                .is_some_and(|s| *s >= least)
+    };
+    let Some(best) = found.iter().find(|n| direct(n)).cloned() else {
+        return Vec::new();
+    };
+    let linked = |n: &Node| {
+        n.form != memb_core::Form::Topic
+            && (n.edges.iter().any(|e| e.to == best.id) || best.edges.iter().any(|e| e.to == n.id))
+    };
+    found
+        .into_iter()
+        .filter(|n| direct(n) || linked(n))
+        .collect()
+}
+
+/// Embeds every node that has no vector yet, so that a memory written a moment ago can be found:
+/// the hook never embeds one itself. Waits at most `timeout`; true when the index is complete.
+pub fn complete_index(store: &Store, timeout: std::time::Duration) -> bool {
+    let before = BACKGROUND_BUILD.swap(true, std::sync::atomic::Ordering::Relaxed);
+    let asked = search(store, "index").is_ok();
+    let done = asked && wait_for_background_builds(timeout);
+    BACKGROUND_BUILD.store(before, std::sync::atomic::Ordering::Relaxed);
+    done
+}
+
 /// `search`, plus whether the answer is keyword matching only because the embedding backend that
 /// was chosen was unavailable. A caller that shows the answer to a model or a person can say so.
 pub fn search_with_notice(store: &Store, query: &str) -> Result<(Vec<Node>, bool), String> {
@@ -303,12 +422,13 @@ pub fn start_service(exe: &std::path::Path) -> std::io::Result<()> {
 }
 
 /// How long one request to a running service may take. A hook must answer within its host's
-/// timeout, and a service whose model was unloaded while idle needs 10 s or more to load it
-/// again, so a hook gives up quickly (lexical answer now; the request has already made the
-/// service start loading, so the next one is fast).
+/// timeout (10 s in Claude Code). A service whose model was unloaded while idle needs about 3 s
+/// to load it again, and the first prompt after a pause is as likely to need a memory as any
+/// other, so a hook waits a little longer than that. A slower machine gets a lexical answer now;
+/// the request has already made the service start loading, so the next one is fast.
 pub fn call_deadline(mode: StartMode) -> std::time::Duration {
     match mode {
-        StartMode::Kick => std::time::Duration::from_secs(2),
+        StartMode::Kick => std::time::Duration::from_millis(4_500),
         StartMode::Wait => std::time::Duration::from_secs(90),
     }
 }
@@ -681,6 +801,44 @@ fn embed_written(store: &Store, id: u64) -> WriteEmbed {
         }
         Err(_) => WriteEmbed::Pending,
     }
+}
+
+/// Two nodes this close say nearly the same. Measured with EmbeddingGemma (the example
+/// `near_probe`): four rewordings 0.90 to 0.93, the closest of 121 different memories 0.88. Other
+/// backends were not measured; there it names fewer.
+const NEARLY_SAME: f32 = 0.89;
+
+/// The active nodes of the same form whose vector is nearly that of node `id`, closest first.
+/// Compares vectors that exist; for a node just written by `embed_after_write`.
+pub fn nearly_same(store: &Store, id: u64) -> Result<Vec<u64>, String> {
+    let Some((tag, _)) = embed_text("memb", false)? else {
+        return Ok(Vec::new());
+    };
+    let nodes = store.load_all_nodes()?;
+    let Some(form) = nodes.get(&id).map(|n| n.form) else {
+        return Ok(Vec::new());
+    };
+    let (ids, keys): (Vec<u64>, Vec<[u8; 32]>) = indexed_nodes(&nodes, TextRecipe::from_env())
+        .iter()
+        .filter(|n| n.form == form)
+        .map(|n| (n.id, memb_embed::document_key(&tag, &n.title, &n.desc)))
+        .unzip();
+    let vectors = store.with_db(|db| memb_embed::get_document_vectors(db, &keys))?;
+    let of = |i: u64| {
+        let at = ids.iter().position(|x| *x == i)?;
+        vectors.get(&keys[at])
+    };
+    let Some(own) = of(id) else {
+        return Ok(Vec::new());
+    };
+    let mut close: Vec<(f32, u64)> = ids
+        .iter()
+        .filter(|i| **i != id)
+        .filter_map(|i| Some((own.cosine(of(*i)?), *i)))
+        .filter(|(s, _)| *s >= NEARLY_SAME)
+        .collect();
+    close.sort_by(|a, b| b.0.total_cmp(&a.0));
+    Ok(close.into_iter().map(|c| c.1).collect())
 }
 
 /// What a node is embedded as by the active backend, with the tag of the vector.
@@ -1273,6 +1431,19 @@ fn search_with_index(
     backend: Backend,
     hot: HotAnswer,
 ) -> Result<Vec<Node>, String> {
+    let index = match &hot {
+        HotAnswer::Complete(index, _) => index,
+        HotAnswer::Partial { vectors, .. } => vectors,
+    };
+    let cosine: std::collections::BTreeMap<u64, f32> =
+        index.iter().map(|(id, v)| (*id, q.cosine(v))).collect();
+    CLOSENESS.with(|c| {
+        *c.borrow_mut() = Some(Closeness {
+            backend,
+            mean: cosine.values().sum::<f32>() / cosine.len().max(1) as f32,
+            cosine,
+        })
+    });
     match hot {
         HotAnswer::Complete(index, _) => fuse(store, query, Some(q), &index, true, backend),
         HotAnswer::Partial {
@@ -1851,7 +2022,7 @@ mod tests {
     fn a_hook_gives_up_on_a_slow_service_far_sooner_than_the_hook_timeout() {
         let hook = call_deadline(StartMode::Kick);
         assert!(
-            hook <= std::time::Duration::from_secs(3),
+            hook <= std::time::Duration::from_secs(5),
             "well inside the 10 s hook timeout"
         );
         assert!(
@@ -1860,8 +2031,8 @@ mod tests {
         );
     }
 
-    /// A real pipe service whose model "takes 3 s to load": a hook (kick mode) must give up
-    /// after its 2 s deadline and then skip the service at once, while a search (wait mode)
+    /// A real pipe service whose model "takes 6 s to load": a hook (kick mode) must give up
+    /// after its 4.5 s deadline and then skip the service at once, while a search (wait mode)
     /// gets the answer.
     #[cfg(windows)]
     #[test]
@@ -1875,7 +2046,7 @@ mod tests {
         let name = format!("memb-rag-slow-{}-{nanos}", std::process::id());
         let slow = |request: Request| match request {
             Request::Embed { query, .. } => {
-                std::thread::sleep(Duration::from_secs(3));
+                std::thread::sleep(Duration::from_secs(6));
                 Response {
                     ok: true,
                     tag: Some(if query { "slow|query" } else { "slow|doc" }.into()),
@@ -1919,8 +2090,8 @@ mod tests {
             "a hook does not wait for the slow service: {first:?}"
         );
         assert!(
-            first_took >= Duration::from_millis(1800) && first_took < Duration::from_millis(2900),
-            "it gave up at its 2 s deadline, took {first_took:?}"
+            first_took >= Duration::from_millis(4300) && first_took < Duration::from_millis(5500),
+            "it gave up at its 4.5 s deadline, took {first_took:?}"
         );
 
         let started = Instant::now();
@@ -3175,6 +3346,64 @@ mod tests {
     }
     /// Nodes whose vector scores at or below the floor are dropped; the floor and top_k come
     /// from the environment (set by `[retrieval]` in config.toml) and fall back to the defaults.
+    #[test]
+    fn recall_stays_quiet_unless_something_stands_out() {
+        let node = |id: u64, form: memb_core::Form, to: Option<u64>| Node {
+            id,
+            title: format!("n{id}"),
+            desc: String::new(),
+            form,
+            status: memb_core::NodeStatus::Active,
+            edges: to
+                .map(|to| memb_core::Edge {
+                    to,
+                    label: "about".into(),
+                    dir: memb_core::EdgeDir::Out,
+                })
+                .into_iter()
+                .collect(),
+            properties: Default::default(),
+            supersedes: None,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            pocket: "memory".into(),
+            form_version: 1,
+        };
+        use memb_core::Form::{Claim, Fact, Topic};
+        let found = || {
+            vec![
+                node(1, Topic, None),
+                node(2, Fact, Some(1)),
+                node(3, Claim, Some(2)),
+                node(4, Fact, Some(1)),
+            ]
+        };
+        let close = |best: f32, size: u64| Closeness {
+            backend: Backend::Gemma,
+            mean: 0.63,
+            cosine: (1..=size)
+                .map(|id| (id, if id == 2 { best } else { 0.63 }))
+                .collect(),
+        };
+        let none = std::collections::BTreeMap::new();
+        let ids = |v: Vec<Node>| v.iter().map(|n| n.id).collect::<Vec<_>>();
+        let pick = |c: Option<&Closeness>, k| ids(worth_recalling(found(), c, k, true));
+        // Small talk: 0.72 is above the score floor but nothing stands out.
+        assert!(pick(Some(&close(0.72, 100)), &none).is_empty());
+        // A fact that stands out comes with the claim on it, not with its topic or a sibling.
+        assert_eq!(pick(Some(&close(0.80, 100)), &none), [2, 3]);
+        // A strong keyword match is enough, also without any vector.
+        let word = std::collections::BTreeMap::from([(4, 0.6)]);
+        assert_eq!(pick(None, &word), [4]);
+        assert!(pick(None, &none).is_empty());
+        // In a short prompt, words that match by chance do not count when nothing stands out.
+        assert!(pick(Some(&close(0.69, 100)), &word).is_empty());
+        assert_eq!(pick(Some(&close(0.73, 100)), &word), [4]);
+        // A small graph has no useful average.
+        assert!(pick(Some(&close(0.72, 8)), &none).is_empty());
+        assert_eq!(pick(Some(&close(0.80, 8)), &none), [2, 3]);
+    }
+
     #[test]
     fn nodes_below_the_score_floor_are_dropped_and_top_k_limits_the_seeds() {
         let dir = std::env::temp_dir().join(format!(

@@ -78,15 +78,41 @@ const DAEMON_ROTATED: &str = "daemon.log.1";
 /// Append an already formatted, private routine outcome. Only the daemon holding its lock writes.
 /// Unlike the tool-error log, rotate before the incoming line would cross the cap.
 pub(crate) fn record_maintenance(root: &Path, line: &str) {
-    let _ = append_maintenance(root, line.as_bytes());
+    let _ = append_bounded(root, DAEMON_LOG, DAEMON_ROTATED, line.as_bytes());
 }
 
-fn append_maintenance(root: &Path, line: &[u8]) -> std::io::Result<()> {
+/// Hook invocations run in separate processes. Hold a separate lock across the size check,
+/// rotation and append. Logging must not wait on a concurrent hook or change its result.
+/// The caller supplies only fixed labels and numeric counters.
+pub(crate) fn record_hook(root: &Path, event: &str, cli: &str, outcome: &str) {
+    let lock_path = root.join("hooks.lock");
+    let Ok(exists) = plain_len(&lock_path) else {
+        return;
+    };
+    let Ok(lock) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(exists.is_none())
+        .open(lock_path)
+    else {
+        return;
+    };
+    if lock.try_lock().is_err() {
+        return;
+    }
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let line = format!("{secs} host={cli} event={event} {outcome}\n");
+    let _ = append_bounded(root, "hooks.log", "hooks.log.1", line.as_bytes());
+}
+
+fn append_bounded(root: &Path, name: &str, backup: &str, line: &[u8]) -> std::io::Result<()> {
     if line.len() as u64 > CAP {
         return Ok(());
     }
-    let path = root.join(DAEMON_LOG);
-    let rotated = root.join(DAEMON_ROTATED);
+    let path = root.join(name);
+    let rotated = root.join(backup);
     let active_len = plain_len(&path)?;
     let rotated_len = plain_len(&rotated)?;
     // Leave unexpected oversized files untouched rather than retaining or extending them.
@@ -114,6 +140,21 @@ fn plain_len(path: &Path) -> std::io::Result<Option<u64>> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err),
     }
+}
+
+/// The lines of one of memb's own logs, oldest first, its rotated copy before it. Like the writers,
+/// it looks only at ordinary files of about the size they keep.
+pub fn lines(root: &Path, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for name in [format!("{name}.1"), name.to_string()] {
+        let path = root.join(name);
+        // `memb.log` is rotated after the line that crosses the cap, so it may be a little over.
+        if matches!(plain_len(&path), Ok(Some(len)) if len <= CAP * 2) {
+            let bytes = fs::read(&path).unwrap_or_default();
+            out.extend(String::from_utf8_lossy(&bytes).lines().map(str::to_owned));
+        }
+    }
+    out
 }
 
 /// How many lines the log holds and the kinds of the last few, for `memb doctor`.

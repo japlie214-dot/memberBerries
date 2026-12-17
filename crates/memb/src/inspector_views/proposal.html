@@ -1,0 +1,12 @@
+{% import "memb::ui" as ui %}
+{% set p = proposal %}
+<article data-proposal="{{ p.id }}"><header><a class="back" href="#/curator">{{ ui.icon("back") }}Curator</a><h1>{% if action.title|default("") %}{{ action.title }}{% else %}Proposal {{ p.id }}{% endif %}</h1><p class="meta"><span>#{{ p.id }}</span><span class="st {{ p.status }}">{{ p.status }}</span><span>{{ p.action }}</span><span>{{ ui.time(p.created_ms, "full") }}</span>{% if p.applied_node|default(none) %}{{ ui.node(p.applied_node) }}{% endif %}</p></header>
+{% if action.desc|default("") %}<p class="lead">{{ action.desc }}</p>{% endif %}
+{% if p.status == "pending" %}<section class="decide"><h2>Your decision</h2><p>This page only reads, so decide in a terminal</p>{{ ui.command("memb proposals apply %s"|format(p.id)) }}{{ ui.command("memb proposals reject %s"|format(p.id)) }}</section>{% endif %}
+{% if edits %}<h2>What it changed</h2>{% for e in edits %}<section class="edit"><h3>{{ ui.node(e.node) }} <small>{{ e.op }}, revision {{ e.revision }}, {{ ui.time(e.ts_ms, "full") }}</small></h3>{{ ui.diff(e.rows) }}</section>{% endfor %}{% elif current %}<h2>The node it touches now</h2>{{ ui.rows(current) }}{% endif %}
+<h2>Evidence</h2>
+<ul class="plain wide">{% for s in sources|default([]) %}<li><a href="#/scrolls/-/{{ s.chunk_id }}">{{ s.chunk_id }}</a></li>{% else %}<li>{{ p.sources }} source chunks</li>{% endfor %}</ul>
+{% if p.run|default(none) and p.run is startingwith("r") %}<p><a href="#/curator/run/{{ p.run }}">Open the run that proposed it</a></p>{% endif %}
+<details id="p-raw"><summary>Full proposal</summary>{{ ui.rows(rows) }}</details>
+{% if p.status == "applied" %}<h2>Undo it</h2>{{ ui.command("memb proposals rollback %s"|format(p.id)) }}{% endif %}
+</article>

@@ -1,0 +1,29 @@
+{% import "memb::ui" as ui %}
+{% set by = proposals.by_status %}
+<header><h1>Pulse</h1><p>How conversation becomes memory, as of {{ ui.time(now_ms, "full") }}</p></header>
+<ol class="flow" aria-label="From conversation to memory">
+<li><a href="#/scrolls"><b>{{ evidence.uncurated_chunks }}</b><span><span class="bead waiting"><i></i></span>chunks not yet staged</span></a></li>
+<li><a href="#/scrolls"><b>{{ evidence.staged_chunks }}</b><span><span class="bead staged"><i></i></span>chunks staged</span></a></li>
+<li><a href="#/curator?status=pending"><b>{{ by.pending|default(0) }}</b><span><span class="bead staged"><i></i></span>proposals waiting</span></a></li>
+<li><a href="#/curator?status=applied"><b>{{ by.applied|default(0) }}</b><span><span class="bead curated"><i></i></span>proposals applied</span></a></li>
+</ol>
+{% if proposals.pending %}
+<section><h2>Waiting for you <small>{{ proposals.pending|length }}{% if by.pending > proposals.pending|length %} of {{ by.pending }}{% endif %}</small></h2>
+<ul class="rows boxed">{% for p in proposals.pending %}<li class="row"><a class="rowlink" href="#/curator/proposal/{{ p.id }}"><strong>{{ p.title or "Untitled proposal" }}</strong>{% if p.desc %}<span class="desc">{{ p.desc }}</span>{% endif %}<span class="meta"><span>#{{ p.id }}</span><span>{{ p.action }}{% if p.node %} node {{ p.node }}{% endif %}</span><span>{{ p.sources }} source chunk{{ "" if p.sources == 1 else "s" }}</span><span>{{ ui.time(p.created_ms) }}</span></span></a></li>{% endfor %}</ul></section>
+{% endif %}
+<div class="duo">
+<section><h2>New memories <small>last 14 days</small></h2>
+<p class="figure"><b>{{ growth.added }}</b> added<span>{{ growth.total }} in total</span></p>
+<svg class="growth" viewBox="0 0 852 272" role="img" aria-label="{{ growth.added }} memories added in the last 14 days">
+<path class="axis" d="M0 240.5H852"/>
+{% for b in growth.bars %}<g data-tip="{{ b.sum }} added, {{ b.total }} in total" data-sub="{% for p in b.parts %}{{ p.n }} {{ p.form }}{% if not loop.last %}, {% endif %}{% endfor %}" data-sub-ms="{{ b.ms }}" data-sub-kind="day"><rect class="hitbar" x="{{ b.x - 12 }}" y="0" width="60" height="240"/>{% for p in b.parts %}<rect data-form="{{ p.form }}" x="{{ b.x }}" y="{{ p.y }}" width="36" height="{{ p.h }}" rx="3"/>{% endfor %}{% if b.sum %}<text x="{{ b.x + 18 }}" y="{{ b.top }}">{{ b.sum }}</text>{% endif %}{% if loop.index0 % 3 == 1 %}<text class="day" x="{{ b.x + 18 }}" y="264" data-ms="{{ b.ms }}" data-kind="day"></text>{% endif %}</g>{% endfor %}
+</svg></section>
+<section><h2>By form <small>{{ active }} active{% if retired %}, {{ retired }} retired{% endif %}</small></h2>
+<ul class="shares">{% for f in forms %}<li><span>{{ ui.berry(f.form) }}{{ f.form }}</span><b>{{ f.n }}</b><svg class="share" data-form="{{ f.form }}" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true"><rect class="rail" width="100" height="4"/><rect width="{{ f.share }}" height="4"/></svg></li>{% else %}<li class="empty">No memories yet. The first remember writes one.</li>{% endfor %}</ul>
+<h2>Proposals</h2>
+<ul class="plain">{% for k, v in by|items %}<li><a href="#/curator?status={{ k }}">{{ k|capitalize }}</a><small>{{ v }}</small></li>{% else %}<li>None yet</li>{% endfor %}</ul></section>
+</div>
+<section><h2>Curator runs <small>{{ runs|length }} recent, {{ run_totals.clean }} finished cleanly, {{ run_totals.calls }} tool calls, {{ run_totals.refused }} refused</small></h2>
+{% if runs %}<div class="scroller"><table><thead><tr><th>When</th><th>Model</th><th>Ended</th><th class="num">Calls</th><th class="num">Refused</th><th class="num">Proposals</th><th>Time taken</th></tr></thead><tbody>
+{% for r in runs %}<tr{% if not r.good and not r.skipped %} class="off"{% endif %}><td>{% if r.run %}<a href="#/curator/run/{{ r.run }}">{{ ui.time(r.time_utc, "full") }}</a>{% else %}{{ ui.time(r.time_utc, "full") }}{% endif %}</td><td>{{ r.model or r.program or "unknown" }}</td><td data-times>{{ r.end }}</td><td class="num">{{ r.tool_calls or 0 }}</td><td class="num">{{ r.refusals or 0 }}</td><td class="num">{{ r.proposals or 0 }}</td><td class="took"><svg class="share" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true"><rect width="{{ r.share }}" height="4"/></svg><span data-dur="{{ r.duration_ms or 0 }}"></span></td></tr>{% endfor %}
+</tbody></table></div>{% else %}<p class="empty">No curator runs in the call log yet.</p>{% endif %}</section>

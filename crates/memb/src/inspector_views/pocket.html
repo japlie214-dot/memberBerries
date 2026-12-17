@@ -1,0 +1,33 @@
+{% import "memb::ui" as ui %}
+{% set p = pocket %}
+<header><h1>{{ p.title or p.id }}</h1><p>{{ p.description|default("") or "" }}</p></header>
+{% if p.nodes is defined and p.nodes is not none %}
+<p class="figure"><b>{{ p.active }}</b> active memories{% if p.nodes > p.active %}<span>{{ p.nodes - p.active }} retired</span>{% endif %}</p>
+{% endif %}
+{% if p.shape is defined and p.shape %}
+{% for title, what, list in [["Hubs", "most connected", p.shape.hubs], ["Roots", "point at nothing", p.shape.roots]] %}
+{% if list and not (title == "Roots" and list == p.shape.hubs) %}<h2>{{ title }} <small>{{ what }}</small></h2>
+<ul class="links">{% for a in list %}<li><a href="#/graph/{{ p.id }}/{{ a.id }}">{{ ui.berry(a.form) }}<span>{{ a.title }}</span><small>{{ a["in"] + a["out"] }}</small></a></li>{% endfor %}</ul>{% endif %}
+{% endfor %}
+{% endif %}
+<h2>About this pocket</h2>
+<dl class="facts">
+<div><dt>State</dt><dd>{{ p.state }}{% if p.mode|default("") == "read-only" %}, read-only{% endif %}{% if p.built_in|default(false) %}, built in{% endif %}</dd></div>
+{% set why = p.off_reason|default("") or p.mode_reason|default("") %}{% if why %}<div><dt>Why</dt><dd>{{ why }}</dd></div>{% endif %}
+{% if p.by_status is defined and p.by_status %}<div><dt>By status</dt><dd>{% for k, v in p.by_status|items if v %}{{ k }} {{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</dd></div>{% endif %}
+{% if p.by_form is defined and p.by_form %}<div><dt>By form</dt><dd>{% for k, v in p.by_form|items if v %}{{ k }} {{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</dd></div>{% endif %}
+{% if p.edges is defined and p.edges is not none %}<div><dt>Edges</dt><dd>{{ p.edges }}</dd></div>{% endif %}
+{% if p.vectors is defined and p.vectors %}<div><dt>Vectors</dt><dd>{{ p.vectors.index }}, {{ p.vectors.saved }} saved</dd></div>{% endif %}
+{% if p.created_ms|default(0) %}<div><dt>Created</dt><dd>{{ ui.time(p.created_ms, "full") }}</dd></div>{% endif %}
+{% if p.last_write_ms|default(0) %}<div><dt>Last change</dt><dd>{{ ui.time(p.last_write_ms) }}</dd></div>{% endif %}
+{% if p.size|default("") %}<div><dt>Size</dt><dd>{{ p.size }}</dd></div>{% endif %}
+{% if p.limits is defined and p.limits and p.limits.nodes %}<div><dt>Limit</dt><dd>{{ p.limits.nodes }} nodes</dd></div>{% endif %}
+</dl>
+{% if p.attached|default([]) %}<h2>Forms accepted here</h2><p class="words">{% for f in p.attached %}<a href="#/forms/{{ f }}">{{ ui.berry(f) }}{{ f }}</a>{% endfor %}</p>{% endif %}
+{% if p.shape is defined and p.shape %}
+<details id="shape"><summary>Edges and properties in use</summary>
+<h3>Arrows</h3><ul class="plain">{% for a in p.shape.arrows %}<li>{{ a.from }} <em>{{ a.label }}</em> {{ a.to }}<small>{{ a.count }}</small></li>{% else %}<li>No edges yet</li>{% endfor %}</ul>
+<h3>Labels</h3><ul class="plain">{% for l in p.shape.labels %}<li>{{ l.label }}<small>{{ l.count }}</small></li>{% else %}<li>None</li>{% endfor %}</ul>
+<h3>Properties</h3><ul class="plain">{% for x in p.shape.properties %}<li>{{ x.key }} <em>{% for k, v in x.types|items %}{{ k }} {{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</em><small>{{ x.nodes }}</small></li>{% else %}<li>None</li>{% endfor %}</ul>
+</details>
+{% endif %}

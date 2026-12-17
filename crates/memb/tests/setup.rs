@@ -1392,8 +1392,10 @@ fn an_existing_install_without_the_marker_is_not_bootstrapped() {
         .position(|(n, _)| n == "data\\.first-run-done" || n == "data/.first-run-done")
         .expect("the marker was written");
     after.remove(marker);
-    // `doctor` itself takes the store lock when it checks the database; that empty file is not a bootstrap step.
-    after.retain(|(n, b)| !(b.is_empty() && (n.ends_with("store.lock"))));
+    // `doctor` itself takes the store lock when it checks the database; its empty files are not a bootstrap step.
+    after.retain(|(n, b)| {
+        !(b.is_empty() && (n.ends_with("store.lock") || n.ends_with("store.queue")))
+    });
     let names = |s: &[(String, Vec<u8>)]| {
         s.iter()
             .map(|(n, b)| format!("{n}:{}", b.len()))

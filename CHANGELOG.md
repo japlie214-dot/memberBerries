@@ -5,6 +5,17 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.53.0 (2026-12-17)
+
+A new Inspector, memories that arrive when they are needed, and a way to ask an agent to remember something.
+
+- **The Inspector is rebuilt.** The page at `http://127.0.0.1:7741/` has a screen each for the graph, scrolls, forms, history, pulse, curator, activity, checks, health, logs and settings. It is drawn by the server with Laravel Rust templates and works on a phone. A scroll can be given a title of your own; it is kept beside the conversation and the curator never reads it. Retired memories are hidden until **Show retired** is ticked.
+- **No reply is lost to a busy store.** From 8 to 17 December 36 agent replies on the owner's machine were dropped because the store was busy for more than three seconds. A hook now writes each message to a small file in `pending` first and removes it once it is stored; what one hook could not store, or was stopped before storing, the next one stores, once, with its own time.
+- **Waiting is fair.** Programs that want the store line up (`store.queue`), and opening a store that is already set up writes nothing. A memb from before this version can still use the same store.
+- **Recall says less and means more.** The prompt hook adds a memory only when it stands out from the rest of the graph or matches the prompt's own words; small talk and messages the host writes itself add nothing. Short commands count too (`scroll.min_prompt_chars` is now 20, was 100). The first prompt after a pause waits up to 4.5 seconds for the model to load, so it is not answered by keywords alone.
+- **`remember` skill.** Asked to remember, correct or forget something, an agent searches first, updates what is there instead of adding a second one, and says what it saved. Only on request; when a message asks for it, the prompt hook reminds the agent that agreeing saves nothing. A second topic of the same name is not made. A `remember` that repeats a memory word for word writes nothing; one that says nearly the same comes back with `close_to`.
+- **The curator reads whole chunks.** Long pages were cut by the agent host and arrived empty; a page now fits and says where the rest begins (`next_offset`). Facts of one project are no longer refused as details of each other, and a refusal names every close fact at once. New memories are searchable by meaning as soon as a curation ends.
+
 ## 0.52.7 (2026-12-15)
 
 - Scheduled maintenance leaves a local record in `daemon.log` after the console closes. The daemon keeps the current file and one older copy, at most 256 KiB each. Only safe outcome lines are saved; console messages and retry timing are unchanged.
