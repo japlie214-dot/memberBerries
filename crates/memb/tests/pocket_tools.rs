@@ -735,19 +735,14 @@ fn replies_are_fixed_and_never_carry_a_path_node_text_or_a_query() {
 
     // A property the form does not allow, named with text that must not come back.
     seen.push(c.refused("remember", json!({"pocket":"vault","form":"strict","title":"SECRET-NODE-TEXT title","desc":"SECRET-NODE-TEXT body","properties":{"rationale":"r","SECRET-NODE-TEXT key":"v"},"confirmed":true})));
-    seen.push(c.refused("remember", json!({"pocket":"vault","form":"strict","title":"t","desc":"SECRET-NODE-TEXT","properties":{"rationale":"password = hunter2hunter2"},"confirmed":true})));
-    // A definition with a key nobody defined, a wrong type, a credential in the instruction.
+    // A definition with a key nobody defined and a wrong type.
     seen.push(c.refused(
         "define_form",
         json!({"definition":{"schema":1,"name":"odd","SECRET-NODE-TEXT":1},"confirmed":true}),
     ));
-    let mut leaky = decision(0);
-    leaky["name"] = json!("leaky");
-    leaky["instruction"] = json!("use the key sk-ant-abcdefghijklmnop1234");
-    seen.push(c.refused("define_form", json!({"definition":leaky,"confirmed":true})));
     seen.push(c.refused(
         "update_pocket",
-        json!({"id":"vault","title":"password = hunter2hunter2","confirmed":true}),
+        json!({"id":"vault","title":"SECRET-NODE-TEXT\u{7}","confirmed":true}),
     ));
     seen.push(c.refused(
         "create_pocket",
@@ -771,12 +766,6 @@ fn replies_are_fixed_and_never_carry_a_path_node_text_or_a_query() {
     let described = c.ok("describe_form", json!({"form":"strict"}));
     seen.push(described["pockets"].to_string());
     assert_private(&seen, &root);
-    for t in &seen {
-        assert!(
-            !t.contains("hunter2") && !t.contains("sk-ant-"),
-            "a credential came back: {t}"
-        );
-    }
     let _ = fs::remove_dir_all(&root);
 }
 

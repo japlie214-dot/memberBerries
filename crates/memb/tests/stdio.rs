@@ -199,7 +199,6 @@ fn unified_graph_writes_ask_for_no_confirmed_flag() {
         json!([])
     );
     let draft = json!({"title":"Orchard","desc":"Synthetic example","form":"topic","parents":[],"properties":{"source":"test"}});
-    assert!(a.tool("remember", json!({"title":"secret","desc":"sk-1234567890abcdefghijkl","form":"topic","confirmed":true})).0);
     // No `confirmed` flag is asked for.
     let first = a.tool("remember", draft.clone());
     assert!(!first.0, "{:?}", first.1);
@@ -614,12 +613,13 @@ fn hygiene_warnings_never_block_or_change_what_is_stored() {
     assert!(!error);
     assert!(plain.get("warnings").is_none());
 
-    // The secret check is unchanged: still rejected, nothing stored.
-    let (error, _) = client.tool(
+    // What the user asks to keep is kept as it is: memb judges no text (0.54.0).
+    let (error, kept) = client.tool(
         "remember",
-        json!({"title":"Key","desc":"sk-1234567890abcdefghijkl","form":"topic","confirmed":true}),
+        json!({"title":"Key","desc":"password = sk-1234567890abcdefghijkl","form":"topic","properties":{"password":"abcdefghijk"}}),
     );
-    assert!(error);
+    assert!(!error);
+    assert_eq!(kept["node"]["desc"], "password = sk-1234567890abcdefghijkl");
 
     drop(client);
     std::fs::remove_dir_all(root).unwrap();

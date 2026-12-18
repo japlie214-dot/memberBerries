@@ -5,6 +5,16 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.54.0 (2026-12-17)
+
+Credentials in conversations are masked by Kingfisher instead of refused by a rule of memb's own.
+
+- **Masked, not dropped.** memb used to refuse a whole message when a small pattern of its own saw a "password" in it, also in ordinary words such as "the bearer credential". [Kingfisher](https://github.com/mongodb/kingfisher), MongoDB's open-source scanner, now does this with its own built-in rules, unchanged: what it finds becomes `[REDACTED]`, and the rest of the message is kept. Scrolls stored before this version are not scanned again.
+- **The daemon stores the messages.** A hook only writes the message down; the daemon masks it and puts it into the scroll a few seconds later. A hook needs the store only to search. While the daemon is off the messages wait, and `memb routine run-now` stores them too.
+- **No more hidden pages.** A line break could make harmless words look like a password, and then the Inspector and the curator were refused the whole page. They read what is stored, which is masked.
+- **What you ask for is kept.** Saving a memory, a form, a pocket or a title no longer refuses text that looks like a credential, and the local error log no longer withholds it. Agents are told to save one only when you explicitly ask.
+- **`remember` skill.** Agents say a memory in their own words, in the terms of the memories around it, and correct a neighbour the new memory makes untrue.
+
 ## 0.53.0 (2026-12-17)
 
 A new Inspector, memories that arrive when they are needed, and a way to ask an agent to remember something.

@@ -497,23 +497,6 @@ impl std::fmt::Display for ValidationError {
 }
 impl std::error::Error for ValidationError {}
 
-fn secret_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)-----BEGIN +(?:[A-Z0-9]+ +)*PRIVATE +KEY-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_|github_pat_|sk-(?:proj-|ant-)?|xox[baprs]-)[A-Z0-9_\-]{12,}|\b(?:bearer|api[_ -]?key|password|passwd|secret|access[_ -]?token)\s*[:= ]\s*\S{8,}")
-            .expect("valid secret regex")
-    })
-}
-
-pub fn reject_secrets(text: &str) -> Result<(), ValidationError> {
-    if secret_regex().is_match(text) {
-        return Err(ValidationError(
-            "rejected: input appears to contain a credential or private key".into(),
-        ));
-    }
-    Ok(())
-}
-
 pub fn validate_title(title: &str) -> Result<String, ValidationError> {
     let trimmed = title.trim();
     if trimmed.is_empty() {
@@ -527,7 +510,6 @@ pub fn validate_title(title: &str) -> Result<String, ValidationError> {
             "title exceeds {MAX_TITLE_BYTES} UTF-8 bytes"
         )));
     }
-    reject_secrets(trimmed)?;
     Ok(trimmed.to_string())
 }
 
@@ -547,7 +529,6 @@ pub fn validate_desc(desc: &str) -> Result<String, ValidationError> {
     {
         return Err(ValidationError("desc contains control characters".into()));
     }
-    reject_secrets(trimmed)?;
     Ok(trimmed.to_string())
 }
 
@@ -558,35 +539,6 @@ pub fn validate_properties(props: &BTreeMap<String, Value>) -> Result<(), Valida
         return Err(ValidationError(format!(
             "properties JSON exceeds {MAX_PROPERTIES_BYTES} bytes"
         )));
-    }
-    fn check_value(value: &Value) -> Result<(), ValidationError> {
-        match value {
-            Value::String(text) => reject_secrets(text),
-            Value::Array(values) => {
-                for value in values {
-                    check_value(value)?;
-                }
-                Ok(())
-            }
-            Value::Object(map) => {
-                for (key, value) in map {
-                    reject_secrets(key)?;
-                    if let Value::String(text) = value {
-                        reject_secrets(&format!("{key}={text}"))?;
-                    }
-                    check_value(value)?;
-                }
-                Ok(())
-            }
-            _ => Ok(()),
-        }
-    }
-    for (key, value) in props {
-        reject_secrets(key)?;
-        if let Value::String(text) = value {
-            reject_secrets(&format!("{key}={text}"))?;
-        }
-        check_value(value)?;
     }
     Ok(())
 }
@@ -606,7 +558,6 @@ pub fn validate_edge_label(label: &str) -> Result<String, ValidationError> {
             "edge label must not contain control characters".into(),
         ));
     }
-    reject_secrets(trimmed)?;
     Ok(trimmed.to_string())
 }
 
@@ -914,11 +865,6 @@ mod tests {
     }
 
     #[test]
-    fn hygiene_warnings_do_not_replace_the_secret_check() {
-        assert!(validate_desc("password=synthetic-value-123").is_err());
-    }
-
-    #[test]
     fn validates_draft_with_desc_and_properties() {
         let mut props = BTreeMap::new();
         props.insert("confidence".into(), serde_json::json!(0.92));
@@ -930,40 +876,6 @@ mod tests {
             properties: props,
         };
         assert!(d.validate().is_ok());
-    }
-
-    #[test]
-    fn rejects_nested_credential_fields_and_unescaped_values() {
-        for value in [
-            serde_json::json!({"password": "synthetic-value-123"}),
-            serde_json::json!([{"api_key": "synthetic-value-123"}]),
-            serde_json::json!({"text": "password=synthetic-value-123"}),
-        ] {
-            let props = BTreeMap::from([("nested".to_string(), value)]);
-            assert!(validate_properties(&props).is_err());
-        }
-        assert!(validate_properties(&BTreeMap::from([(
-            "confidence".into(),
-            serde_json::json!(0.9)
-        )]))
-        .is_ok());
-    }
-
-    #[test]
-    fn rejects_secret_in_properties() {
-        let mut props = BTreeMap::new();
-        props.insert(
-            "token".into(),
-            serde_json::json!("sk-1234567890abcdefghijkl"),
-        );
-        let d = Draft {
-            title: "Bad Node".into(),
-            desc: "Clean desc".into(),
-            form: Form::Topic,
-            edges: vec![],
-            properties: props,
-        };
-        assert!(d.validate().is_err());
     }
 }
 
@@ -1003,11 +915,6 @@ mod edge_tests {
         assert!(validate_edge_label(&"\u{e9}".repeat(11)).is_err());
         assert!(validate_edge_label("a\nb").is_err(), "a line break");
         assert!(validate_edge_label("a\tb").is_err(), "a control character");
-        assert!(
-            validate_edge_label("password=hunter22").is_err(),
-            "a credential (and too long)"
-        );
-        assert!(validate_edge_label("api_key=abcdefgh").is_err());
     }
 
     #[test]

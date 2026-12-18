@@ -382,13 +382,6 @@ impl Curator {
             .with_db(|db| memb_scroll::read_chunk(db, chunk, offset, limit as usize))
             .map_err(|_| "unable to read the chunk")?
             .ok_or("no such chunk: the store holds no chunk by that id")?;
-        let text = serde_json::to_string(&json!({"chunk": data}))
-            .map_err(|_| "unable to read the chunk")?;
-        if memb_core::reject_secrets(&text).is_err() {
-            return Err(
-                "the chunk holds something that looks like a credential; it is not shown".into(),
-            );
-        }
         let mut view = serde_json::to_value(&data).map_err(|_| "unable to read the chunk")?;
         fit_page(&mut view, offset);
         Ok((marked(json!({"chunk": view}).to_string()), json!({})))
@@ -742,9 +735,6 @@ impl Curator {
             ));
         }
         self.check_graph(&proposed)?;
-        if memb_core::reject_secrets(&proposed.action_json.to_string()).is_err() {
-            return Err("the proposal holds something that looks like a credential".into());
-        }
         let pairs: Vec<(String, String)> = proposed
             .source_chunks
             .iter()
@@ -836,9 +826,6 @@ impl Curator {
             Some(Value::String(n)) => clip(n, 200).replace('\n', " "),
             Some(_) => return Err("remark must be text of up to 200 characters".into()),
         };
-        if memb_core::reject_secrets(&remark).is_err() {
-            return Err("the remark holds something that looks like a credential".into());
-        }
         // The remark is the agent's own words and may quote the conversation: it is kept in
         // the run log like the kept prompt copies, and not at all with MEMB_NO_CALL_TRANSCRIPTS=1.
         let kept = if std::env::var("MEMB_NO_CALL_TRANSCRIPTS").ok().as_deref() == Some("1") {

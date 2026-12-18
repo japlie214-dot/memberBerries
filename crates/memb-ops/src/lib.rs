@@ -323,8 +323,6 @@ pub fn write_obsidian_mirror(nodes: &BTreeMap<u64, Node>, dir: &Path) -> Result<
         return Err("mirror destination must be an existing directory".into());
     }
     for node in nodes.values().filter(|n| n.status == NodeStatus::Active) {
-        memb_core::reject_secrets(&node.title).map_err(|e| e.to_string())?;
-        memb_core::reject_secrets(&node.desc).map_err(|e| e.to_string())?;
         memb_core::validate_properties(&node.properties).map_err(|e| e.to_string())?;
     }
     let mut count = 0;
@@ -660,26 +658,6 @@ mod tests {
         assert!(plan_rollback(&rev, Some(&before)).is_err());
         rev.op = "supersede_old".into();
         assert!(plan_rollback(&rev, Some(&after)).is_err());
-    }
-    #[test]
-    fn mirror_rejects_sensitive_snapshot_before_writing() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "memb-ops-sensitive-{}-{unique}",
-            std::process::id()
-        ));
-        std::fs::create_dir(&dir).unwrap();
-        let mut sensitive = node(2);
-        sensitive
-            .properties
-            .insert("password".into(), serde_json::json!("abcdefghijk"));
-        let nodes = BTreeMap::from([(1, node(1)), (2, sensitive)]);
-        assert!(write_obsidian_mirror(&nodes, &dir).is_err());
-        assert!(!dir.join("topic-1.md").exists());
-        std::fs::remove_dir(dir).unwrap();
     }
     #[test]
     fn caller_snapshot_is_independent_of_later_changes() {

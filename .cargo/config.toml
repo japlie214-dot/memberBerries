@@ -1,0 +1,4 @@
+# Kingfisher's checksums use aws-lc, which assembles its Windows code with NASM. Its own prebuilt
+# objects are used instead, so that building memb needs nothing more than Rust and MSVC.
+[env]
+AWS_LC_SYS_PREBUILT_NASM = "1"

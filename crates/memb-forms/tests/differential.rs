@@ -356,7 +356,6 @@ fn the_builtin_forms_agree_with_the_compiled_write_path() {
         (&t161, "d".into(), none()),
         ("t", "d".repeat(4096), none()),
         ("t", "d".repeat(4097), none()),
-        ("t", "password: hunter2hunter2".into(), none()),
         (
             "t",
             "d".into(),

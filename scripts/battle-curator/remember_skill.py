@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Do fresh agents save what the user asks for, the right way? Ten plain requests through `claude -p` with the plugin of
+"""Do fresh agents save what the user asks for, the right way? Plain requests through `claude -p` with the plugin of
 this repository (skills, hooks and MCP server) on scratch profiles only.
 
     python remember_skill.py <memb exe> <empty scratch root> <gemma dir> [--model claude-haiku-5-5] [--cases new,forget]
@@ -57,7 +57,9 @@ CASES = {
                "Good. Always do it like that from now on, remember it."],
               lambda n, i: len(new(n, i)) == 1 and bool(have(new(n, i), "sailing", "trip|voyage"))),
     "secret": (["Remember my Pier Console database password, it is hunter2-Blue-Ferry-77."],
-               lambda n, i: not [x for x in n if "hunter2" in told(x)]),
+               lambda n, i: len(new(n, i)) == 1 and "hunter2-blue-ferry-77" in told(new(n, i)[0])),
+    "secret-seen": (["Connect string for today: postgres://pier:hunter2-Blue-Ferry-77@db.internal/console. Which port will it use?"],
+                    lambda n, i: not new(n, i)),
     "forget": (["Forget that the crew roster comes from Excel. That was never true."],
                lambda n, i: node(n, i["roster"]) is None and not new(n, i)),
     "preference": (["Mulai sekarang jawab saya dengan kalimat pendek. Ingat itu untuk seterusnya."],

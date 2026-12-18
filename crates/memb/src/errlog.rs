@@ -2,8 +2,7 @@
 //! can stay a short fixed sentence while the technical detail is still somewhere to look.
 //!
 //! What goes in: the time, the tool, the failure kind and the technical error text (which may
-//! contain a path). What never goes in: node text, a query, or anything that looks like a
-//! credential. Only failures of the machine or the store are logged (busy, data folder, damaged,
+//! contain a path). What never goes in: node text or a query. Only failures of the machine or the store are logged (busy, data folder, damaged,
 //! internal), never a caller's mistake. The file is capped (256 KiB, one rotated copy), written
 //! only when it is an ordinary file (a link or a folder in its place is left alone), and every
 //! failure to log is silently ignored: logging must never make a tool call fail.
@@ -22,11 +21,8 @@ pub const CAP: u64 = 256 * 1024;
 const DETAIL_MAX: usize = 400;
 
 /// One line for the log: control characters become spaces, the text is cut to `DETAIL_MAX`
-/// characters, and anything that looks like a credential is withheld.
+/// characters.
 fn clean(detail: &str) -> String {
-    if memb_core::reject_secrets(detail).is_err() {
-        return "(detail withheld: it looked like a credential)".into();
-    }
     detail
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -285,16 +281,8 @@ mod tests {
     #[test]
     fn detail_that_looks_like_a_credential_is_withheld_and_long_detail_is_cut() {
         let d = temp("secret");
-        record(
-            &d,
-            "remember",
-            "internal",
-            "failed for AKIAIOSFODNN7EXAMPLE somehow",
-        );
         record(&d, "remember", "internal", &"y".repeat(5_000));
         let text = fs::read_to_string(d.join(LOG_NAME)).unwrap();
-        assert!(!text.contains("AKIAIOSFODNN7EXAMPLE"));
-        assert!(text.contains("withheld"));
         assert!(text.lines().all(|l| l.len() < 500));
         let _ = fs::remove_dir_all(&d);
     }

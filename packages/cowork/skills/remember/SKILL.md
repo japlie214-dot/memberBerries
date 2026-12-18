@@ -11,7 +11,7 @@ Save only what the user asked for. When you notice something worth keeping that 
 
 ## Steps
 
-1. **Say it so it stands alone.** One idea, one plain sentence, with the real names and values in it. A reader with no access to this conversation must understand it. For "do it like that from now on", "that" is what the user asked for or approved in the messages before, not how you went about it: read back and write it out. Add nothing they did not say. If you cannot tell what they mean, ask one short question and save nothing yet. Several separate things are several memories.
+1. **Say it in your own words, so it stands alone.** The Memory Pocket is fluid: do not copy the user's sentence. Work out what they meant from the conversation and, after step 2, from the memories around it. Write that: one idea, plainly, with the real names and values in it, in the terms its neighbours use. A reader with no access to this conversation must understand it. For "do it like that from now on", "that" is what the user asked for or approved in the messages before, not how you went about it: read back and write it out. Context explains what they meant; it never adds a rule they did not give. If you cannot tell what they mean, ask one short question and save nothing yet. Several separate things are several memories.
 2. **Search first.** `search` with the subject's name and the key word. Read what comes back.
 3. **Choose one:**
 
@@ -25,8 +25,9 @@ Save only what the user asked for. When you notice something worth keeping that 
 | The user says it is wrong, or to forget it | `retract` that node. If a reply says others depend on it, tell the user which and ask |
 
 4. **Place it.** A fact hangs under a topic: a standing subject such as a project, a tool, a system or a person. Use the topic the search showed; search the project's name if none did. Make a new topic (`form: "topic"`, no edges) only when nothing fits. How the user likes to work in general goes under the topic "Owner preferences"; search for it or an equivalent first. When a fact belongs to two topics, give it two edges; do not save it twice.
-5. **Read the reply.** `close_to` lists memories that may say the same. If one does, `update` it with what is new and `retract` the node you just made.
-6. **Tell the user in one line** what is saved and where, for example: Saved under Pier Console: "Deploy only with hcx" (#125).
+5. **Look at the neighbours.** When what the user said makes a memory you found untrue or out of date, correct that one too, and say so.
+6. **Read the reply.** `close_to` lists memories that may say the same. If one does, `update` it with what is new and `retract` the node you just made.
+7. **Tell the user in one line** what is saved and where, for example: Saved under Pier Console: "Deploy only with hcx" (#125).
 
 ```json
 {"form": "fact", "title": "Pier Console deploys only with hcx",
@@ -38,7 +39,7 @@ Save only what the user asked for. When you notice something worth keeping that 
 
 ## Do not save
 
-- Passwords, keys, tokens, or personal data about other people. Say why you did not.
+- A password, key or token you came across yourself. When the user explicitly asks you to save one, save it: it is their memory. Say once that memb keeps it as plain text on this machine.
 - Your own guesses, task progress, logs, code or whole messages.
 - Something that only matters today. Keep to it in this session, and tell the user it is not saved for later.
 

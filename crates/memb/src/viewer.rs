@@ -347,7 +347,7 @@ pub fn chunk(store: &Store, args: &Value) -> Result<Value, String> {
         .with_db(|db| memb_scroll::read_chunk(db, id, offset, limit))
         .map_err(|_| "Cannot read the local store.".to_string())?
         .ok_or("no such chunk")?;
-    shown_if_clean(chunk)
+    Ok(chunk)
 }
 
 /// Chunk words are shown only while capture is on and memory is not switched off.
@@ -356,16 +356,6 @@ fn scroll_gate(capture_on: bool, memory_off: bool) -> Result<(), String> {
         return Err("scroll access is disabled (capture is off or memory is switched off)".into());
     }
     Ok(())
-}
-
-/// A chunk that holds something that looks like a credential is refused, never shown.
-fn shown_if_clean(chunk: Value) -> Result<Value, String> {
-    if memb_core::reject_secrets(&chunk.to_string()).is_err() {
-        return Err(
-            "the chunk holds something that looks like a credential; it is not shown".into(),
-        );
-    }
-    Ok(chunk)
 }
 
 /// What the captured sessions hold (`memb_scroll::evidence_overview`): counts, times and states,
@@ -381,7 +371,7 @@ pub fn evidence(store: &Store, args: &Value) -> Result<Value, String> {
 
 /// What names each captured session in the list (0.52.4): the opening of its first summary or of
 /// its live scroll, one line each. This is conversation text, so it is behind the same gate as
-/// reading a scroll, and a text that looks like a credential gives an empty line (judged whole, before the cut).
+/// reading a scroll.
 pub fn scroll_titles(store: &Store, args: &Value) -> Result<Value, String> {
     if !args.as_object().ok_or("invalid arguments")?.is_empty() {
         return Err("unexpected argument".into());
@@ -390,11 +380,8 @@ pub fn scroll_titles(store: &Store, args: &Value) -> Result<Value, String> {
         crate::capture_enabled(),
         memb_scroll::is_memory_disabled(None, &[]),
     )?;
-    // Each text is judged whole, before it is cut to a line.
     store
-        .with_db(|db| {
-            memb_scroll::session_openers(db, 100, &|t| memb_core::reject_secrets(t).is_ok())
-        })
+        .with_db(|db| memb_scroll::session_openers(db, 100))
         .map_err(|_| "Cannot read the local store.".to_string())
 }
 
@@ -411,8 +398,6 @@ pub fn name_scroll(
         memb_scroll::is_memory_disabled(None, &[]),
     )?;
     let to = memb_scroll::session_title(title)?;
-    memb_core::reject_secrets(&to)
-        .map_err(|_| "the title looks like it holds a credential".to_string())?;
     if !store.with_db(|db| memb_scroll::session_exists(db, session))? {
         return Err("no such session".into());
     }
@@ -432,8 +417,7 @@ pub fn name_scroll(
 }
 
 /// One session's live scroll (0.51.0): its client, state and the messages still open, a page at a
-/// time. This is conversation text, so it is behind the same gate as a chunk and refused when it
-/// holds something that looks like a credential.
+/// time. This is conversation text, so it is behind the same gate as a chunk.
 pub fn scroll(store: &Store, args: &Value) -> Result<Value, String> {
     let args = args.as_object().ok_or("invalid arguments")?;
     if args
@@ -484,7 +468,7 @@ pub fn scroll(store: &Store, args: &Value) -> Result<Value, String> {
     let total = scroll.messages.len();
     let shown: Vec<&memb_scroll::ScrollMessage> =
         scroll.messages.iter().skip(offset).take(limit).collect();
-    shown_if_clean(serde_json::json!({
+    Ok(serde_json::json!({
         "session": id,
         "cli": scroll.cli,
         "updated_at_ms": scroll.updated_at_ms,
@@ -797,14 +781,10 @@ mod tests {
     }
 
     #[test]
-    fn chunk_words_are_gated_and_credentials_are_never_shown() {
+    fn chunk_words_are_gated() {
         assert!(scroll_gate(true, false).is_ok());
         assert!(scroll_gate(false, false).is_err());
         assert!(scroll_gate(true, true).is_err());
-        assert!(shown_if_clean(json!({"messages":[{"text":"plain words"}]})).is_ok());
-        let key = format!("api_key = sk-{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6");
-        let refused = shown_if_clean(json!({"messages":[{"text":key}]}));
-        assert!(refused.unwrap_err().contains("credential"));
     }
 
     #[test]

@@ -841,10 +841,6 @@ pub fn run_curate(
     if sent.is_empty() || dry_run {
         return Ok(summary);
     }
-    if !agentic {
-        // Defense in depth: capture already refuses credentials; never send one onward.
-        memb_core::reject_secrets(&prompt).map_err(|_| "sensitive text found; nothing was sent")?;
-    }
     writeln!(
         notice,
         "memb: {} {} evidence packet(s) with {} chunk(s) of private conversation text {} `{}`",
@@ -905,8 +901,6 @@ pub fn run_curate(
     if !text_packets.is_empty() {
         let owned: Vec<packets::LinkedPacket> = text_packets.iter().map(|p| (*p).clone()).collect();
         let (text_prompt, text_included) = backend::build_packet_prompt(&owned, &catalog);
-        memb_core::reject_secrets(&text_prompt)
-            .map_err(|_| "sensitive text found; nothing was sent")?;
         let text_sent: Vec<&packets::LinkedPacket> =
             text_included.iter().map(|&i| text_packets[i]).collect();
         if agentic {
@@ -943,10 +937,6 @@ pub fn run_curate(
     }
     for p in proposals {
         // The proposal is validated now and again when applied.
-        if memb_core::reject_secrets(&p.action_json.to_string()).is_err() {
-            skipped.push("a proposal holds something that looks like a credential".into());
-            continue;
-        }
         if let Err(why) = Proposal::prepare(p.action.clone(), &p.sources) {
             // memb's own sentence (a limit, a missing parent); control characters are
             // dropped and it is cut, so a long one cannot flood the log.
@@ -1128,7 +1118,7 @@ fn is_cascade(store: &Store, action: &CuratorAction) -> Result<bool, String> {
 
 /// Applies the proposals of one run by itself, within the rails: not while paused, at most
 /// `curator.max_auto_edits` per run (0, the default, is no limit), never a cascading
-/// retraction, and a secret check on the exact action. Anything held stays pending for `proposals apply`. Returns the ids
+/// retraction. Anything held stays pending for `proposals apply`. Returns the ids
 /// applied and the number held.
 fn auto_apply(
     store: &Store,
@@ -1165,8 +1155,6 @@ fn auto_apply(
             if applied.len() >= limit || is_cascade(store, &action)? {
                 return Ok(None);
             }
-            memb_core::reject_secrets(&p.action.to_string())
-                .map_err(|_| "sensitive text".to_string())?;
             Ok(Some(Proposal::prepare(action, &p.sources)?))
         })();
         match ready {
@@ -1358,7 +1346,7 @@ pub fn consolidation_pass(
                 .ok()
                 .is_some_and(|action| Proposal::prepare(action, &plan.sources).is_ok())
         });
-        if !valid || memb_core::reject_secrets(&format!("{update}{retract}")).is_err() {
+        if !valid {
             continue;
         }
         store.with_db(|db| {
@@ -1410,14 +1398,10 @@ fn summarize_staged(
     }
     for chunk in todo {
         let prompt = backend::build_summary_prompt(&flatten(&chunk.messages));
-        memb_core::reject_secrets(&prompt).map_err(|_| "sensitive text found; nothing was sent")?;
         let reply = models.run(store, now, "summary", &prompt, notice)?;
         let Ok((text, explicit)) = backend::parse_summary(&reply) else {
             continue;
         };
-        if memb_core::reject_secrets(&text).is_err() {
-            continue;
-        }
         if store
             .with_db(|db| memb_scroll::set_chunk_summary(db, &chunk.chunk_id, &text, explicit))?
         {
@@ -1558,7 +1542,6 @@ pub fn apply_interactive(
         .map_err(|_| "stored proposal is not a valid action")?;
     let prepared = Proposal::prepare(action, &proposal.sources)?;
     let display = serde_json::to_string(&show(store, id)?).map_err(|_| "preview failed")?;
-    memb_core::reject_secrets(&display).map_err(|_| "sensitive preview rejected")?;
     writeln!(
         output,
         "{display}\nType APPLY {id} to confirm, or anything else to cancel:"

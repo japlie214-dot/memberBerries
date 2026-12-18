@@ -82,8 +82,23 @@ impl Dir {
         assert!(child.wait().unwrap().success());
     }
     fn scroll(&self, session: &str) -> Vec<(Role, String)> {
-        Store::open(&self.0)
-            .unwrap()
+        let store = Store::open(&self.0).unwrap();
+        // The daemon's step, with a stand-in for Kingfisher (tested in `mask.rs`).
+        let mut held = Default::default();
+        let ready = memb_scroll::pending::masked(
+            &self.0,
+            &|t| Ok(t.replace("KEY-1", "[REDACTED]")),
+            &mut held,
+        );
+        let limits = memb_scroll::ScrollLimits {
+            max_messages: 10,
+            retain_tail: 2,
+            ..Default::default()
+        };
+        store
+            .with_db(|db| Ok(memb_scroll::pending::settle(db, &ready, &limits, &mut held)))
+            .unwrap();
+        store
             .with_db(|db| memb_scroll::read_scroll(db, session))
             .unwrap()
             .map(|s| {

@@ -147,6 +147,7 @@ def build(tag=None):
     for filename, (host, paths) in LAYOUTS.items():
         entries = {f: (ROOT / "packages" / host / f).read_bytes() for f in paths}
         entries["server/memb.exe"] = exe
+        entries["THIRD-PARTY.md"] = (ROOT / "THIRD-PARTY.md").read_bytes()
         for name, data in entries.items():
             if name.endswith(".json"):
                 json.loads(data)

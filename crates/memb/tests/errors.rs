@@ -453,11 +453,6 @@ fn no_error_reply_or_log_line_echoes_a_path_node_text_a_query_or_a_credential() 
     );
     run(
         &mut c,
-        "remember secret body",
-        json!({"name":"remember","arguments":{"title":"t","desc":format!("key {secret} {node_text}"),"form":"topic","confirmed":true}}),
-    );
-    run(
-        &mut c,
         "remember bad properties",
         json!({"name":"remember","arguments":{"title":"t","desc":node_text,"form":"topic","properties":[query_text],"confirmed":true}}),
     );

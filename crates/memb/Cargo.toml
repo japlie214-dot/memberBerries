@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+kingfisher-scanner = "=5.0.1"
 laravel-rust = { version = "=0.3.0", default-features = false, features = ["minijinja"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 memb-core = { path = "../memb-core" }

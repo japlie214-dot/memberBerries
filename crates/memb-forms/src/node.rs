@@ -361,14 +361,6 @@ mod tests {
             run(&d, "", json!({"rationale": "w", "other": 1}), json!([])).unwrap_err(),
             "form \"decision\" allows no property \"other\""
         );
-        assert!(run(
-            &d,
-            "",
-            json!({"rationale": "password: hunter2hunter2"}),
-            json!([])
-        )
-        .unwrap_err()
-        .contains("credential"));
         assert_eq!(
             run(&d, &"d".repeat(201), json!({"rationale": "w"}), json!([])).unwrap_err(),
             "desc exceeds 200 UTF-8 bytes"

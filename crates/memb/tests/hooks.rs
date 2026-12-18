@@ -58,6 +58,17 @@ impl Env {
     }
     fn messages(&self, session: &str) -> Vec<(Role, String)> {
         let store = Store::open(&self.data).unwrap();
+        // The daemon's step, with a stand-in for Kingfisher (tested in `mask.rs`).
+        let mut held = Default::default();
+        let ready = memb_scroll::pending::masked(
+            &self.data,
+            &|t| Ok(t.replace("KEY-1", "[REDACTED]")),
+            &mut held,
+        );
+        let limits = memb_scroll::ScrollLimits::default();
+        store
+            .with_db(|db| Ok(memb_scroll::pending::settle(db, &ready, &limits, &mut held)))
+            .unwrap();
         store
             .with_db(|db| memb_scroll::read_scroll(db, session))
             .unwrap()
@@ -167,10 +178,9 @@ fn capture_is_on_by_default_and_every_off_switch_wins() {
 }
 
 #[test]
-fn secrets_oversize_and_bad_sessions_are_rejected() {
+fn oversize_and_bad_sessions_are_rejected() {
     let e = Env::new("reject");
     let cases = [
-        json!({"session_id": "s1", "cwd": cwd(&e), "prompt": "password=hunter2hunter2"}),
         json!({"session_id": "s1", "cwd": cwd(&e), "prompt": "x".repeat(16 * 1024 + 1)}),
         json!({"session_id": "../escape", "cwd": cwd(&e), "prompt": "hi"}),
         json!({"session_id": "s1", "cwd": "relative/dir", "prompt": "hi"}),
@@ -365,7 +375,7 @@ fn antigravity_ignores_unfinished_unknown_or_foreign_input() {
     e.capture("agy", "assistant-stop", &stop(&e, &a, &b.transcript, true));
     assert!(e.messages("agy_conv-2").is_empty());
 
-    // Truncated, secret-bearing or answer-less transcripts capture nothing.
+    // Truncated or answer-less transcripts capture nothing.
     let truncated = json!({"source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "content": "cut", "truncated_fields": ["content"]});
     let t = agy_fixture(
         &e,
@@ -373,22 +383,13 @@ fn antigravity_ignores_unfinished_unknown_or_foreign_input() {
         &[rec("USER_EXPLICIT", "USER_INPUT", "q"), truncated],
     );
     e.capture("agy", "assistant-stop", &stop(&e, &t, &t.transcript, true));
-    let s = agy_fixture(
-        &e,
-        "conv-4",
-        &[
-            rec("USER_EXPLICIT", "USER_INPUT", "password=hunter2hunter2"),
-            rec("MODEL", "PLANNER_RESPONSE", "a"),
-        ],
-    );
-    e.capture("agy", "assistant-stop", &stop(&e, &s, &s.transcript, true));
     let n = agy_fixture(
         &e,
         "conv-5",
         &[rec("USER_EXPLICIT", "USER_INPUT", "only a question")],
     );
     e.capture("agy", "assistant-stop", &stop(&e, &n, &n.transcript, true));
-    for id in ["agy_conv-3", "agy_conv-4", "agy_conv-5"] {
+    for id in ["agy_conv-3", "agy_conv-5"] {
         assert!(e.messages(id).is_empty(), "{id}");
     }
 }
@@ -564,9 +565,10 @@ fn a_request_to_remember_is_pointed_at_memb() {
     }
 }
 
-/// A busy store must not cost a message: the hook writes it down and the next one stores it.
+/// A hook asks nothing of the store to keep a message: it is written down, and it reaches the
+/// scroll masked when the daemon takes it.
 #[test]
-fn a_reply_that_meets_a_busy_store_is_stored_by_the_next_hook() {
+fn a_reply_is_kept_while_the_store_is_busy_and_stored_masked() {
     let e = Env::new("busy-store");
     drop(Store::open(&e.data).unwrap());
     let lock = std::fs::OpenOptions::new()
@@ -580,16 +582,19 @@ fn a_reply_that_meets_a_busy_store_is_stored_by_the_next_hook() {
     e.capture(
         "cc",
         "assistant-stop",
-        &reply("the reply nobody should lose"),
+        &reply("the reply nobody should lose, with KEY-1"),
     );
     let log = std::fs::read_to_string(e.data.join("hooks.log")).unwrap();
-    assert!(log.contains("outcome=kept-for-later"), "{log}");
+    assert!(
+        log.contains("event=assistant-stop outcome=captured"),
+        "{log}"
+    );
     assert!(!log.contains("nobody should lose"));
     lock.unlock().unwrap();
     e.capture("cc", "assistant-stop", &reply("the reply after it"));
     let have = e.messages("cc_s");
     assert_eq!(have.len(), 2, "{have:?}");
-    assert!(format!("{:?}", have[0]).contains("nobody should lose"));
+    assert_eq!(have[0].1, "the reply nobody should lose, with [REDACTED]");
     assert_eq!(
         std::fs::read_dir(e.data.join("pending")).unwrap().count(),
         0

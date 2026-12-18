@@ -9,7 +9,7 @@
 //! untrusted text written by whoever defined the form.
 
 use crate::switches::Switches;
-use memb_core::{reject_secrets, Draft, Edge, EdgeSpec, NodePatch, MAX_EDGES};
+use memb_core::{Draft, Edge, EdgeSpec, NodePatch, MAX_EDGES};
 use memb_forms::{
     validate_node, FormDef, FormNodeInput, Registry, StoredForm, TargetInfo, MAX_CUSTOM_FORMS,
 };
@@ -234,9 +234,6 @@ fn check_text(e: &str) -> String {
     }
     if let Some(hint) = crate::validation_hint(e) {
         return hint.to_owned();
-    }
-    if e.starts_with("rejected: input appears to contain a credential") {
-        return "input appears to contain a credential or private key".to_owned();
     }
     scrub(e)
 }
@@ -479,9 +476,9 @@ fn custom_id(tool: &str, root: &Path, id: &str) -> Result<(), Cow<'static, str>>
 }
 
 fn check_text_field(text: &str, max: usize, what: &'static str) -> Result<(), Cow<'static, str>> {
-    if text.len() > max || text.chars().any(char::is_control) || reject_secrets(text).is_err() {
+    if text.len() > max || text.chars().any(char::is_control) {
         return Err(Cow::Owned(format!(
-            "{what} is at most {max} bytes, with no control characters or credentials"
+            "{what} is at most {max} bytes, with no control characters"
         )));
     }
     Ok(())

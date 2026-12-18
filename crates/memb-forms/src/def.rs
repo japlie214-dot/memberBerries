@@ -6,8 +6,7 @@ use crate::{
     MAX_FIELDS, MAX_INSTRUCTION_BYTES, MAX_SLOTS, MAX_SLOT_EDGES,
 };
 use memb_core::{
-    reject_secrets, validate_edge_label, EdgeDir, ValidationError, MAX_DESC_BYTES, MAX_TITLE_BYTES,
-    WARN_DESC_BYTES,
+    validate_edge_label, EdgeDir, ValidationError, MAX_DESC_BYTES, MAX_TITLE_BYTES, WARN_DESC_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -297,7 +296,7 @@ fn check_plain_text(
     {
         return Err(bad(format!("{what} contains control characters")));
     }
-    reject_secrets(text)
+    Ok(())
 }
 
 /// What `FormDef::parse` puts in front of its reason when the JSON is not the closed shape; the
@@ -1005,9 +1004,6 @@ mod tests {
             refused(decision(), |v| v["instruction"] = json!("x".repeat(401)))
                 .contains("exceeds 400")
         );
-        assert!(refused(decision(), |v| v["instruction"] =
-            json!("password: hunter2hunter2"))
-        .contains("credential"));
         assert!(
             refused(decision(), |v| v["instruction"] = json!("line\nbreak")).contains("control")
         );

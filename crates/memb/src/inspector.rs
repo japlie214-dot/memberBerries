@@ -847,6 +847,7 @@ fn hook_entry(line: &str) -> Option<Entry> {
         "captured" if n("captured") == 1 => ("quiet", "Kept 1 message".into()),
         "captured" => ("quiet", format!("Kept {} messages", n("captured"))),
         "kept-for-later" => ("", "Memory was busy, message kept for the next hook".into()),
+        "recall-busy" => ("", "Kept the prompt; memory was busy, no search".into()),
         "duplicate" => ("quiet", "Same reply again, not kept twice".into()),
         "excluded" => ("quiet", "Folder is on the ignore list".into()),
         "capture-disabled" => ("quiet", "Capture is off".into()),

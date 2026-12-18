@@ -1,3 +1,5 @@
+pub mod pending;
+
 pub use redb::Database;
 use redb::{ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
@@ -221,9 +223,6 @@ pub fn append_message_at(
     if !capture_opt_in || is_memory_disabled(None, &[]) {
         return Err("scroll capture is disabled".into());
     }
-    for value in [content.as_str(), session_id, cli] {
-        memb_core::reject_secrets(value).map_err(|_| "potential secret rejected".to_string())?;
-    }
     let w = db.begin_write().map_err(|e| e.to_string())?;
     let rolled_chunk = {
         let mut scrolls = w.open_table(SCROLLS_TABLE).map_err(|e| e.to_string())?;
@@ -244,12 +243,17 @@ pub fn append_message_at(
                 updated_at_ms: ts,
             });
 
-        scroll.messages.push(ScrollMessage {
-            role,
-            content,
-            ts_ms: ts,
-        });
-        scroll.updated_at_ms = ts;
+        // In the order it was said, also when a message that waited longer is stored after a newer one.
+        let place = scroll.messages.partition_point(|m| m.ts_ms <= ts);
+        scroll.messages.insert(
+            place,
+            ScrollMessage {
+                role,
+                content,
+                ts_ms: ts,
+            },
+        );
+        scroll.updated_at_ms = scroll.updated_at_ms.max(ts);
 
         let mut meta = meta_tbl
             .get(session_id)
@@ -257,7 +261,7 @@ pub fn append_message_at(
             .map(|v| serde_json::from_slice::<SessionMeta>(v.value()).map_err(|e| e.to_string()))
             .transpose()?
             .unwrap_or_default();
-        meta.last_active_ms = ts;
+        meta.last_active_ms = meta.last_active_ms.max(ts);
 
         let emitted = if scroll.messages.len() >= limits.max_messages {
             let chunk_index = meta.total_chunks;
@@ -860,13 +864,8 @@ pub fn set_session_title(db: &Database, session: &str, title: &str) -> Result<()
 
 /// What names each captured session: the owner's own `name` when there is one, its first summarized chunk's summary when it has one, else the first
 /// words the user wrote in the live scroll, each cut to one line. This is conversation text; the caller
-/// decides who may see it; `clean` is asked about the whole text before it is cut, and a text it refuses
-/// gives an empty line (cutting first could split a token so that no part of it is recognised).
-pub fn session_openers(
-    db: &Database,
-    max_sessions: usize,
-    clean: &dyn Fn(&str) -> bool,
-) -> Result<serde_json::Value, String> {
+/// decides who may see it.
+pub fn session_openers(db: &Database, max_sessions: usize) -> Result<serde_json::Value, String> {
     use serde_json::json;
     let r = db.begin_read().map_err(|e| e.to_string())?;
     let mut opens: Vec<(u64, String, String)> = Vec::new();
@@ -881,7 +880,7 @@ pub fn session_openers(
                     .iter()
                     .find(|m| matches!(m.role, Role::User) && !is_host_notice(&m.content))
                     .map(|m| {
-                        if clean(&m.content) {
+                        if !m.content.is_empty() {
                             snippet(&m.content, 160)
                         } else {
                             String::new()
@@ -907,7 +906,7 @@ pub fn session_openers(
                 if !wanted.contains(&chunk.session_id) {
                     continue;
                 }
-                if let Some(text) = chunk.summary.as_ref().filter(|t| clean(t)) {
+                if let Some(text) = chunk.summary.as_ref().filter(|t| !t.is_empty()) {
                     let better = topics
                         .get(&chunk.session_id)
                         .is_none_or(|(i, _)| chunk.chunk_index < *i);
@@ -928,7 +927,7 @@ pub fn session_openers(
         Ok(table) => {
             for entry in table.iter().map_err(|e| e.to_string())? {
                 let (key, value) = entry.map_err(|e| e.to_string())?;
-                if clean(value.value()) {
+                if !value.value().is_empty() {
                     names.insert(key.value().to_string(), value.value().to_string());
                 }
             }
@@ -1428,7 +1427,7 @@ mod tests {
             )
             .unwrap();
         }
-        let o = session_openers(&db, 10, &|_| true).unwrap();
+        let o = session_openers(&db, 10).unwrap();
         let list = o["sessions"].as_array().unwrap();
         assert_eq!(list.len(), 2, "{o}");
         let find = |id: &str| list.iter().find(|x| x["session"] == id).unwrap();
@@ -1439,21 +1438,8 @@ mod tests {
             "one short line: {line}"
         );
         assert!(line.ends_with('…'));
-        let capped = session_openers(&db, 1, &|_| true).unwrap();
+        let capped = session_openers(&db, 1).unwrap();
         assert_eq!(capped["sessions"].as_array().unwrap().len(), 1);
-        // The text is judged whole before it is cut: a marker that begins before the cut and ends after
-        // it must still make the line empty (capture itself refuses real credentials, so a stand-in is used).
-        let straddle = format!("{} ZZMARKER{}", "w".repeat(155), "A".repeat(36));
-        append_message_with(&db, "cc_token", "cc", Role::User, straddle, true, &limits).unwrap();
-        let o = session_openers(&db, 10, &|t| !t.contains("ZZMARKER")).unwrap();
-        let tok = o["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|x| x["session"] == "cc_token")
-            .unwrap();
-        assert_eq!(tok["opens_with"], "", "{tok}");
-        assert!(!o.to_string().contains("ZZMARK"));
         // The owner's name is kept beside the evidence: no byte the curator reads changes.
         let evidence = |db: &Database| {
             let r = db.begin_read().unwrap();
@@ -1470,7 +1456,7 @@ mod tests {
         set_session_title(&db, "cc_chunked", "  Pier   plans ").unwrap();
         assert_eq!(evidence(&db), before);
         let name = |id: &str| {
-            let o = session_openers(&db, 10, &|_| true).unwrap();
+            let o = session_openers(&db, 10).unwrap();
             let row = o["sessions"]
                 .as_array()
                 .unwrap()
@@ -1853,15 +1839,6 @@ mod tests {
         let db = Database::create(&p).unwrap();
         let mut chunks = 0;
         assert!(append_message(&db, "s1", "cc", Role::User, "disabled".into(), false).is_err());
-        assert!(append_message(
-            &db,
-            "s1",
-            "cc",
-            Role::User,
-            "password=123456789".into(),
-            true
-        )
-        .is_err());
         assert!(should_inject_and_mark(&db, "s1", 42, 7).unwrap());
         for i in 0..570 {
             let emitted =

@@ -337,10 +337,6 @@ fn proposals_are_checked_against_the_graph_and_every_refusal_names_the_field() {
     path["desc"] = json!("keep it in C:\\Users\\bob\\notes");
     let (msg, err) = a.tool("propose", path);
     assert!(err && msg.contains("absolute path"), "{msg}");
-    let mut secret = base(json!([run.topic]));
-    secret["desc"] = json!("api_key = sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789");
-    let (msg, err) = a.tool("propose", secret);
-    assert!(err && msg.contains("credential"), "{msg}");
     let (msg, err) = a.tool(
         "propose",
         json!({"action": "DEFER", "source_chunks": [CHUNK]}),
@@ -818,17 +814,12 @@ fn a_new_topic_can_hold_facts_proposed_in_the_same_run_and_the_agent_can_review_
     let outcome = memb_curator::agentic::Outcome::read(&run.events());
     assert!(outcome.proposals.is_empty() && outcome.cited.is_empty());
     assert_eq!(outcome.withdrawn.len(), 2);
-    // A note on a defer is logged; a credential in it is refused.
+    // A note on a defer is logged.
     let (_, err) = a.tool(
         "defer",
         json!({"chunk_ids": [CHUNK], "reason": "other", "remark": "scratch value"}),
     );
     assert!(!err);
-    let (m, err) = a.tool(
-        "defer",
-        json!({"chunk_ids": [CHUNK], "reason": "other", "remark": "key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"}),
-    );
-    assert!(err && m.contains("credential"), "{m}");
     assert!(run.events().contains("scratch value"));
 }
 
