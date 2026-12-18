@@ -686,3 +686,106 @@ fn a_hook_never_injects_more_than_the_configured_budget_and_skipped_nodes_come_l
         "nothing that exceeds 200 bytes is injected"
     );
 }
+
+/// The case this was built for: a rule of the project, a short command, and a host that had just
+/// compacted the conversation.
+#[test]
+fn the_memories_of_a_project_are_there_at_the_start_after_a_compaction_and_when_new() {
+    let e = Env::new("project");
+    let repo = e.root.join("pierconsole");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let inside = repo.join("web");
+    std::fs::create_dir_all(&inside).unwrap();
+    let store = Store::open(&e.data).unwrap();
+    let add = |form: Form, title: &str, to: Option<u64>| {
+        let draft = Draft {
+            title: title.into(),
+            desc: format!("{title}."),
+            form,
+            edges: to
+                .map(|to| memb_core::EdgeSpec {
+                    to,
+                    label: None,
+                    dir: Default::default(),
+                })
+                .into_iter()
+                .collect(),
+            properties: BTreeMap::new(),
+        };
+        store.remember(draft).unwrap().id
+    };
+    let topic = add(Form::Topic, "PierConsole", None);
+    let rule = add(Form::Fact, "Deployments go through hcx", Some(topic));
+    for cli in ["cc", "codex"] {
+        let start = |source: &str| {
+            let payload = json!({"session_id": "s", "cwd": inside, "source": source,
+                "hook_event_name": "SessionStart"});
+            let (out, ok) = e.capture(cli, "session-start", &payload);
+            assert!(ok);
+            out
+        };
+        let say = |text: &str| {
+            let payload = json!({"session_id": "s", "cwd": inside, "prompt": text});
+            e.capture(cli, "prompt-submit", &payload).0
+        };
+        let line = format!("#{rule} Deployments go through hcx");
+        let first = start("startup");
+        assert!(first.contains(&line), "{first}");
+        assert_eq!(cli == "cc", first.contains("\"SessionStart\""), "{first}");
+        assert_eq!(say("Deploy it"), "", "shown once");
+        assert_eq!(start("resume"), "", "a resumed session still has it");
+        assert!(start("compact").contains(&line), "a compacted one has not");
+        assert_eq!(say("Deploy it"), "");
+        let title = format!("Release notes live in the wiki, says {cli}");
+        let new = add(Form::Fact, &title, Some(topic));
+        let next = say("ok");
+        assert!(next.contains(&format!("#{new} {title}")), "{next}");
+        assert!(!next.contains(&line), "only what is new: {next}");
+        assert_eq!(say("ok"), "");
+    }
+    // The store is busy at the compaction: the next prompt brings the list.
+    let payload =
+        |text: &str| json!({"session_id": "s", "cwd": inside, "source": "compact", "prompt": text});
+    store
+        .with_db(|_| {
+            let out = e.capture("cc", "session-start", &payload("")).0;
+            assert_eq!(out, "", "nothing while the store is busy");
+            Ok(())
+        })
+        .unwrap();
+    for shown in [true, false] {
+        let out = e.capture("cc", "prompt-submit", &payload("Deploy it")).0;
+        assert_eq!(out.contains("through hcx"), shown, "{out}");
+    }
+    // What does not fit is counted, and does not trickle in with later prompts.
+    std::fs::write(
+        e.data.join("config.toml"),
+        "[retrieval]\nmax_inject_tokens = 90\n",
+    )
+    .unwrap();
+    let cut = e.capture("cc", "session-start", &payload("")).0;
+    assert!(cut.contains(" more: `search` finds them)"), "{cut}");
+    assert_eq!(
+        e.capture("cc", "prompt-submit", &payload("Deploy it")).0,
+        ""
+    );
+    std::fs::remove_file(e.data.join("config.toml")).unwrap();
+    // A host that does not run the start event gets it with the first prompt; a notice of the host
+    // and another folder get nothing.
+    let prompt = |session: &str, cwd: &Path, text: &str| {
+        let payload = json!({"session_id": session, "cwd": cwd, "prompt": text});
+        e.capture("codex", "prompt-submit", &payload).0
+    };
+    assert_eq!(prompt("t", &inside, "[SYSTEM NOTIFICATION] done"), "");
+    assert!(prompt("t", &inside, "Deploy it").contains("through hcx"));
+    assert_eq!(prompt("u", &e.root, "Deploy it"), "");
+    let log = std::fs::read_to_string(e.data.join("hooks.log")).unwrap();
+    for part in [
+        "event=session-start outcome=project-shown",
+        "outcome=recall-skipped",
+        "why=short ids= lines=1",
+        "why=host-notice",
+    ] {
+        assert!(log.contains(part), "{part}: {log}");
+    }
+}

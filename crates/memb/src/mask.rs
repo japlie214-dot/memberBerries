@@ -78,6 +78,10 @@ impl Settler {
     /// Masks and stores the messages that wait. Returns how many files could not be stored: they
     /// stay where they are, and the others do not wait for them.
     pub fn settle(&mut self, store: &Store, limits: &ScrollLimits) -> Result<usize, String> {
+        // A switch would refuse every message: they wait, and none counts as one that cannot be stored.
+        if memb_scroll::is_memory_disabled(None, &[]) {
+            return Ok(self.held.len());
+        }
         if self.held_since.is_some_and(|t| t.elapsed() > HELD_AGAIN) {
             self.held.clear();
             self.held_since = None;
@@ -161,6 +165,47 @@ mod tests {
         ] {
             assert_eq!(masker.mask(plain).unwrap(), plain);
         }
+    }
+
+    /// What fails is left alone for a while, and then tried again by itself.
+    #[test]
+    fn failures_are_tried_again_later_and_not_at_once() {
+        let root = std::env::temp_dir().join(format!("memb-later-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::open(&root).unwrap();
+        let limits = ScrollLimits::default();
+        let turn = pending::Turn {
+            cli: "cc".into(),
+            session: "cc_later".into(),
+            messages: vec![memb_scroll::ScrollMessage {
+                role: memb_scroll::Role::User,
+                content: "hello".into(),
+                ts_ms: 1_000,
+            }],
+        };
+        pending::write_down(store.root(), &turn).unwrap();
+        let file = pending::waiting(store.root()).remove(0);
+        let ago = |d: Duration| Instant::now().checked_sub(d + Duration::from_secs(1));
+        let mut settler = Settler {
+            load_failed: Some(Instant::now()),
+            ..Default::default()
+        };
+        assert!(settler.settle(&store, &limits).is_err());
+        assert!(
+            settler.masker.is_none(),
+            "the rules were not asked for again"
+        );
+        // Held a moment ago: not touched. Held long ago: stored.
+        settler.held.insert(file);
+        settler.held_since = Some(Instant::now());
+        assert_eq!(settler.settle(&store, &limits), Ok(1));
+        settler.held_since = ago(HELD_AGAIN);
+        settler.load_failed = ago(LOAD_AGAIN);
+        assert!(settler.held_since.is_some() && settler.load_failed.is_some());
+        assert_eq!(settler.settle(&store, &limits), Ok(0));
+        assert!(pending::waiting(store.root()).is_empty());
+        drop(store);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// The daemon's step as it runs: real rules, a real store, and nothing of the keys in its file.

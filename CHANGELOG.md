@@ -5,6 +5,16 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.55.0 (2026-12-18)
+
+memb brings up what it knows about a project by itself, so nobody has to write it into a `CLAUDE.md` too.
+
+- **The project's memories are there from the start.** When a session starts in a project's folder, the agent gets one line per memory about that project, newest first, with the request to look there before it chooses a tool or a way. They come again after the host compacted the conversation, and a memory added in the meantime comes with the next prompt. The folder's name (of the repository, also for a worktree) picks the topics; no search model is needed, so it works on a machine that is short of memory. Limit: `retrieval.max_inject_tokens`. This adds the hook event `SessionStart` for Claude Code and Codex; Codex asks you to trust it once under `/hooks`.
+- **Shown memories are forgotten after a compaction.** What recall had added to a conversation was not added again for a long time, also when the host had compacted it away.
+- **The hook log says why.** A prompt that was not searched says if it was too short, a slash command or a notice of the host; a search that found nothing says if nothing was close or the model was not ready. The numbers of the memories shown are in the log, and a hook that is about to be ended by the host says so. The Inspector shows all of it.
+- **Agents know where details are.** The `memb` skill says to open the session's transcript when a memory lacks detail.
+- **Waiting messages.** While `MEMB_NO_MEMORY` or another off switch is set new ones just wait, and are stored soon after it is gone; the switch itself no longer adds an hour; a damaged file is kept and reported instead of removed; more messages that cannot be stored are reported again.
+
 ## 0.54.0 (2026-12-17)
 
 Credentials in conversations are masked by Kingfisher instead of refused by a rule of memb's own.

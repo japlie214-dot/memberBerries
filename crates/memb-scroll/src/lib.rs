@@ -1169,6 +1169,66 @@ pub fn should_inject_and_mark_version(
     Ok(should_inject)
 }
 
+fn shown_prefix(session_id: &str) -> String {
+    format!("{}:{session_id}:", session_id.len())
+}
+
+/// Of these lines (node id and a stamp of the text) the ones this session was not shown yet, and
+/// whether it was shown any before. All of them count as shown from now on.
+pub fn new_lines(
+    db: &Database,
+    session_id: &str,
+    lines: &[(u64, u64)],
+) -> Result<(Vec<u64>, bool), String> {
+    let prefix = format!("{}line:", shown_prefix(session_id));
+    let w = db.begin_write().map_err(|e| e.to_string())?;
+    let (mut new, mut before) = (Vec::new(), false);
+    {
+        let mut table = w.open_table(INJECTIONS_TABLE).map_err(|e| e.to_string())?;
+        for (id, stamp) in lines {
+            let key = format!("{prefix}{id}");
+            let stamp = stamp.to_le_bytes();
+            let seen = table
+                .get(key.as_str())
+                .map_err(|e| e.to_string())?
+                .map(|v| v.value() == stamp);
+            before |= seen.is_some();
+            if seen != Some(true) {
+                table
+                    .insert(key.as_str(), stamp.as_slice())
+                    .map_err(|e| e.to_string())?;
+                new.push(*id);
+            }
+        }
+    }
+    if new.is_empty() {
+        w.abort().map_err(|e| e.to_string())?;
+    } else {
+        w.commit().map_err(|e| e.to_string())?;
+    }
+    Ok((new, before))
+}
+
+/// The session starts with an empty page, or its host compacted it: what it was shown is gone, so
+/// all of it may be shown again.
+pub fn forget_shown(db: &Database, session_id: &str) -> Result<(), String> {
+    let prefix = shown_prefix(session_id);
+    let w = db.begin_write().map_err(|e| e.to_string())?;
+    {
+        let mut table = w.open_table(INJECTIONS_TABLE).map_err(|e| e.to_string())?;
+        let keys: Vec<String> = table
+            .range(prefix.as_str()..)
+            .map_err(|e| e.to_string())?
+            .map_while(|entry| entry.ok().map(|(k, _)| k.value().to_owned()))
+            .take_while(|k| k.starts_with(&prefix))
+            .collect();
+        for key in keys {
+            table.remove(key.as_str()).map_err(|e| e.to_string())?;
+        }
+    }
+    w.commit().map_err(|e| e.to_string())
+}
+
 pub fn read_chunk(
     db: &Database,
     chunk_id: &str,

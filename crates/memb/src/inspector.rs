@@ -838,12 +838,33 @@ fn hook_entry(line: &str) -> Option<Entry> {
     let (tone, text) = match outcome {
         "recall-injected" if n("injected") == 1 => ("", "Recalled 1 memory".to_string()),
         "recall-injected" => ("", format!("Recalled {} memories", n("injected"))),
+        "recall-empty" if get("why") == "model-not-ready" => (
+            "",
+            "Searched by words only, the model was not ready; found nothing".into(),
+        ),
         "recall-empty" => ("quiet", "Searched, found nothing".into()),
         "recall-filtered" => (
             "quiet",
             format!("Found {}, nothing new to add", n("matched")),
         ),
-        "recall-skipped" => ("quiet", "Kept the prompt, no search needed".into()),
+        "recall-skipped" => (
+            "quiet",
+            match get("why") {
+                "short" => "Kept the prompt, too short to search".into(),
+                "slash-command" => "Kept a slash command, no search".into(),
+                "host-notice" => "Kept a notice of the host, no search".into(),
+                _ => "Kept the prompt, no search needed".into(),
+            },
+        ),
+        "project-shown" => (
+            "",
+            format!("Session started with {} project memories", n("lines")),
+        ),
+        "project-empty" => ("quiet", "Session started, no project memories".into()),
+        "slow" => (
+            "bad",
+            "Hook took too long, the host may have ended it".into(),
+        ),
         "captured" if n("captured") == 1 => ("quiet", "Kept 1 message".into()),
         "captured" => ("quiet", format!("Kept {} messages", n("captured"))),
         "kept-for-later" => ("", "Memory was busy, message kept for the next hook".into()),
@@ -862,6 +883,7 @@ fn hook_entry(line: &str) -> Option<Entry> {
         other => other,
     };
     let event = match get("event") {
+        "session-start" => "start",
         "prompt-submit" => "prompt",
         "assistant-stop" => "reply",
         other => other,
@@ -871,7 +893,15 @@ fn hook_entry(line: &str) -> Option<Entry> {
         source: "hooks",
         tone,
         text,
-        meta: vec![host.into(), event.into(), format!("{took} ms")],
+        meta: [host, event, &format!("{took} ms")]
+            .map(String::from)
+            .into_iter()
+            .chain((!get("ids").is_empty()).then(|| format!("#{}", get("ids").replace(',', " #"))))
+            .chain(
+                (outcome != "project-shown" && n("lines") > 0)
+                    .then(|| format!("{} project memories", n("lines"))),
+            )
+            .collect(),
         recall: ["recall-injected", "recall-empty", "recall-filtered"]
             .contains(&outcome)
             .then_some((outcome == "recall-injected", took)),

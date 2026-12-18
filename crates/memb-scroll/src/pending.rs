@@ -60,15 +60,41 @@ pub fn write_down(root: &Path, turn: &Turn) -> Result<(), String> {
         })
 }
 
-/// Removes what hooks that were ended while writing left behind.
+/// A host compacted the session while the store was busy: the next hook of the session forgets what
+/// it was shown (see `forget_shown`). A session that never goes on leaves the empty file behind,
+/// which `sweep_half_written` removes.
+pub fn forget_later(root: &Path, session: &str) -> Result<(), String> {
+    let folder = root.join(FOLDER);
+    std::fs::create_dir_all(&folder)
+        .and_then(|()| std::fs::write(folder.join(format!("{session}.forget")), ""))
+        .map_err(|_| "a compaction could not be written down".into())
+}
+
+/// Forgets what the session was shown if `forget_later` asked for it.
+pub fn forget_now(root: &Path, db: &Database, session: &str) -> Result<(), String> {
+    let file = root.join(FOLDER).join(format!("{session}.forget"));
+    if file.is_file() {
+        crate::forget_shown(db, session)?;
+        let _ = std::fs::remove_file(file);
+    }
+    Ok(())
+}
+
+/// Removes what hooks that were ended while writing left behind, and what `forget_later` left for
+/// sessions that did not go on.
 fn sweep_half_written(folder: &Path) {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let path = entry.path();
+        let keep = match path.extension().and_then(|x| x.to_str()) {
+            Some("tmp") => ABANDONED,
+            Some("forget") => ABANDONED * 1000,
+            _ => continue,
+        };
         let old = entry
             .metadata()
             .and_then(|m| m.modified())
-            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > ABANDONED));
-        if old && path.extension().is_some_and(|x| x == "tmp") && path.is_file() {
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > keep));
+        if old && path.is_file() {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -89,8 +115,8 @@ pub fn waiting(root: &Path) -> Vec<PathBuf> {
 }
 
 /// The oldest waiting turns with their texts masked, without the files in `held`. A file whose text
-/// `mask` cannot judge stays and joins them, so that it is not in the way of the others; a damaged
-/// file is removed.
+/// `mask` cannot judge stays and joins them, so that it is not in the way of the others, and so
+/// does a damaged file.
 pub fn masked(
     root: &Path,
     mask: &dyn Fn(&str) -> Result<String, String>,
@@ -108,7 +134,7 @@ pub fn masked(
             continue;
         };
         let Ok(mut turn) = serde_json::from_slice::<Turn>(&bytes) else {
-            let _ = std::fs::remove_file(&file);
+            held.insert(file);
             continue;
         };
         let clean = turn
@@ -230,8 +256,11 @@ mod tests {
         assert_eq!(run(), 2);
         assert_eq!(texts("cc_a"), ["the question", "use [REDACTED] for it"]);
         assert!(texts("cc_b").is_empty());
-        assert_eq!(waiting(&root).len(), 1, "what was not judged still waits");
-        std::fs::remove_file(&waiting(&root)[0]).unwrap();
+        // What was not judged still waits, and so does the damaged file.
+        assert_eq!(waiting(&root).len(), 2);
+        for file in waiting(&root) {
+            std::fs::remove_file(file).unwrap();
+        }
 
         // Stored, but ended before the file was removed: nothing is added a second time.
         tell(&turn("cc_a", Role::Assistant, "use KEY-1 for it", 20));

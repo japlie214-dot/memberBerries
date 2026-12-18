@@ -253,17 +253,19 @@ const RECALL_SMALL_SCORE: f32 = 0.75;
 
 /// `search` for a prompt that did not ask for memory: the nodes that are really about it, or
 /// none. A node that is linked to the best one comes along (a claim on a rule matters as much as
-/// the rule); a topic only when it matched itself.
-pub fn recall(store: &Store, query: &str) -> Result<Vec<Node>, String> {
+/// the rule); a topic only when it matched itself. The flag says whether meaning was compared, or
+/// only words because the model was not ready.
+pub fn recall(store: &Store, query: &str) -> Result<(Vec<Node>, bool), String> {
     CLOSENESS.with(|c| c.borrow_mut().take());
     let found = search(store, query)?;
-    if found.is_empty() {
-        return Ok(found);
-    }
     let close = CLOSENESS.with(|c| c.borrow_mut().take());
+    let by_meaning = close.is_some();
+    if found.is_empty() {
+        return Ok((found, by_meaning));
+    }
     let short = query.chars().count() < RECALL_SHORT_PROMPT;
     if close.is_none() && short {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
     let mut keyword: std::collections::BTreeMap<u64, f64> =
         Store::lexical_scored_in(&store.load_all_nodes()?, query, 10, None)?
@@ -284,7 +286,8 @@ pub fn recall(store: &Store, query: &str) -> Result<Vec<Node>, String> {
             keyword.insert(n.id, 1.0);
         }
     }
-    Ok(worth_recalling(found, close.as_ref(), &keyword, short))
+    let found = worth_recalling(found, close.as_ref(), &keyword, short);
+    Ok((found, by_meaning))
 }
 
 fn worth_recalling(
