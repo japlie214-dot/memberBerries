@@ -182,6 +182,7 @@ mod tests {
                 content: "hello".into(),
                 ts_ms: 1_000,
             }],
+            folder: None,
         };
         pending::write_down(store.root(), &turn).unwrap();
         let file = pending::waiting(store.root()).remove(0);
@@ -232,6 +233,7 @@ mod tests {
                 cli: "cc".into(),
                 session: "cc_keys".into(),
                 messages: vec![message],
+                folder: None,
             };
             pending::write_down(store.root(), &turn).unwrap();
         }

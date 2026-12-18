@@ -11,7 +11,6 @@ mod models;
 mod monitor;
 mod pocket_cli;
 mod pockets;
-mod project;
 mod search_view;
 mod setup;
 mod switches;
@@ -542,7 +541,7 @@ fn main() {
                 if flag == "--cli"
                     && matches!(
                         event.as_str(),
-                        "session-start" | "prompt-submit" | "assistant-stop"
+                        "session-start" | "prompt-submit" | "assistant-stop" | "compacted"
                     )
                     && matches!(cli.as_str(), "cc" | "codex" | "agy") =>
             {
@@ -552,7 +551,7 @@ fn main() {
                 return;
             }
             _ => {
-                eprintln!("Usage: memb hook <session-start|prompt-submit|assistant-stop> --cli <cc|codex|agy>");
+                eprintln!("Usage: memb hook <session-start|prompt-submit|assistant-stop|compacted> --cli <cc|codex|agy>");
                 std::process::exit(2);
             }
         }
@@ -668,6 +667,8 @@ fn main() {
         );
         std::process::exit(2);
     }
+    // Hosts start this server in the session's folder: a search prefers that project.
+    memb_rag::project::work_in(env::current_dir().ok().as_deref());
     // The MCP server is long-lived and may hold the embedding model: it shares the same
     // 2 GiB job-wide cap as the daemon (best effort; a hook is short-lived and does not
     // attach) and the same memory governor.
@@ -1624,6 +1625,8 @@ fn hook_allowed(cwd: Option<&str>, ignore_dirs: &[String]) -> bool {
 }
 
 const MAX_HOOK_MESSAGE: usize = 16 * 1024;
+/// Of 117 summaries on one machine the typical one had 19 KB and the longest 48.
+const MAX_COMPACTED: usize = 64 * 1024;
 const MAX_TRANSCRIPT_TAIL: u64 = 2 * 1024 * 1024;
 
 /// Antigravity only lets a hook read its own transcript, in its own layout:
@@ -1797,12 +1800,12 @@ fn project_lines(
     activity: &mut HookActivity,
 ) -> Result<String, String> {
     let nodes = store.load_all_nodes()?;
-    let Some((name, known)) = project::known(&nodes, Path::new(cwd)) else {
+    let Some((name, known)) = memb_rag::project::known(&nodes, Path::new(cwd)) else {
         return Ok(String::new());
     };
     let lines: Vec<(u64, u64)> = known
         .iter()
-        .map(|n| (n.id, project::stamp(&n.title)))
+        .map(|n| (n.id, memb_rag::project::stamp(&n.title)))
         .collect();
     // All of them, also those past the budget: the list says how many it left out, and older details
     // must not trickle in as news with every prompt that follows.
@@ -1811,12 +1814,12 @@ fn project_lines(
         return Ok(String::new());
     }
     let heading = if before {
-        project::heading_of_new(&name)
+        memb_rag::project::heading_of_new(&name)
     } else {
-        project::heading(&name)
+        memb_rag::project::heading(&name)
     };
     let new: Vec<&memb_core::Node> = known.into_iter().filter(|n| new.contains(&n.id)).collect();
-    let (text, shown) = project::list(&heading, &new, budget);
+    let (text, shown) = memb_rag::project::list(&heading, &new, budget);
     activity.lines = shown;
     Ok(text)
 }
@@ -1902,13 +1905,18 @@ fn run_hook(
         return Ok("capture-disabled");
     }
     activity.stage = "input";
+    let most_input = if event == "compacted" {
+        16 * MAX_FRAME
+    } else {
+        MAX_FRAME
+    };
     let mut input = Vec::new();
     io::stdin()
         .lock()
-        .take((MAX_FRAME + 1) as u64)
+        .take((most_input + 1) as u64)
         .read_to_end(&mut input)
         .map_err(|_| "input")?;
-    if input.len() > MAX_FRAME {
+    if input.len() > most_input {
         return Err("input too large".into());
     }
     let value: Value = serde_json::from_slice(&input).map_err(|_| "invalid input")?;
@@ -1980,19 +1988,37 @@ fn run_hook(
             .ok_or("missing transcript")?;
         agy_turn(&agy_transcript_path(path, session)?)?
     } else {
-        let (role, field) = if event == "prompt-submit" {
-            (memb_scroll::Role::User, "prompt")
-        } else {
-            (memb_scroll::Role::Assistant, "last_assistant_message")
+        let (role, field) = match event {
+            "prompt-submit" => (memb_scroll::Role::User, "prompt"),
+            "compacted" => (memb_scroll::Role::Assistant, "compact_summary"),
+            _ => (memb_scroll::Role::Assistant, "last_assistant_message"),
         };
         let content = value
             .get(field)
             .and_then(Value::as_str)
             .ok_or("missing message")?;
-        vec![(role, content.to_owned())]
+        if event == "compacted" && !content.trim().is_empty() {
+            // Kept as the agent's words and marked as what it is. A very long one loses its end, cut
+            // between two words: half a credential would not be recognized and masked.
+            let most = content.floor_char_boundary(MAX_COMPACTED);
+            let end = match content[..most].rfind(char::is_whitespace) {
+                Some(space) if most < content.len() => space,
+                _ => most,
+            };
+            vec![(
+                role,
+                format!("{}{}", memb_scroll::COMPACTED, &content[..end]),
+            )]
+        } else {
+            vec![(role, content.to_owned())]
+        }
     };
     for (_, content) in &messages {
-        if content.is_empty() || content.len() > MAX_HOOK_MESSAGE {
+        let most = match event {
+            "compacted" => MAX_COMPACTED + memb_scroll::COMPACTED.len(),
+            _ => MAX_HOOK_MESSAGE,
+        };
+        if content.is_empty() || content.len() > most {
             return Err("invalid message".into());
         }
     }
@@ -2010,6 +2036,7 @@ fn run_hook(
                 ts_ms: now,
             })
             .collect(),
+        folder: memb_rag::project::Project::of(Path::new(cwd.unwrap_or(""))).map(|p| p.label),
     };
     memb_scroll::pending::write_down(root, &turn)?;
     activity.captured = messages.len();
@@ -2044,6 +2071,7 @@ fn run_hook(
     };
     let budget = cfg.inject_budget_bytes();
     store.with_db(|db| memb_scroll::pending::forget_now(root, db, &session))?;
+    memb_rag::project::work_in(cwd.map(Path::new));
     // However short the prompt is: "Deploy" is when a rule of the project counts.
     let lines = project_lines(&store, &session, cwd.unwrap_or(""), budget, activity)?;
     if !memb_scroll::should_retrieve_for_prompt_with(content, &limits) {
@@ -3407,7 +3435,7 @@ fn tool_list() -> Vec<Value> {
     for (name, description, props, required, readonly, destructive) in [
         (
             "remember",
-            "Save a node. Save only durable facts, decisions and verified observations that will matter in later sessions. Do not save trivia, raw dumps (logs, code, tables, transcripts), task progress or TODOs, things easy to search for, temporary paths, or a secret the user did not explicitly ask you to save; procedures belong in a skill or doc. A `warnings` entry in the result flags a node that looks like a dump or is very large; the node is still saved, so consider updating it. Forms: `topic` (no edges), `fact` (pass `edges`: 1 to 8 edges to topic nodes, label `about` unless you give one) and `claim` (pass `edges`: 1 to 8 edges to fact nodes, label `cites` unless you give one); create or search for the target first. A label is free text of 1 to 10 characters. In a custom pocket pass `pocket` and a `form` attached to it; call describe_form first to read that form's fields, edge rules and limits.",
+            "Save a node. Save only durable facts, decisions and verified observations that will matter in later sessions. Do not save trivia, raw dumps (logs, code, tables, transcripts), task progress or TODOs, things easy to search for, temporary paths, or a secret the user did not explicitly ask you to save; procedures belong in a skill or doc. The optional property `projects` is a list of the projects the node is really about (the folder's name each), not merely the folder you are in; leave it out for anything else. A `warnings` entry in the result flags a node that looks like a dump or is very large; the node is still saved, so consider updating it. Forms: `topic` (no edges), `fact` (pass `edges`: 1 to 8 edges to topic nodes, label `about` unless you give one) and `claim` (pass `edges`: 1 to 8 edges to fact nodes, label `cites` unless you give one); create or search for the target first. A label is free text of 1 to 10 characters. In a custom pocket pass `pocket` and a `form` attached to it; call describe_form first to read that form's fields, edge rules and limits.",
             draft.clone(),
             json!(["title", "desc", "form"]),
             false,

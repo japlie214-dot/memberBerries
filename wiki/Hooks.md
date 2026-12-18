@@ -24,7 +24,7 @@ Each session keeps a live scroll of messages. When a newly arrived message bring
 | | Claude Code / Cowork | Codex | Antigravity (`agy`) |
 |---|---|---|---|
 | Package file | `hooks/hooks.json` in `memb.plugin` | `hooks/hooks.json` in `memb-codex.zip`, referenced by the `hooks` key of `.codex-plugin/plugin.json` | `hooks.json` at the root of `memb-agy.zip` |
-| Events used | `SessionStart`, `UserPromptSubmit`, `Stop` | `SessionStart`, `UserPromptSubmit`, `Stop` | `Stop` only (no prompt event exists) |
+| Events used | `SessionStart`, `UserPromptSubmit`, `Stop`, `PostCompact` | `SessionStart`, `UserPromptSubmit`, `Stop` | `Stop` only (no prompt event exists) |
 | Command | `${CLAUDE_PLUGIN_ROOT}/server/memb.exe` with `args` (Claude Code's hooks documentation says a command with `args` is run directly, without a shell) | `${PLUGIN_ROOT}/server/memb.exe hook ...` with no quotes: Codex 0.156.0 substitutes `${PLUGIN_ROOT}` and runs it through `cmd.exe`, and a command that starts with a quoted path exits with code 1 (found live in T027, fixed in 0.17.3). Limit: the path cannot contain a space; for a CODEX_HOME under a folder with a space use `powershell -NoProfile -Command "& 'C:/path with space/server/memb.exe' hook prompt-submit --cli codex"` (a hook that completed in the live test; not timed) | `server\memb.exe hook assistant-stop --cli agy`; a relative path, so it needs the host to run it from the plugin root (Antigravity's documentation says it does; not observed, see Verification status) |
 | Captures | `prompt` and `last_assistant_message` | `prompt` and `last_assistant_message` | The last finished turn, read from the transcript |
 | Retrieval | Yes: prompts of 20+ characters that some memory is really about get untrusted context as `hookSpecificOutput.additionalContext` | Yes: the same context as plain stdout, which Codex adds as developer context | No |
@@ -45,9 +45,13 @@ Antigravity's `Stop` payload (`conversationId`, `workspacePaths`, `transcriptPat
 `session-start` gives the agent one line per memory about the project it works in: `#125 <title>`, facts first, then claims, newest first, at most `retrieval.max_inject_tokens`; the last line counts what did not fit. What was left out does not come with later prompts; `search` finds it. Unlike recall this searches nothing and needs no model.
 
 - **Which project:** the name of the folder that holds `.git` above the working directory (for a worktree, of the main repository), otherwise of the working directory itself. Names such as `src`, `repo` or `temp` count as no name.
-- **Which memories:** those under a topic whose title begins with that name, whose `project` property is that name (or a list with it), or whose whole title is a part of it (`acmeLighthouse` and the topic "Lighthouse"), and every fact with the name in its title (names of five letters or more: a shorter one is an ordinary word in the titles of others). Writing does not matter: `parcel-relay` is "Parcel Relay".
+- **Which memories:** those that name the project in `projects`, an optional list (0.56.0). A memory that has the property is judged by it alone: an empty list, or another project, keeps it out. One without it counts when it hangs under a topic of the project: a topic that names it in `projects`, whose title begins with that name, whose older `project` property is that name (or a list with it), or whose whole title is a part of it (`acmeLighthouse` and the topic "Lighthouse"), and every fact with the name in its title (names of five letters or more: a shorter one is an ordinary word in the titles of others). Writing does not matter: `parcel-relay` is "Parcel Relay".
 - **When:** at the start of a session, after `/clear`, and after the host compacted the conversation (that also makes recall show its memories again). Not when a session is resumed. `prompt-submit` adds only lines that are new or have changed since, however short the prompt is; on a host that has not run `session-start`, that is all of them. When the store was busy at a compaction, an empty `.forget` file in `pending` makes the next prompt bring the list.
 - **How binding:** the heading asks the agent to use the way a line names unless the user says otherwise. So a title in the Memory Pocket carries weight in that project; the Inspector shows and changes them.
+
+## Summaries of a compaction (0.56.0)
+
+When Claude Code compacts a conversation it hands the agent's summary to the `PostCompact` hook, and memb keeps it in the scroll as a message of the agent that begins with `[The agent's summary of the conversation so far`. It is masked like every message and may have 64 KB; a longer one loses its end. Codex runs the same event without the summary, so memb does not use it there.
 
 ## What the log says
 

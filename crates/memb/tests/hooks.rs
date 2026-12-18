@@ -789,3 +789,31 @@ fn the_memories_of_a_project_are_there_at_the_start_after_a_compaction_and_when_
         assert!(log.contains(part), "{part}: {log}");
     }
 }
+
+/// The summary the agent writes when Claude Code compacts the conversation is kept, whole and
+/// marked as a summary, with the name of the project folder.
+#[test]
+fn the_summary_of_a_compaction_is_kept_and_marked() {
+    let e = Env::new("compacted");
+    let repo = e.root.join("pierconsole");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    // Longer than a message may be, and more than 64 KB once it is written as JSON.
+    let summary = format!("What was done: {}", "\u{1}\"ok\" ".repeat(7_000));
+    for (text, cli) in [(summary.as_str(), "cc"), ("", "cc")] {
+        let payload = json!({"session_id": "c1", "cwd": repo, "trigger": "auto",
+            "hook_event_name": "PostCompact", "compact_summary": text});
+        assert_eq!(
+            e.capture(cli, "compacted", &payload),
+            (String::new(), true),
+            "nothing is printed"
+        );
+    }
+    let kept = e.messages("cc_c1");
+    assert_eq!(kept.len(), 1, "an empty one is not kept");
+    assert_eq!(kept[0].0, Role::Assistant);
+    let body = kept[0].1.strip_prefix(memb_scroll::COMPACTED).unwrap();
+    assert_eq!(body, summary);
+    let store = Store::open(&e.data).unwrap();
+    let folders = store.with_db(memb_scroll::session_folders).unwrap();
+    assert_eq!(folders.get("cc_c1").unwrap(), "pierconsole");
+}

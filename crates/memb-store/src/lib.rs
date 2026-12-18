@@ -1123,6 +1123,17 @@ impl Store {
         }
         Self::verify_edge_targets(&existing, draft.form, &draft.edges)?;
 
+        // The new version is about the same projects unless it says otherwise.
+        let mut draft = draft;
+        if let Some(projects) = old_node.properties.get("projects") {
+            let projects = projects.clone();
+            draft
+                .properties
+                .entry("projects".into())
+                .or_insert(projects);
+            validate_properties(&draft.properties).map_err(|e| e.to_string())?;
+        }
+
         let ts = now_ms();
         let before_old = old_node.clone();
         old_node.status = NodeStatus::Superseded;
@@ -2745,6 +2756,19 @@ mod tests {
         let t = store.remember(d("T", Form::Topic, vec![])).unwrap();
         let k = store.remember(d("K", Form::Fact, vec![t.id])).unwrap();
         let c = store.remember(d("C", Form::Claim, vec![k.id])).unwrap();
+        // A new version keeps the projects of the old one, unless it names its own.
+        let with = |title: &str, projects: serde_json::Value| {
+            let mut draft = d(title, Form::Claim, vec![k.id]);
+            draft.properties.insert("projects".into(), projects);
+            draft
+        };
+        let first = store.remember(with("P1", json!(["pier", "cv"]))).unwrap();
+        let kept = store
+            .supersede(first.id, d("P2", Form::Claim, vec![k.id]))
+            .unwrap();
+        assert_eq!(kept.properties["projects"], json!(["pier", "cv"]));
+        let own = store.supersede(kept.id, with("P3", json!([]))).unwrap();
+        assert_eq!(own.properties["projects"], json!([]));
         let mark = store.latest_revision_id().unwrap();
         // One "curation edit": supersede the claim.
         let c2 = store

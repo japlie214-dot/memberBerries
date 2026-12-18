@@ -81,6 +81,82 @@ pub struct ChunkVec {
 pub struct SessionMeta {
     pub total_chunks: u32,
     pub last_active_ms: u64,
+    /// The name of the project folder the session was in last (never its path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// How a message begins that is not a reply but the agent's own summary, written when the host
+/// compacted the conversation.
+pub const COMPACTED: &str =
+    "[The agent's summary of the conversation so far, written when the host compacted it]\n";
+
+/// Keeps the name of the folder a session works in.
+pub fn set_session_folder(db: &Database, session_id: &str, folder: &str) -> Result<(), String> {
+    let w = db.begin_write().map_err(|e| e.to_string())?;
+    let changed = {
+        let mut table = w
+            .open_table(SESSION_META_TABLE)
+            .map_err(|e| e.to_string())?;
+        let mut meta = table
+            .get(session_id)
+            .map_err(|e| e.to_string())?
+            .map(|v| serde_json::from_slice::<SessionMeta>(v.value()).map_err(|e| e.to_string()))
+            .transpose()?
+            .unwrap_or_default();
+        let changed = meta.folder.as_deref() != Some(folder);
+        if changed {
+            meta.folder = Some(folder.to_owned());
+            let bytes = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
+            table
+                .insert(session_id, bytes.as_slice())
+                .map_err(|e| e.to_string())?;
+        }
+        changed
+    };
+    if changed {
+        w.commit().map_err(|e| e.to_string())
+    } else {
+        w.abort().map_err(|e| e.to_string())
+    }
+}
+
+/// The project folder of every session that has one.
+pub fn session_folders(
+    db: &Database,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let r = db.begin_read().map_err(|e| e.to_string())?;
+    let table = match r.open_table(SESSION_META_TABLE) {
+        Ok(table) => table,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Default::default()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut all = std::collections::BTreeMap::new();
+    for entry in table.iter().map_err(|e| e.to_string())? {
+        let (key, value) = entry.map_err(|e| e.to_string())?;
+        let meta: SessionMeta = serde_json::from_slice(value.value()).map_err(|e| e.to_string())?;
+        if let Some(folder) = meta.folder {
+            all.insert(key.value().to_owned(), folder);
+        }
+    }
+    Ok(all)
+}
+
+/// The chunks with these ids that the store still holds.
+pub fn chunks_by_id(db: &Database, ids: &[String]) -> Result<Vec<ScrollChunk>, String> {
+    let r = db.begin_read().map_err(|e| e.to_string())?;
+    let table = match r.open_table(CHUNKS_TABLE) {
+        Ok(table) => table,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut found = Vec::new();
+    for id in ids {
+        if let Some(raw) = table.get(id.as_str()).map_err(|e| e.to_string())? {
+            found.push(serde_json::from_slice(raw.value()).map_err(|e| e.to_string())?);
+        }
+    }
+    Ok(found)
 }
 
 fn now_ms() -> u64 {
@@ -1356,6 +1432,7 @@ mod tests {
                 let meta = serde_json::to_vec(&SessionMeta {
                     total_chunks: 3,
                     last_active_ms: 1,
+                    folder: None,
                 })
                 .unwrap();
                 metas

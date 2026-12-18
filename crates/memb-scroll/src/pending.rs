@@ -28,6 +28,9 @@ pub struct Turn {
     pub cli: String,
     pub session: String,
     pub messages: Vec<ScrollMessage>,
+    /// The name of the project folder it was said in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// Writes a turn down. An error means that nothing was kept.
@@ -206,7 +209,10 @@ fn append(db: &Database, turn: &Turn, limits: &ScrollLimits) -> Result<(), Strin
             m.ts_ms,
         )?;
     }
-    Ok(())
+    match &turn.folder {
+        Some(folder) => crate::set_session_folder(db, &turn.session, folder),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -222,6 +228,7 @@ mod tests {
                 content: text.into(),
                 ts_ms: at,
             }],
+            folder: Some("pier".into()),
         }
     }
 
@@ -256,6 +263,8 @@ mod tests {
         assert_eq!(run(), 2);
         assert_eq!(texts("cc_a"), ["the question", "use [REDACTED] for it"]);
         assert!(texts("cc_b").is_empty());
+        let folders = crate::session_folders(&db).unwrap();
+        assert_eq!(folders.get("cc_a").map(String::as_str), Some("pier"));
         // What was not judged still waits, and so does the damaged file.
         assert_eq!(waiting(&root).len(), 2);
         for file in waiting(&root) {

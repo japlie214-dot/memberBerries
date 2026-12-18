@@ -5,6 +5,15 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.56.0 (2026-12-18)
+
+A memory can say which projects it is about, and the scroll keeps what the agent knew before a compaction.
+
+- **`projects` on a memory.** An optional list of project names, spelled like their folders. The curator and the `remember` skill add it only when a memory is about the project itself; the folder a conversation took place in is a hint for the curator, never a reason. What a memory says there decides whether it is in the list a session starts with. Without it, the memory follows what it hangs under, as before. A folder with a two-letter name works too, for the memories that name it.
+- **Search prefers the project you are in.** Among memories that match about as well, those of the working folder's project come first. A memory that does not match is not shown because of it.
+- **Duplicates of different projects are not merged by code.** When two memories say nearly the same but name different projects, the curator gets both with the conversations they came from and decides by what was said last. A claim that replaces another keeps its projects unless it names its own.
+- **Summaries of a compaction are kept (Claude Code).** When the host compacts a conversation, the agent's summary of it goes into the scroll, masked like every message and marked as a summary. The curator uses it to see what was tried and decided; the person's own words count for more, and a repeated summary is not new evidence. This adds the hook event `PostCompact`. Codex does not hand out its summary.
+
 ## 0.55.0 (2026-12-18)
 
 memb brings up what it knows about a project by itself, so nobody has to write it into a `CLAUDE.md` too.

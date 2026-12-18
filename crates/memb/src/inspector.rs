@@ -884,6 +884,7 @@ fn hook_entry(line: &str) -> Option<Entry> {
     };
     let event = match get("event") {
         "session-start" => "start",
+        "compacted" => "compacted",
         "prompt-submit" => "prompt",
         "assistant-stop" => "reply",
         other => other,

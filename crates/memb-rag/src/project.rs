@@ -5,14 +5,19 @@
 //! only when a prompt happens to sound like it.
 
 use memb_core::{Form, Node, NodeStatus};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 
 /// Folder names that say nothing about what is in them.
-const NO_NAME: [&str; 22] = [
+const NO_NAME: [&str; 31] = [
+    "api",
     "app",
     "apps",
+    "client",
     "code",
+    "data",
     "desktop",
     "dev",
     "docs",
@@ -23,14 +28,20 @@ const NO_NAME: [&str; 22] = [
     "new",
     "project",
     "projects",
+    "release",
+    "releases",
     "repo",
     "repos",
     "scratch",
+    "scripts",
+    "server",
     "src",
     "temp",
     "test",
     "tests",
     "tmp",
+    "tools",
+    "web",
     "work",
 ];
 
@@ -97,54 +108,138 @@ fn home_of(cwd: &Path) -> PathBuf {
     cwd.to_owned()
 }
 
+/// The projects a memory says it is about: the list `projects`, or one name. `None` when it says
+/// nothing; an empty list says that it belongs to none, whatever it hangs under.
+pub fn named(node: &Node) -> Option<Vec<String>> {
+    match node.properties.get("projects")? {
+        Value::String(one) => Some(vec![one.clone()]),
+        Value::Array(all) => Some(
+            all.iter()
+                .filter_map(|p| p.as_str().map(str::to_owned))
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// Two spellings of a project's name are one project: `parcel-relay`, "Parcel Relay".
+pub fn same_name(a: &str, b: &str) -> bool {
+    let key = |text: &str| words(text, false).concat();
+    key(a) == key(b)
+}
+
+/// The project a session works in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Project {
+    /// The folder's name as it is written.
+    pub label: String,
+    name: String,
+    parts: Vec<String>,
+}
+
+impl Project {
+    pub fn of(cwd: &Path) -> Option<Self> {
+        let label = home_of(cwd).file_name()?.to_str()?.to_owned();
+        let name = words(&label, false).concat();
+        if name.chars().count() < 2 || NO_NAME.contains(&name.as_str()) {
+            return None;
+        }
+        Some(Self {
+            parts: words(&label, true),
+            label,
+            name,
+        })
+    }
+
+    fn is(&self, name: &str) -> bool {
+        words(name, false).concat() == self.name
+    }
+
+    /// The active memories about this project. What a memory says in `projects` decides. One that
+    /// says nothing follows what it hangs under, and a topic or a fact its title.
+    pub fn members(&self, nodes: &BTreeMap<u64, Node>) -> BTreeSet<u64> {
+        let mut ours = BTreeSet::new();
+        // A title can only be trusted to mean the project when the name is long enough.
+        let length = self.name.chars().count();
+        let (opens, inside) = (length >= 3, length >= 5);
+        for form in [Form::Topic, Form::Fact, Form::Claim] {
+            for n in nodes.values() {
+                if n.status != NodeStatus::Active || n.form != form {
+                    continue;
+                }
+                let under = || n.edges.iter().any(|e| ours.contains(&e.to));
+                let title = words(&n.title, false);
+                let yes = match (named(n), &form) {
+                    (Some(all), _) => all.iter().any(|p| self.is(p)),
+                    (None, Form::Topic) => {
+                        // `project` is the older property of a topic: one name or several.
+                        let old = n.properties.get("project");
+                        let is_it = |p: &Value| p.as_str().is_some_and(|p| self.is(p));
+                        (opens && opens_with(&title, &self.name))
+                            || old.is_some_and(|p| {
+                                is_it(p) || p.as_array().is_some_and(|l| l.iter().any(is_it))
+                            })
+                            // The folder `acmeLighthouse` is about the topic "Lighthouse".
+                            || (title.concat().chars().count() >= 6
+                                && self.parts.windows(title.len().max(1)).any(|w| w == title))
+                    }
+                    // A short name ("web", "api") is an ordinary word in the titles of others.
+                    (None, Form::Fact) => {
+                        under()
+                            || (inside
+                                && (0..title.len()).any(|i| opens_with(&title[i..], &self.name)))
+                    }
+                    (None, _) => under(),
+                };
+                if yes {
+                    ours.insert(n.id);
+                }
+            }
+        }
+        ours
+    }
+}
+
 /// The name of the project and what is known about it: facts first, then claims, each newest first.
 pub fn known<'a>(nodes: &'a BTreeMap<u64, Node>, cwd: &Path) -> Option<(String, Vec<&'a Node>)> {
-    let home = home_of(cwd);
-    let project = home.file_name()?.to_str()?.to_owned();
-    let name = words(&project, false).concat();
-    if name.chars().count() < 3 || NO_NAME.contains(&name.as_str()) {
-        return None;
+    let project = Project::of(cwd)?;
+    let mut all: Vec<&Node> = project
+        .members(nodes)
+        .iter()
+        .filter_map(|id| nodes.get(id))
+        .filter(|n| n.form != Form::Topic)
+        .collect();
+    all.sort_by_key(|n| {
+        (
+            n.form == Form::Claim,
+            std::cmp::Reverse(n.updated_at_ms),
+            n.id,
+        )
+    });
+    (!all.is_empty()).then_some((project.label, all))
+}
+
+static WORKS_IN: RwLock<Option<Project>> = RwLock::new(None);
+
+/// Says which folder this process works for, so that a search can prefer that project.
+pub fn work_in(cwd: Option<&Path>) {
+    let project = cwd.and_then(Project::of);
+    *WORKS_IN.write().unwrap_or_else(|e| e.into_inner()) = project;
+}
+
+pub fn current() -> Option<Project> {
+    let now = WORKS_IN.read().unwrap_or_else(|e| e.into_inner());
+    now.clone()
+}
+
+/// Lifts the memories of a project among the candidates of a search: each score grows by the share
+/// `bonus`. No candidate is added.
+pub fn lift(scores: &mut BTreeMap<u64, f64>, ours: &BTreeSet<u64>, bonus: f64) {
+    for (id, score) in scores.iter_mut() {
+        if ours.contains(id) {
+            *score *= 1.0 + bonus;
+        }
     }
-    let parts = words(&project, true);
-    let active = || nodes.values().filter(|n| n.status == NodeStatus::Active);
-    let topics: BTreeSet<u64> = active()
-        .filter(|n| n.form == Form::Topic)
-        .filter(|n| {
-            let title = words(&n.title, false);
-            let is_it = |p: &serde_json::Value| {
-                p.as_str()
-                    .is_some_and(|p| words(p, false).concat() == name)
-            };
-            let named = n.properties.get("project");
-            opens_with(&title, &name)
-                || named.is_some_and(|p| is_it(p) || p.as_array().is_some_and(|l| l.iter().any(is_it)))
-                // The folder `acmeLighthouse` is about the topic "Lighthouse".
-                || (title.concat().chars().count() >= 6
-                    && parts.windows(title.len().max(1)).any(|w| w == title))
-        })
-        .map(|n| n.id)
-        .collect();
-    let about = |n: &Node, ids: &BTreeSet<u64>| n.edges.iter().any(|e| ids.contains(&e.to));
-    let facts: Vec<&Node> = active()
-        .filter(|n| n.form == Form::Fact)
-        .filter(|n| {
-            let title = words(&n.title, false);
-            // A short name ("web", "api") is an ordinary word in the titles of others.
-            let telling = name.chars().count() >= 5;
-            about(n, &topics)
-                || (telling && (0..title.len()).any(|i| opens_with(&title[i..], &name)))
-        })
-        .collect();
-    let ids: BTreeSet<u64> = facts.iter().map(|n| n.id).collect();
-    let claims: Vec<&Node> = active()
-        .filter(|n| n.form == Form::Claim && about(n, &ids))
-        .collect();
-    let mut all = Vec::with_capacity(facts.len() + claims.len());
-    for mut part in [facts, claims] {
-        part.sort_by_key(|n| (std::cmp::Reverse(n.updated_at_ms), n.id));
-        all.extend(part);
-    }
-    (!all.is_empty()).then_some((project, all))
 }
 
 /// The heading and a line per memory, as many as fit; the last line counts the rest.
@@ -259,6 +354,29 @@ mod tests {
         assert_eq!(ids(&folder("oldLighthouse")), [other, tests]);
         assert_eq!(ids(&folder("parcel-relay")), [handoff]);
         assert_eq!(ids(&folder("toolingKit")), [handoff]);
+        // What a memory says itself decides: several projects, another one, or none.
+        for (id, projects) in [
+            (handoff, serde_json::json!(["parcel-relay", "cv"])),
+            (page, serde_json::json!(["parcel relay"])),
+            (limit, serde_json::json!([])),
+        ] {
+            let n = nodes.get_mut(&id).unwrap();
+            n.properties.insert("projects".into(), projects);
+        }
+        nodes.get_mut(&relay).unwrap().properties.clear();
+        let ids = |name: &str| -> BTreeSet<u64> {
+            let found = known(&nodes, &folder(name)).map(|(_, n)| n);
+            found.unwrap_or_default().iter().map(|n| n.id).collect()
+        };
+        // A short name counts when a memory says it.
+        assert_eq!(ids("cv"), BTreeSet::from([handoff]));
+        assert_eq!(ids("parcel-relay"), BTreeSet::from([handoff, page]));
+        assert_eq!(ids("pierConsole"), BTreeSet::from([deploy, tests]));
+        // A bonus changes the order of what was found, and adds nothing.
+        let mut scores = BTreeMap::from([(tests, 1.0), (handoff, 0.95), (other, 0.5)]);
+        lift(&mut scores, &ids("cv"), 0.1);
+        assert!(scores[&handoff] > scores[&tests] && scores[&tests] > scores[&other]);
+        assert_eq!(scores.len(), 3);
         for nothing in [
             "pier",
             "pierConsoles",
@@ -270,7 +388,7 @@ mod tests {
             "temp",
             "unknown",
         ] {
-            assert!(ids(&folder(nothing)).is_empty(), "{nothing}");
+            assert!(ids(nothing).is_empty(), "{nothing}");
         }
     }
 

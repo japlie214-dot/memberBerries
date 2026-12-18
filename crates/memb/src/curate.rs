@@ -427,6 +427,7 @@ impl Models {
         use memb_curator::agentic as ag;
         let root = self.agentic_root.clone().ok_or("agentic curation is off")?;
         let memb_exe = std::env::current_exe().map_err(|_| "could not find the memb program")?;
+        let projects = known_projects(store)?;
         let mut pass = AgenticPass {
             unsettled: (0..packets.len()).collect(),
             ..AgenticPass::default()
@@ -464,7 +465,7 @@ impl Models {
             let run_id = format!("r{now}-{slot}-{}", &random_token()?[..8]);
             let todo: Vec<&packets::LinkedPacket> =
                 pass.unsettled.iter().map(|&i| packets[i]).collect();
-            let spec = ag::RunSpec::from_packets(&run_id, &token, now, &todo);
+            let spec = ag::RunSpec::from_packets(&run_id, &token, now, &todo, &projects);
             let dir = crate::curator_mcp::run_dir(&root);
             std::fs::create_dir_all(&dir).map_err(|_| "could not create the curator run folder")?;
             sweep_stale_runs(&dir);
@@ -635,6 +636,72 @@ pub fn expire_old(store: &Store, cfg: &Config, now: u64) -> Result<(usize, usize
     Ok((chunks, proposals))
 }
 
+/// The names of projects in use: what nodes say, and the folders sessions were in.
+fn known_projects(store: &Store) -> Result<Vec<String>, String> {
+    let mut names: Vec<String> = Vec::new();
+    let said = store.load_all_nodes()?.into_values().filter_map(|n| {
+        (n.status == memb_core::NodeStatus::Active)
+            .then(|| memb_rag::project::named(&n))
+            .flatten()
+    });
+    let folders = store.with_db(memb_scroll::session_folders)?;
+    for name in said.flatten().chain(folders.into_values()) {
+        if !names.iter().any(|n| memb_rag::project::same_name(n, &name)) {
+            names.push(name);
+        }
+    }
+    names.truncate(60);
+    Ok(names)
+}
+
+/// Packets for nodes that look like duplicates but name different projects: code cannot tell which
+/// is right now, so the curator gets both with the conversations they came from.
+fn disputed_packets(
+    store: &Store,
+    now: u64,
+    ttl: u64,
+) -> Result<Vec<packets::LinkedPacket>, String> {
+    let Some((_, vectors)) = memb_rag::node_vectors(store)? else {
+        return Ok(Vec::new());
+    };
+    disputes_of(store, &vectors, now, ttl)
+}
+
+fn disputes_of(
+    store: &Store,
+    vectors: &[(u64, memb_embed::QuantizedVec)],
+    now: u64,
+    ttl: u64,
+) -> Result<Vec<packets::LinkedPacket>, String> {
+    let nodes = store.load_all_nodes()?;
+    let said = |plan: &memb_curator::consolidate::MergePlan| {
+        let ids: Vec<String> = plan
+            .sources
+            .iter()
+            .map(|(_, chunk)| chunk.clone())
+            .collect();
+        store.with_db(|db| memb_scroll::chunks_by_id(db, &ids))
+    };
+    // Only pairs not judged yet, whose conversations the store still holds.
+    let mut wanted = |plan: &memb_curator::consolidate::MergePlan| {
+        let seen = store.with_db(|db| links::hash_seen(db, &plan.hash, now, ttl));
+        seen == Ok(false) && said(plan).is_ok_and(|chunks| !chunks.is_empty())
+    };
+    let (_, disputes) =
+        memb_curator::consolidate::find_pairs(&nodes, vectors, MAX_MERGES_PER_RUN, &mut wanted);
+    let mut made = Vec::new();
+    for d in disputes {
+        let (Some(a), Some(b)) = (nodes.get(&d.survivor), nodes.get(&d.duplicate)) else {
+            continue;
+        };
+        let mut chunks = said(&d)?;
+        // The latest first: they say what is true now.
+        chunks.sort_by_key(|c| std::cmp::Reverse(c.created_at_ms));
+        made.push(packets::pair_packet([a, b], d.cosine, &d.hash, &chunks));
+    }
+    Ok(made)
+}
+
 fn flatten(messages: &[memb_scroll::ScrollMessage]) -> String {
     let mut text = String::new();
     for m in messages {
@@ -644,7 +711,12 @@ fn flatten(messages: &[memb_scroll::ScrollMessage]) -> String {
         };
         text.push_str(role);
         text.push_str(": ");
-        text.push_str(&m.content);
+        if m.content.starts_with(memb_scroll::COMPACTED) {
+            // It retells the whole conversation and would leave no room for what was said.
+            text.extend(m.content.chars().take(3_000));
+        } else {
+            text.push_str(&m.content);
+        }
         text.push('\n');
         if text.len() > MAX_CHUNK_TEXT_BYTES {
             let mut end = MAX_CHUNK_TEXT_BYTES;
@@ -785,8 +857,30 @@ pub fn run_curate(
     }
     let ids: Vec<String> = staged.iter().map(|c| c.chunk_id.clone()).collect();
     let link_set = store.with_db(|db| links::read_links(db, &ids))?;
-    let all_packets = packets::build_linked_packets(&staged, &link_set, &all_nodes);
     let ttl = ttl_ms(cfg);
+    let mut all_packets = packets::build_linked_packets(&staged, &link_set, &all_nodes);
+    if models.any_agentic() {
+        match disputed_packets(store, now, ttl) {
+            Ok(more) => all_packets.extend(more),
+            Err(reason) => {
+                let _ = writeln!(notice, "memb: duplicates were not compared: {reason}");
+            }
+        }
+    }
+    let folders = store.with_db(memb_scroll::session_folders)?;
+    let in_packets: Vec<String> = all_packets
+        .iter()
+        .flat_map(|p| p.chunks.iter().map(|c| c.chunk_id.clone()))
+        .collect();
+    let said: BTreeMap<String, u64> = store
+        .with_db(|db| memb_scroll::chunks_by_id(db, &in_packets))?
+        .into_iter()
+        .map(|c| (c.chunk_id, c.created_at_ms))
+        .collect();
+    for c in all_packets.iter_mut().flat_map(|p| p.chunks.iter_mut()) {
+        c.folder = folders.get(&c.session_id).cloned();
+        c.said = said.get(&c.chunk_id).map(|ms| utc_stamp(*ms));
+    }
     let mut fresh = Vec::new();
     let mut already_judged = 0;
     for packet in all_packets {
@@ -1335,10 +1429,12 @@ pub fn consolidation_pass(
     let nodes = store.load_all_nodes()?;
     let ttl = ttl_ms(cfg);
     let mut made = 0;
-    for plan in memb_curator::consolidate::find_merges(&nodes, vectors, MAX_MERGES_PER_RUN) {
-        if store.with_db(|db| links::hash_seen(db, &plan.hash, now, ttl))? {
-            continue;
-        }
+    let mut fresh = |plan: &memb_curator::consolidate::MergePlan| {
+        store.with_db(|db| links::hash_seen(db, &plan.hash, now, ttl)) == Ok(false)
+    };
+    let (plans, _) =
+        memb_curator::consolidate::find_pairs(&nodes, vectors, MAX_MERGES_PER_RUN, &mut fresh);
+    for plan in plans {
         let (update, retract) = plan.action_json();
         // Validated now and again when applied, like every other proposal.
         let valid = [&update, &retract].iter().all(|json| {
@@ -2023,6 +2119,80 @@ mod tests {
             })
             .unwrap()
             .id
+    }
+
+    #[test]
+    fn duplicates_of_different_projects_go_to_the_curator_with_their_conversations() {
+        let (store, root) = temp_store("disputes");
+        let topic = store
+            .remember(memb_core::Draft {
+                title: "Pier".into(),
+                desc: "d".into(),
+                form: memb_core::Form::Topic,
+                edges: vec![],
+                properties: Default::default(),
+            })
+            .unwrap()
+            .id;
+        // Two conversations, one a little later than the other, in the folder "harbour".
+        let limits = memb_scroll::ScrollLimits {
+            max_messages: 3,
+            retain_tail: 1,
+            ..Default::default()
+        };
+        let mut chunks = Vec::new();
+        for (session, at) in [("cc_old", 1_000), ("cc_new", 90_000_000)] {
+            for i in 0..3 {
+                let made = store
+                    .with_db(|db| {
+                        memb_scroll::append_message_at(
+                            db,
+                            session,
+                            "cc",
+                            memb_scroll::Role::User,
+                            format!("message {i}"),
+                            true,
+                            &limits,
+                            at + i,
+                        )
+                    })
+                    .unwrap();
+                chunks.extend(made.map(|c| c.chunk_id));
+            }
+            store
+                .with_db(|db| memb_scroll::set_session_folder(db, session, "harbour"))
+                .unwrap();
+        }
+        let a = knowledge(&store, "deploys with hcx", topic, &chunks[0]);
+        let b = knowledge(&store, "deployed with hcx", topic, &chunks[1]);
+        let vectors = [(a, unit(1.0, 0.0)), (b, unit(1.0, 0.01))];
+        assert!(disputes_of(&store, &vectors, 5, DAY_MS).unwrap().is_empty());
+        for (id, project) in [(a, "pier"), (b, "harbour")] {
+            let mut patch = memb_core::NodePatch::default();
+            let projects = [("projects".to_owned(), json!([project]))];
+            patch.properties = Some(projects.into_iter().collect());
+            store.update(id, patch).unwrap();
+        }
+        assert_eq!(
+            consolidation_pass(&store, &Config::default(), 5, &vectors).unwrap(),
+            0,
+            "code does not merge them"
+        );
+        let found = disputes_of(&store, &vectors, 5, DAY_MS).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].reason, packets::PROJECTS_DIFFER);
+        let order: Vec<&str> = found[0].chunks.iter().map(|c| &*c.chunk_id).collect();
+        assert_eq!(order, [&chunks[1], &chunks[0]], "the latest first");
+        assert_eq!(found[0].related_nodes[1].projects, Some(json!(["harbour"])));
+        assert_eq!(known_projects(&store).unwrap(), ["pier", "harbour"]);
+        // Judged once, it does not come again while nothing changes.
+        let judged = vec![found[0].hash.clone()];
+        store
+            .with_db(|db| links::record_hashes(db, &judged, 5, DAY_MS))
+            .unwrap();
+        let again = disputes_of(&store, &vectors, 5, DAY_MS).unwrap();
+        assert!(again.is_empty());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     fn unit(x: f32, y: f32) -> memb_embed::QuantizedVec {

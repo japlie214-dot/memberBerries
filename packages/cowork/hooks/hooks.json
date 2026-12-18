@@ -50,6 +50,23 @@
           }
         ]
       }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/server/memb.exe",
+            "args": [
+              "hook",
+              "compacted",
+              "--cli",
+              "cc"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

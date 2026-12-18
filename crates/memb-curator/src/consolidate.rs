@@ -96,12 +96,40 @@ fn sources_of(node: &Node) -> Vec<(String, String)> {
 /// vectors arrive in node-id order. 2000 nodes is about two million comparisons.
 pub const MAX_SCAN: usize = 2000;
 
+/// The projects a node says it is about, in one spelling, to compare.
+fn projects_of(node: &Node) -> BTreeSet<String> {
+    let key = |p: &str| -> String {
+        p.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    match node.properties.get("projects") {
+        Some(Value::String(one)) => BTreeSet::from([key(one)]),
+        Some(Value::Array(all)) => all.iter().filter_map(Value::as_str).map(key).collect(),
+        _ => BTreeSet::new(),
+    }
+}
+
 /// Up to `max` merge plans, most similar first. A node appears in at most one plan.
 pub fn find_merges(
     nodes: &BTreeMap<u64, Node>,
     vectors: &[(u64, QuantizedVec)],
     max: usize,
 ) -> Vec<MergePlan> {
+    find_pairs(nodes, vectors, max, &mut |_| true).0
+}
+
+/// The merge plans, and the pairs that look like duplicates but name different projects. Which
+/// project is right depends on what was said last, so a curator that can read the conversations
+/// decides about those (up to `max` of each). A pair that `wanted` turns down, because it was
+/// judged already or its conversations are gone, takes no place from the others.
+pub fn find_pairs(
+    nodes: &BTreeMap<u64, Node>,
+    vectors: &[(u64, QuantizedVec)],
+    max: usize,
+    wanted: &mut dyn FnMut(&MergePlan) -> bool,
+) -> (Vec<MergePlan>, Vec<MergePlan>) {
     let vectors = &vectors[vectors.len().saturating_sub(MAX_SCAN)..];
     let has_active_children = |id: u64| {
         nodes
@@ -119,9 +147,9 @@ pub fn find_merges(
     }
     pairs.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
     let mut used = BTreeSet::new();
-    let mut plans = Vec::new();
+    let (mut plans, mut disputes) = (Vec::new(), Vec::new());
     for (cosine, lo, hi) in pairs {
-        if plans.len() >= max {
+        if plans.len() >= max && disputes.len() >= max {
             break;
         }
         let (Some(a), Some(b)) = (nodes.get(&lo), nodes.get(&hi)) else {
@@ -199,9 +227,15 @@ pub fn find_merges(
                 survivor.id, duplicate.id, survivor.updated_at_ms, duplicate.updated_at_ms
             ))
         );
-        used.insert(lo);
-        used.insert(hi);
-        plans.push(MergePlan {
+        let list = if projects_of(a) == projects_of(b) {
+            &mut plans
+        } else {
+            &mut disputes
+        };
+        if list.len() >= max {
+            continue;
+        }
+        let plan = MergePlan {
             survivor: survivor.id,
             duplicate: duplicate.id,
             cosine,
@@ -211,9 +245,14 @@ pub fn find_merges(
                 id: survivor.id,
                 patch,
             },
-        });
+        };
+        if wanted(&plan) {
+            used.insert(lo);
+            used.insert(hi);
+            list.push(plan);
+        }
     }
-    plans
+    (plans, disputes)
 }
 
 #[cfg(test)]
@@ -426,5 +465,47 @@ mod tests {
             find_merges(&nodes, &outside, 3).is_empty(),
             "older than the newest {MAX_SCAN}: not seen"
         );
+    }
+
+    #[test]
+    fn duplicates_that_name_different_projects_are_not_merged_by_code() {
+        let with = |projects: [Value; 2]| -> BTreeMap<u64, Node> {
+            let mut all = BTreeMap::from([(1, node(1, Form::Topic, vec![], false))]);
+            for (id, p) in [2, 3].into_iter().zip(projects) {
+                let mut n = node(id, Form::Fact, vec![1], true);
+                if !p.is_null() {
+                    n.properties.insert("projects".into(), p);
+                }
+                all.insert(id, n);
+            }
+            all
+        };
+        let vectors = [(2, unit(1.0, 0.0)), (3, unit(1.0, 0.01))];
+        let found = |projects| {
+            let (plans, disputes) = find_pairs(&with(projects), &vectors, 3, &mut |_| true);
+            (plans.len(), disputes.len())
+        };
+        let one = [json!(["Pier-Console"]), json!(["pierConsole"])];
+        assert_eq!(found(one), (1, 0));
+        assert_eq!(found([Value::Null, Value::Null]), (1, 0));
+        assert_eq!(found([Value::Null, json!([])]), (1, 0));
+        assert_eq!(found([json!(["pier"]), json!(["harbour"])]), (0, 1));
+        assert_eq!(found([json!(["pier"]), json!(["pier", "harbour"])]), (0, 1));
+        assert_eq!(found([json!(["pier"]), Value::Null]), (0, 1));
+        // A pair that was judged does not keep the next one from its turn.
+        let mut many = with([json!(["pier"]), json!(["harbour"])]);
+        let mut vectors = vectors.to_vec();
+        for (id, project) in [(4, "pier"), (5, "harbour")] {
+            let mut n = node(id, Form::Fact, vec![1], true);
+            n.properties.insert("projects".into(), json!([project]));
+            many.insert(id, n);
+            vectors.push((id, unit(0.01 * (id - 4) as f32, 1.0)));
+        }
+        let first = find_pairs(&many, &vectors, 1, &mut |_| true).1;
+        assert_eq!(first.len(), 1);
+        let judged = first[0].hash.clone();
+        let next = find_pairs(&many, &vectors, 1, &mut |p| p.hash != judged).1;
+        assert_eq!(next.len(), 1);
+        assert_ne!(next[0].hash, judged);
     }
 }

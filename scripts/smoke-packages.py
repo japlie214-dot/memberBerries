@@ -95,7 +95,7 @@ def check_hooks(name, archive, exe, tmp):
     if name == "memb-codex.zip":
         problems = codex_problems(commands, json.loads(archive.read(".mcp.json")))
         assert not problems, problems
-    want = {"memb-agy.zip": {"Stop"}}.get(name, {"SessionStart", "UserPromptSubmit", "Stop"})
+    want = {"memb-agy.zip": {"Stop"}, "memb-codex.zip": {"SessionStart", "UserPromptSubmit", "Stop"}}.get(name, {"SessionStart", "UserPromptSubmit", "Stop", "PostCompact"})
     assert events == want, (name, events)
     assert commands and all("server" in c and "memb.exe" in c and " hook " in f" {c} " and f"--cli" in c for c in commands), commands
     # The packaged binary must treat a hook as a silent no-op unless capture is opted into.
@@ -105,7 +105,7 @@ def check_hooks(name, archive, exe, tmp):
     data = tmp / f"hook-data-{name}"
     env = {k: v for k, v in os.environ.items() if not k.startswith("MEMB_")}
     for extra in ({}, {"MEMB_SCROLL_CAPTURE": "1"}):
-        for event in ("session-start", "prompt-submit", "assistant-stop"):
+        for event in ("session-start", "prompt-submit", "assistant-stop", "compacted"):
             run = subprocess.run([exe, "hook", event, "--cli", "cc"], input=payload, capture_output=True, text=True, encoding="utf-8", timeout=30,
                                  env={**env, "MEMB_DATA_DIR": str(data), **extra}, cwd=cwd)
             assert run.returncode == 0 and run.stdout == "", (name, event, extra, run.returncode, run.stdout)

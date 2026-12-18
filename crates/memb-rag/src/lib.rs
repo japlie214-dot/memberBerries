@@ -3,6 +3,7 @@ use memb_embed::QuantizedVec;
 use memb_store::Store;
 
 pub mod edges;
+pub mod project;
 pub use edges::{EdgeSearch, DEFAULT_EDGE_BOOST, DEFAULT_EDGE_FILL};
 
 /// The tests that change the process environment hold this lock.
@@ -250,6 +251,12 @@ const RECALL_KEEP: f32 = 0.08;
 /// Below this many nodes an average says nothing: the best score itself decides.
 const RECALL_SMALL_GRAPH: usize = 20;
 const RECALL_SMALL_SCORE: f32 = 0.75;
+/// See `FusionParams::project_bonus`. Measured through `search` on a real graph of 162 nodes with 67
+/// vague requests of two to four words (the example `project_bonus`): without a project the wanted
+/// node came first in 43 % and among the first five in 72 %; from its own project's folder in 46 %
+/// and 76 %; from other folders in 41 % and 70 %. A larger bonus helps a little more at home and
+/// costs more elsewhere. For 20 messages of small talk recall showed the same with and without it.
+pub const PROJECT_BONUS: f64 = 0.15;
 
 /// `search` for a prompt that did not ask for memory: the nodes that are really about it, or
 /// none. A node that is linked to the best one comes along (a claim on a rule matters as much as
@@ -1706,7 +1713,7 @@ fn fuse_edges(
             && passes(id)
     };
     let mut vectors: Vec<(u64, f32)> = Vec::new();
-    let base: std::collections::BTreeMap<u64, f64> = match query_vec {
+    let mut base: std::collections::BTreeMap<u64, f64> = match query_vec {
         Some(qv) => {
             let mut vec_scored: Vec<(f32, u64)> = hot_index
                 .iter()
@@ -1722,6 +1729,7 @@ fn fuse_edges(
         // No vectors: the keyword hits are the candidates, as in the search without edges.
         None => lexical.iter().copied().collect(),
     };
+    prefer_project(&all, &mut base, params);
     let adj = edges::adjacency(store, &all, version);
     // The scores the ranking used: with the boost, what arrows from other candidates passed on.
     let ranked = if es.boost > 0.0 {
@@ -1758,6 +1766,8 @@ pub struct FusionParams {
     pub graph_weight: f64,
     /// Whether a node that is not a candidate itself may enter the ranking through the graph.
     pub graph_adds_nodes: bool,
+    /// How much the score of a memory about the project of the working folder grows (a share).
+    pub project_bonus: f64,
 }
 
 impl Default for FusionParams {
@@ -1768,6 +1778,21 @@ impl Default for FusionParams {
             min_lex_score: 0.5,
             graph_weight: 0.0,
             graph_adds_nodes: false,
+            project_bonus: PROJECT_BONUS,
+        }
+    }
+}
+
+/// The candidates about the project of the working folder count a little more, so that they come
+/// first among those that match about as well. No candidate is added.
+fn prefer_project(
+    all: &std::collections::BTreeMap<u64, Node>,
+    scores: &mut std::collections::BTreeMap<u64, f64>,
+    params: &FusionParams,
+) {
+    if params.project_bonus > 0.0 && !scores.is_empty() {
+        if let Some(project) = project::current() {
+            project::lift(scores, &project.members(all), params.project_bonus);
         }
     }
 }
@@ -1911,7 +1936,8 @@ fn fuse_with_params(
         } else {
             vec_scored.into_iter().map(|(s, id)| (id, s)).collect()
         };
-        let base = fuse_scores(&lexical, &vectors, floor, params);
+        let mut base = fuse_scores(&lexical, &vectors, floor, params);
+        prefer_project(&store.load_all_nodes()?, &mut base, params);
         let ids: Vec<u64> = base.keys().copied().collect();
         let neighbors = if params.graph_weight > 0.0 {
             store.graph_neighbors(&ids)?
@@ -1927,8 +1953,11 @@ fn fuse_with_params(
         ));
         ranked.into_iter().take(top_k).map(|(id, _)| id).collect()
     } else {
-        set_trace(trace_of(&lexical, &[], &lexical, None));
-        lexical.into_iter().take(top_k).map(|(id, _)| id).collect()
+        let mut base = lexical.iter().copied().collect();
+        prefer_project(&store.load_all_nodes()?, &mut base, params);
+        let ranked = edges::rank(&base);
+        set_trace(trace_of(&lexical, &[], &ranked, None));
+        ranked.into_iter().take(top_k).map(|(id, _)| id).collect()
     };
     let (nodes, caps) = store.expand_one_hop_capped(&fused_seeds, 8.max(top_k))?;
     raise(|s| {
@@ -1979,6 +2008,43 @@ mod tests {
         assert!(fuse_scores(&[(3, 0.9)], &[], floor, &p).contains_key(&3));
         // A vector at or below the floor contributes nothing.
         assert_eq!(fuse_scores(&[], &[(4, 0.55)], floor, &p)[&4], 0.0);
+    }
+
+    /// The search as it ships (edges on), not only the plain one beside it.
+    #[test]
+    fn the_default_search_prefers_the_project_of_the_working_folder() {
+        let dir = std::env::temp_dir().join(format!("memb-rag-bonus-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let add = |title: &str, desc: &str, project: &str| {
+            let projects = ("projects".to_owned(), serde_json::json!([project]));
+            let draft = Draft {
+                title: title.into(),
+                desc: desc.into(),
+                form: Form::Topic,
+                edges: vec![],
+                properties: BTreeMap::from([projects]),
+            };
+            store.remember(draft).unwrap().id
+        };
+        let same = "Where the ferry timetable is kept.";
+        let a = add("Ferry timetable one", same, "bonusville");
+        let b = add("Ferry timetable two", same, "harbourton");
+        add("Nothing alike", "Something else.", "bonusville");
+        let v = |x: f32, y: f32| QuantizedVec::from_f32(&[x, y]);
+        let index = [(a, v(1.0, 0.0)), (b, v(1.0, 0.0))];
+        let q = v(1.0, 0.0);
+        for (folder, best) in [("bonusville", a), ("harbourton", b)] {
+            project::work_in(Some(&dir.join(folder)));
+            for query in [Some(&q), None] {
+                let found = hybrid_search(&store, "ferry timetable", query, &index).unwrap();
+                let ids: Vec<u64> = found.iter().map(|n| n.id).collect();
+                assert_eq!((ids.len(), ids[0]), (2, best), "{folder}: {ids:?}");
+            }
+        }
+        project::work_in(None);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

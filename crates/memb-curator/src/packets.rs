@@ -26,6 +26,9 @@ pub struct ChunkBrief {
     pub explicit_directive: bool,
     /// Bounded start of the user's messages, only for chunks without a summary.
     pub excerpt: Option<String>,
+    /// The project folder it was said in, and when (UTC). Filled in by the caller.
+    pub folder: Option<String>,
+    pub said: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -35,6 +38,8 @@ pub struct NodeBrief {
     pub title: String,
     pub desc: String,
     pub score: f32,
+    /// What the node says in `projects`.
+    pub projects: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -137,6 +142,56 @@ fn truncate_chars(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
+fn brief(c: &ScrollChunk) -> ChunkBrief {
+    ChunkBrief {
+        session_id: c.session_id.clone(),
+        chunk_id: c.chunk_id.clone(),
+        summary: c.summary.clone(),
+        explicit_directive: explicit_directive(c),
+        excerpt: c.summary.is_none().then(|| excerpt(c)),
+        folder: None,
+        said: None,
+    }
+}
+
+/// The reason of a packet about two nodes that look alike but name different projects.
+pub const PROJECTS_DIFFER: &str = "look_alike_but_projects_differ";
+
+/// The packet for such a pair (see `consolidate::find_pairs`): both nodes, and the conversations
+/// they came from that the store still holds.
+pub fn pair_packet(
+    pair: [&Node; 2],
+    similarity: f32,
+    hash: &str,
+    chunks: &[ScrollChunk],
+) -> LinkedPacket {
+    let chunks: Vec<ChunkBrief> = chunks
+        .iter()
+        .take(MAX_CHUNKS_PER_PACKET)
+        .map(brief)
+        .collect();
+    let sessions: BTreeSet<&String> = chunks.iter().map(|c| &c.session_id).collect();
+    LinkedPacket {
+        reason: PROJECTS_DIFFER.into(),
+        distinct_sessions: sessions.len(),
+        shared_entities: Vec::new(),
+        related_nodes: pair
+            .iter()
+            .map(|n| NodeBrief {
+                id: n.id,
+                form: format!("{:?}", n.form).to_lowercase(),
+                title: n.title.clone(),
+                desc: truncate_chars(&n.desc, MAX_NODE_DESC_CHARS),
+                score: similarity,
+                projects: n.properties.get("projects").cloned(),
+            })
+            .collect(),
+        conflict_hint: true,
+        hash: hash.to_owned(),
+        chunks,
+    }
+}
+
 /// Builds packets from the links of `chunks` (all staged, uncurated). A chunk that meets
 /// none of the three rules is not in any packet and stays staged.
 pub fn build_linked_packets(
@@ -201,6 +256,7 @@ pub fn build_linked_packets(
                         title: n.title.clone(),
                         desc: truncate_chars(&n.desc, MAX_NODE_DESC_CHARS),
                         score: *score,
+                        projects: n.properties.get("projects").cloned(),
                     })
                 })
                 .collect();
@@ -211,16 +267,7 @@ pub fn build_linked_packets(
             } else {
                 "explicit_user_directive"
             };
-            let briefs: Vec<ChunkBrief> = part
-                .iter()
-                .map(|c| ChunkBrief {
-                    session_id: c.session_id.clone(),
-                    chunk_id: c.chunk_id.clone(),
-                    summary: c.summary.clone(),
-                    explicit_directive: explicit_directive(c),
-                    excerpt: c.summary.is_none().then(|| excerpt(c)),
-                })
-                .collect();
+            let briefs: Vec<ChunkBrief> = part.iter().map(|c| brief(c)).collect();
             let distinct_sessions = briefs
                 .iter()
                 .map(|b| &b.session_id)

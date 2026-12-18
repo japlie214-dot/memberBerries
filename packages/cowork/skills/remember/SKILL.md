@@ -18,7 +18,7 @@ Save only what the user asked for. When you notice something worth keeping that 
 | What you found | What you do |
 |---|---|
 | Nothing about it | `remember` with `form: "fact"` and an edge to its topic |
-| The same memory with an older value | `update` that node: correct the title and `desc` as well as the properties, so no old value is left |
+| The same memory with an older value | `update` that node: correct the title and `desc` as well as the properties, so the old value stands nowhere in it, not even as "was 48 before": memb keeps the history |
 | A fact this is a reason, exception or limit for | `remember` with `form: "claim"` and an edge to that fact |
 | A claim this replaces | `supersede` it |
 | It is already there | Write nothing; tell the user it is already saved |
@@ -36,6 +36,14 @@ Save only what the user asked for. When you notice something worth keeping that 
 ```
 
 `title` is at most 160 characters and names the subject. Numbers, versions and names also go in `properties`.
+
+## Which projects it is about
+
+`properties.projects` is an optional list of project names, each spelled like the project's folder: `{"projects": ["pier-console"]}`. Memories of a project are shown when a session starts in its folder and come first in a search there.
+
+- Add it only when the memory is about the project itself: its code, tools, rules, data, design or work. Being in a project's folder is no reason: a favourite food, a person, this computer or a way of working everywhere gets no `projects`.
+- Something about another project gets that project. Something about several names each.
+- What the user says wins. "My profile belongs to the cv project" is an `update` of those memories with `{"projects": ["cv"]}`, also when you would see it differently. The list you give replaces the old one, so `inspect` first and repeat the names that still hold. The list is all it takes: make no topic and no edge for a project.
 
 ## Do not save
 
