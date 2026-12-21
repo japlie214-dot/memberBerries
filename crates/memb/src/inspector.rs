@@ -726,7 +726,19 @@ fn reader(store: &Store, session: &str, chunk: &str, offset: &str) -> Result<Val
         .or(d["session_id"].as_str())
         .unwrap_or(session)
         .to_string();
+    let recalls = store
+        .with_db(|db| memb_scroll::recalls(db, &session))
+        .unwrap_or_default();
+    let nodes = store.load_all_nodes().unwrap_or_default();
     for m in d["messages"].as_array_mut().into_iter().flatten() {
+        let brought = (m["role"] == "user")
+            .then(|| recalls.get(&m["ts_ms"].as_u64()?))
+            .flatten();
+        m["recalled"] = brought
+            .into_iter()
+            .flatten()
+            .map(|id| json!({"id": id, "title": nodes.get(id).map(|n| n.title.as_str())}))
+            .collect();
         m["notice"] = json!(memb_scroll::is_host_notice(
             m["content"].as_str().unwrap_or("")
         ));
@@ -845,7 +857,13 @@ fn hook_entry(line: &str) -> Option<Entry> {
         "recall-empty" => ("quiet", "Searched, found nothing".into()),
         "recall-filtered" => (
             "quiet",
-            format!("Found {}, nothing new to add", n("matched")),
+            if !get("already").is_empty() && n("matched") == n("already") {
+                format!("Found {}, all shown before in this session", n("matched"))
+            } else if get("already").is_empty() {
+                format!("Found {}, nothing new to add", n("matched"))
+            } else {
+                format!("Found {}, the new ones did not fit the limit", n("matched"))
+            },
         ),
         "recall-skipped" => (
             "quiet",

@@ -93,10 +93,17 @@ fn main() {
         let Ok(id) = id.parse::<u64>() else {
             talk += 1;
             go(None);
-            shown[0] += usize::from(!memb_rag::recall(&store, q).unwrap().0.is_empty());
+            shown[0] += usize::from(
+                !memb_rag::recall(&store, q, &Default::default())
+                    .unwrap()
+                    .nodes
+                    .is_empty(),
+            );
             for name in &names {
                 go(Some(name));
-                let found = memb_rag::recall(&store, q).unwrap().0;
+                let found = memb_rag::recall(&store, q, &Default::default())
+                    .unwrap()
+                    .nodes;
                 shown[1] += usize::from(!found.is_empty());
             }
             continue;

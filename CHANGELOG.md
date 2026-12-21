@@ -5,6 +5,16 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.57.0 (2026-12-18)
+
+memb keeps which memories each message brought up, and recall looks past those the agent already has.
+
+- **See what a message brought up.** The Inspector shows under each of your messages in a scroll which memories recall added, and `memb inspect session` lists them with the time of the message. The record is kept apart from the conversation: the curator never sees it, and it stays after a compaction.
+- **Recall leaves out what the conversation holds already, before it ranks.** Such memories used to take the best places and were dropped at the end, so a prompt could get nothing although the next ones fitted too. A new one must stand out by itself: that a memory shown before fits the prompt well does not let weaker ones in. In a replay of 120 real messages as one conversation, recall showed 55 memories instead of 58, and most of what went away did not belong to the prompt. A memory that changed since it was shown may come again. The titles a session starts with do not count as shown.
+- **The search model stays loaded for 15 minutes after the last search, not 5.** Loading it again takes about 3 seconds, and a pause of 5 to 15 minutes between two prompts is common. It uses about 170 MB meanwhile.
+- **A hook that is ended early loses nothing.** A memory counts as shown only after it was handed over, and one message is one write instead of one per memory.
+- A memory that came first only because it belongs to the project no longer decides which linked memories come along.
+
 ## 0.56.0 (2026-12-18)
 
 A memory can say which projects it is about, and the scroll keeps what the agent knew before a compaction.

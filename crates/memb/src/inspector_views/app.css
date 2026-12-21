@@ -172,6 +172,7 @@ details h3{margin:12px 0 4px;font-weight:400;color:var(--ink3)}
 .talk{padding:12px 0}
 .talk li:not(.empty){display:grid;grid-template-columns:88px minmax(0,1fr);gap:24px;padding:12px 0}
 .talk .user{margin-top:20px}.talk .user .said{font-weight:500}.said b{font-weight:600}.said code{background:var(--raised);padding:1px 4px;border-radius:4px;font-size:13px}.said .head{font-weight:600;margin-top:8px}.said .gap{height:12px}.said .item{padding-left:20px;position:relative}.said .item.deep{margin-left:20px}.said .item::before{content:"";position:absolute;left:6px;top:10px;width:4px;height:4px;border-radius:50%;background:var(--ink3)}
+.said .brought{margin-top:8px;font-size:13px;line-height:20px;font-weight:400;color:var(--ink3)}.said .brought a{display:block;width:fit-content;max-width:100%}
 .talk .notice{color:var(--ink3)}.talk .notice b{font-weight:400}.talk .notice .said{font-size:13px;line-height:20px;max-height:120px;overflow:auto}
 .who{text-align:right;line-height:24px;color:var(--ink2)}.who b{font-weight:400;display:block}.user .who b{color:var(--accent)}.who time{display:block;font-size:12px;line-height:16px;color:var(--ink3);font-variant-numeric:tabular-nums}
 .said{font-size:15px;line-height:24px;max-width:66ch}.said p{white-space:pre-wrap;overflow-wrap:anywhere}.said>*+*{margin-top:12px}.said pre{font-weight:400}

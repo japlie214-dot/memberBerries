@@ -3,6 +3,7 @@ pub mod pending;
 pub use redb::Database;
 use redb::{ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SCROLL_MAX_MESSAGES: usize = 90;
@@ -18,6 +19,9 @@ pub const SESSION_META_TABLE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("session_meta_v1");
 pub const INJECTIONS_TABLE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("session_injections_v1");
+/// Which memories recall showed for which message (see `recalls`). Kept as long as the session has
+/// messages or chunks that can be read.
+pub const RECALLS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("session_recalls_v1");
 pub const EVIDENCE_TABLE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("scroll_evidence_staged_v1");
 /// The names the owner gave sessions: session id to one line. Only the Inspector shows them. They
@@ -1090,6 +1094,7 @@ pub fn prune_thin_idle_scrolls(
             .map_err(|e| e.to_string())?;
         let mut injections = w.open_table(INJECTIONS_TABLE).map_err(|e| e.to_string())?;
         let mut titles = w.open_table(TITLES_TABLE).map_err(|e| e.to_string())?;
+        let mut recalls = w.open_table(RECALLS_TABLE).map_err(|e| e.to_string())?;
         for session in &doomed {
             scrolls
                 .remove(session.as_str())
@@ -1107,19 +1112,9 @@ pub fn prune_thin_idle_scrolls(
                 metas.remove(session.as_str()).map_err(|e| e.to_string())?;
                 titles.remove(session.as_str()).map_err(|e| e.to_string())?;
             }
-            let prefix = format!("{}:{session}:", session.len());
-            let keys: Vec<String> = injections
-                .range(prefix.as_str()..)
-                .map_err(|e| e.to_string())?
-                .map_while(|entry| {
-                    entry
-                        .ok()
-                        .map(|(k, _)| k.value().to_owned())
-                        .filter(|k| k.starts_with(&prefix))
-                })
-                .collect();
-            for key in keys {
-                injections.remove(key.as_str()).map_err(|e| e.to_string())?;
+            remove_prefix(&mut injections, &shown_prefix(session))?;
+            if chunks == 0 {
+                remove_prefix(&mut recalls, &shown_prefix(session))?;
             }
         }
     }
@@ -1134,7 +1129,7 @@ pub struct SessionState {
     pub messages: usize,
     pub total_chunks: u32,
     pub last_active_ms: u64,
-    /// The dedup epoch (`total_chunks / reset_every_n_chunks`) and the nodes injected in it.
+    /// The dedup epoch (see `epoch_of`) and the nodes recalled in it.
     pub dedup_epoch: u32,
     pub injected_node_ids: Vec<u64>,
 }
@@ -1161,88 +1156,125 @@ pub fn session_state(
     let (total_chunks, last_active_ms) = meta.map_or((0, scroll.updated_at_ms), |m| {
         (m.total_chunks, m.last_active_ms)
     });
-    let epoch = total_chunks / reset_every_n_chunks.max(1);
-    let prefix = format!("{}:{session_id}:{epoch}:", session_id.len());
-    let mut injected = Vec::new();
-    match r.open_table(INJECTIONS_TABLE) {
-        Ok(t) => {
-            for entry in t.range(prefix.as_str()..).map_err(|e| e.to_string())? {
-                let (key, _) = entry.map_err(|e| e.to_string())?;
-                let Some(node) = key.value().strip_prefix(prefix.as_str()) else {
-                    break;
-                };
-                if let Ok(id) = node.parse::<u64>() {
-                    injected.push(id);
-                }
-            }
-        }
-        Err(redb::TableError::TableDoesNotExist(_)) => {}
-        Err(e) => return Err(e.to_string()),
-    }
-    injected.sort_unstable();
+    let shown = shown_nodes(db, session_id, reset_every_n_chunks)?;
     Ok(Some(SessionState {
         cli: scroll.cli,
         messages: scroll.messages.len(),
         total_chunks,
         last_active_ms,
-        dedup_epoch: epoch,
-        injected_node_ids: injected,
+        dedup_epoch: epoch_of(total_chunks, reset_every_n_chunks),
+        injected_node_ids: shown.into_keys().collect(),
     }))
 }
 
-pub fn should_inject_and_mark(
-    db: &Database,
-    session_id: &str,
-    node_id: u64,
-    reset_every_n_chunks: u32,
-) -> Result<bool, String> {
-    should_inject_and_mark_version(db, session_id, node_id, reset_every_n_chunks, 0)
+/// The stretch of a session in which a memory is recalled once. `forget_shown` starts it over when
+/// the host compacted the conversation; the number of chunks does where nobody reported that.
+fn epoch_of(total_chunks: u32, reset_every_n_chunks: u32) -> u32 {
+    total_chunks / reset_every_n_chunks.max(1)
 }
 
-/// Like [`should_inject_and_mark`], with the node's last-update time: a node that was
-/// updated after it was injected in this epoch is injected again (the model saw the old
-/// text), once per update.
-pub fn should_inject_and_mark_version(
+/// The memories recall showed in full that are still in the session's context, each with the
+/// update time of what was shown: one that changed since is new again.
+pub fn shown_nodes(
     db: &Database,
     session_id: &str,
-    node_id: u64,
     reset_every_n_chunks: u32,
-    node_version: u64,
-) -> Result<bool, String> {
-    let divisor = reset_every_n_chunks.max(1);
+) -> Result<BTreeMap<u64, u64>, String> {
+    let r = db.begin_read().map_err(|e| e.to_string())?;
+    let total = match r.open_table(SESSION_META_TABLE) {
+        Ok(t) => total_chunks(&t, session_id)?,
+        Err(redb::TableError::TableDoesNotExist(_)) => 0,
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut shown = BTreeMap::new();
+    let table = match r.open_table(INJECTIONS_TABLE) {
+        Ok(t) => t,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(shown),
+        Err(e) => return Err(e.to_string()),
+    };
+    let epoch = epoch_of(total, reset_every_n_chunks);
+    let prefix = format!("{}{epoch}:", shown_prefix(session_id));
+    for entry in table.range(prefix.as_str()..).map_err(|e| e.to_string())? {
+        let (key, value) = entry.map_err(|e| e.to_string())?;
+        let Some(id) = key.value().strip_prefix(prefix.as_str()) else {
+            break;
+        };
+        if let Ok(id) = id.parse() {
+            // Very old entries hold a marker byte instead of a time.
+            let at = <[u8; 8]>::try_from(value.value()).map_or(0, u64::from_le_bytes);
+            shown.insert(id, at);
+        }
+    }
+    Ok(shown)
+}
+
+fn total_chunks(
+    metas: &impl redb::ReadableTable<&'static str, &'static [u8]>,
+    session_id: &str,
+) -> Result<u32, String> {
+    metas
+        .get(session_id)
+        .map_err(|e| e.to_string())?
+        .map(|v| serde_json::from_slice::<SessionMeta>(v.value()).map_err(|e| e.to_string()))
+        .transpose()
+        .map(|meta| meta.map_or(0, |m| m.total_chunks))
+}
+
+/// Recall showed these memories (id and update time) for the message said at `at_ms`. They count
+/// as shown until the session's context starts anew, and the record of the message stays.
+pub fn record_recall(
+    db: &Database,
+    session_id: &str,
+    at_ms: u64,
+    nodes: &[(u64, u64)],
+    reset_every_n_chunks: u32,
+) -> Result<(), String> {
+    let ids: Vec<u64> = nodes.iter().map(|(id, _)| *id).collect();
+    let ids = serde_json::to_vec(&ids).map_err(|e| e.to_string())?;
     let w = db.begin_write().map_err(|e| e.to_string())?;
-    let should_inject = {
-        let meta_tbl = w
+    {
+        let metas = w
             .open_table(SESSION_META_TABLE)
             .map_err(|e| e.to_string())?;
-        let mut inj = w.open_table(INJECTIONS_TABLE).map_err(|e| e.to_string())?;
-        let total_chunks = meta_tbl
-            .get(session_id)
-            .map_err(|e| e.to_string())?
-            .map(|v| serde_json::from_slice::<SessionMeta>(v.value()).map_err(|e| e.to_string()))
-            .transpose()?
-            .map(|m| m.total_chunks)
-            .unwrap_or(0);
-        let epoch = total_chunks / divisor;
-        let key = format!("{}:{session_id}:{epoch}:{node_id}", session_id.len());
-        // The value is the node version last injected (older entries hold a marker byte,
-        // read as version 0).
-        let seen = inj.get(key.as_str()).map_err(|e| e.to_string())?.map(|v| {
-            <[u8; 8]>::try_from(v.value())
-                .map(u64::from_le_bytes)
-                .unwrap_or(0)
-        });
-        match seen {
-            Some(version) if version >= node_version => false,
-            _ => {
-                inj.insert(key.as_str(), node_version.to_le_bytes().as_slice())
-                    .map_err(|e| e.to_string())?;
-                true
-            }
+        let total = total_chunks(&metas, session_id)?;
+        let prefix = shown_prefix(session_id);
+        let mut shown = w.open_table(INJECTIONS_TABLE).map_err(|e| e.to_string())?;
+        let epoch = epoch_of(total, reset_every_n_chunks);
+        for (id, updated) in nodes {
+            let key = format!("{prefix}{epoch}:{id}");
+            shown
+                .insert(key.as_str(), updated.to_le_bytes().as_slice())
+                .map_err(|e| e.to_string())?;
         }
+        let mut recalls = w.open_table(RECALLS_TABLE).map_err(|e| e.to_string())?;
+        recalls
+            .insert(format!("{prefix}{at_ms:014}").as_str(), ids.as_slice())
+            .map_err(|e| e.to_string())?;
+    }
+    w.commit().map_err(|e| e.to_string())
+}
+
+/// Which memories recall showed for which message of the session: the time of the message (its
+/// `ts_ms`) and the node ids, best first. For the owner's eyes; the curator never gets it.
+pub fn recalls(db: &Database, session_id: &str) -> Result<BTreeMap<u64, Vec<u64>>, String> {
+    let r = db.begin_read().map_err(|e| e.to_string())?;
+    let mut all = BTreeMap::new();
+    let table = match r.open_table(RECALLS_TABLE) {
+        Ok(t) => t,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(all),
+        Err(e) => return Err(e.to_string()),
     };
-    w.commit().map_err(|e| e.to_string())?;
-    Ok(should_inject)
+    let prefix = shown_prefix(session_id);
+    for entry in table.range(prefix.as_str()..).map_err(|e| e.to_string())? {
+        let (key, value) = entry.map_err(|e| e.to_string())?;
+        let Some(at) = key.value().strip_prefix(prefix.as_str()) else {
+            break;
+        };
+        if let (Ok(at), Ok(ids)) = (at.parse(), serde_json::from_slice(value.value())) {
+            all.insert(at, ids);
+        }
+    }
+    Ok(all)
 }
 
 fn shown_prefix(session_id: &str) -> String {
@@ -1285,6 +1317,22 @@ pub fn new_lines(
     Ok((new, before))
 }
 
+fn remove_prefix(
+    table: &mut redb::Table<'_, &'static str, &'static [u8]>,
+    prefix: &str,
+) -> Result<(), String> {
+    let keys: Vec<String> = table
+        .range(prefix..)
+        .map_err(|e| e.to_string())?
+        .map_while(|entry| entry.ok().map(|(k, _)| k.value().to_owned()))
+        .take_while(|k| k.starts_with(prefix))
+        .collect();
+    for key in keys {
+        table.remove(key.as_str()).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// The session starts with an empty page, or its host compacted it: what it was shown is gone, so
 /// all of it may be shown again.
 pub fn forget_shown(db: &Database, session_id: &str) -> Result<(), String> {
@@ -1292,15 +1340,7 @@ pub fn forget_shown(db: &Database, session_id: &str) -> Result<(), String> {
     let w = db.begin_write().map_err(|e| e.to_string())?;
     {
         let mut table = w.open_table(INJECTIONS_TABLE).map_err(|e| e.to_string())?;
-        let keys: Vec<String> = table
-            .range(prefix.as_str()..)
-            .map_err(|e| e.to_string())?
-            .map_while(|entry| entry.ok().map(|(k, _)| k.value().to_owned()))
-            .take_while(|k| k.starts_with(&prefix))
-            .collect();
-        for key in keys {
-            table.remove(key.as_str()).map_err(|e| e.to_string())?;
-        }
+        remove_prefix(&mut table, &prefix)?;
     }
     w.commit().map_err(|e| e.to_string())
 }
@@ -1337,6 +1377,66 @@ pub fn read_chunk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the prompt hook does with one memory: is it new to the session? Then it is shown.
+    fn should_inject_and_mark_version(
+        db: &Database,
+        session: &str,
+        node: u64,
+        reset: u32,
+        version: u64,
+    ) -> Result<bool, String> {
+        let shown = shown_nodes(db, session, reset)?;
+        let new = shown.get(&node).is_none_or(|v| *v < version);
+        if new {
+            record_recall(db, session, 1, &[(node, version)], reset)?;
+        }
+        Ok(new)
+    }
+
+    fn should_inject_and_mark(
+        db: &Database,
+        session: &str,
+        node: u64,
+        reset: u32,
+    ) -> Result<bool, String> {
+        should_inject_and_mark_version(db, session, node, reset, 0)
+    }
+
+    #[test]
+    fn a_message_keeps_what_it_brought_up_and_a_compaction_lets_it_come_again() {
+        let path = std::env::temp_dir().join(format!("memb_scroll_recalls_{}.redb", now_ms()));
+        let db = Database::create(&path).unwrap();
+        assert!(recalls(&db, "cc_a").unwrap().is_empty());
+        assert!(shown_nodes(&db, "cc_a", 7).unwrap().is_empty());
+        record_recall(&db, "cc_a", 1000, &[(9, 50), (4, 60)], 7).unwrap();
+        record_recall(&db, "cc_a", 2000, &[(5, 70)], 7).unwrap();
+        record_recall(&db, "cc_ab", 1000, &[(1, 1)], 7).unwrap();
+        new_lines(&db, "cc_a", &[(77, 1)]).unwrap();
+        let shown = BTreeMap::from([(4, 60), (5, 70), (9, 50)]);
+        assert_eq!(shown_nodes(&db, "cc_a", 7).unwrap(), shown, "no title line");
+        let kept = BTreeMap::from([(1000, vec![9, 4]), (2000, vec![5])]);
+        assert_eq!(recalls(&db, "cc_a").unwrap(), kept, "best first");
+        forget_shown(&db, "cc_a").unwrap();
+        assert!(shown_nodes(&db, "cc_a", 7).unwrap().is_empty());
+        assert_eq!(recalls(&db, "cc_a").unwrap(), kept, "the record stays");
+        assert_eq!(shown_nodes(&db, "cc_ab", 7).unwrap().len(), 1);
+        // Without a compaction a number of chunks lets it come again.
+        let w = db.begin_write().unwrap();
+        {
+            let meta = serde_json::to_vec(&SessionMeta {
+                total_chunks: 7,
+                last_active_ms: 1,
+                folder: None,
+            });
+            let mut table = w.open_table(SESSION_META_TABLE).unwrap();
+            table.insert("cc_ab", meta.unwrap().as_slice()).unwrap();
+        }
+        w.commit().unwrap();
+        assert!(shown_nodes(&db, "cc_ab", 7).unwrap().is_empty());
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn a_host_notice_recalls_nothing_and_the_persons_words_after_one_do() {
@@ -1467,6 +1567,7 @@ mod tests {
         assert!(metas.get("cc_thin_old").unwrap().is_none());
         drop(metas);
         drop(r);
+        assert!(recalls(&db, "cc_thin_old").unwrap().is_empty());
         // The pruned session's injection records are gone, so a fresh start is clean.
         assert!(should_inject_and_mark(&db, "cc_thin_old", 9, 7).unwrap());
         drop(db);

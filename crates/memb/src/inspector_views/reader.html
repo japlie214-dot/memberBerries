@@ -10,7 +10,7 @@
 {% if chunk and summary is defined and summary and summary != title %}<aside class="summary"><h2>Summary</h2><p>{{ summary }}</p></aside>{% endif %}
 {% if earlier %}{{ ui.pager(session, earlier, none) }}{% endif %}
 <ol class="talk">
-{% for m in messages %}<li class="{{ "notice" if m.notice else m.role }}"><div class="who"><b>{{ "Notice" if m.notice else "You" if m.role == "user" else "Agent" if m.role == "assistant" else m.role }}</b>{% if m.ts_ms is defined and m.ts_ms %}{{ ui.time(m.ts_ms, "clock") }}{% endif %}</div><div class="said">{% for s in m.parts %}{% if s.code %}<pre tabindex="0">{{ s.text }}</pre>{% else %}<div class="words-of">{% for l in s.lines %}<p class="{{ l.kind }}">{% for r in l.runs %}{% if r.kind == "b" %}<b>{{ r.text }}</b>{% elif r.kind == "code" %}<code>{{ r.text }}</code>{% else %}{{ r.text }}{% endif %}{% endfor %}</p>{% endfor %}</div>{% endif %}{% endfor %}</div></li>
+{% for m in messages %}<li class="{{ "notice" if m.notice else m.role }}"><div class="who"><b>{{ "Notice" if m.notice else "You" if m.role == "user" else "Agent" if m.role == "assistant" else m.role }}</b>{% if m.ts_ms is defined and m.ts_ms %}{{ ui.time(m.ts_ms, "clock") }}{% endif %}</div><div class="said">{% for s in m.parts %}{% if s.code %}<pre tabindex="0">{{ s.text }}</pre>{% else %}<div class="words-of">{% for l in s.lines %}<p class="{{ l.kind }}">{% for r in l.runs %}{% if r.kind == "b" %}<b>{{ r.text }}</b>{% elif r.kind == "code" %}<code>{{ r.text }}</code>{% else %}{{ r.text }}{% endif %}{% endfor %}</p>{% endfor %}</div>{% endif %}{% endfor %}{% if m.recalled %}<p class="brought">Recalled {% for r in m.recalled %}<a href="#/graph/memory/{{ r.id }}" data-node="{{ r.id }}">#{{ r.id }}{% if r.title %} {{ r.title }}{% endif %}</a>{% endfor %}</p>{% endif %}</div></li>
 {% else %}<li class="empty">{% if chunk %}This chunk holds no messages.{% else %}Every message was cut into a chunk.{% endif %}</li>{% endfor %}
 </ol>
 {% if earlier or later %}{{ ui.pager(session, earlier, later) }}{% endif %}
@@ -20,8 +20,7 @@
 <div><dt>Client</dt><dd>{{ ui.client(cli) }}</dd></div>
 <div><dt>Last active</dt><dd>{{ ui.time(state.last_active_ms, "full") }}</dd></div>
 <div><dt>Chunks made</dt><dd>{{ state.total_chunks }}</dd></div>
-<div><dt>Dedup epoch</dt><dd>{{ state.dedup_epoch }}</dd></div>
-<div><dt>Recalled here</dt><dd class="words">{% for i in state.injected_node_ids %}<a href="#/graph/memory/{{ i }}" data-node="{{ i }}">#{{ i }}</a>{% else %}nothing in this epoch{% endfor %}</dd></div>
+<div><dt>Already shown</dt><dd class="words">{% for i in state.injected_node_ids %}<a href="#/graph/memory/{{ i }}" data-node="{{ i }}">#{{ i }}</a>{% else %}nothing{% endfor %}</dd></div>
 </dl></footer>
 {% endif %}
 </article>

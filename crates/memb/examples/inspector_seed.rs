@@ -326,8 +326,6 @@ fn main() -> Result<(), String> {
                 let (role, text) = if i % 2 == 0 { (Role::User, ask) } else { (Role::Assistant, reply) };
                 memb_scroll::append_message(db, id, cli, role, text.into(), true)?;
             }
-            memb_scroll::should_inject_and_mark(db, id, facts[n], 7).ok();
-            memb_scroll::should_inject_and_mark(db, id, claims[n], 7).ok();
         }
         let mut chunks = memb_scroll::list_uncurated_chunks(db, 100)?;
         chunks.sort_by(|a, b| a.chunk_id.cmp(&b.chunk_id));
@@ -395,6 +393,13 @@ fn main() -> Result<(), String> {
             }
         }
         w.commit().map_err(|e| e.to_string())?;
+        // By the final times: what the first open message of the person brought up.
+        for (n, (id, ..)) in sessions.iter().enumerate() {
+            let said = memb_scroll::read_scroll(db, id)?.map(|s| s.messages).unwrap_or_default();
+            if let Some(m) = said.iter().find(|m| m.role == Role::User) {
+                memb_scroll::record_recall(db, id, m.ts_ms, &[(facts[n], 0), (claims[n], 0)], 7)?;
+            }
+        }
         Ok(())
     })?;
 

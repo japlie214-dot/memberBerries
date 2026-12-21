@@ -54,7 +54,7 @@ impl Env {
                         &ScrollLimits::default(),
                     )?;
                 }
-                memb_scroll::should_inject_and_mark(db, "cc_sess1", 5, 7)?;
+                memb_scroll::record_recall(db, "cc_sess1", 1234, &[(5, 0)], 7)?;
                 // 90 messages make a chunk.
                 for i in 0..90 {
                     memb_scroll::append_message_with(
@@ -122,6 +122,10 @@ fn inspect_session_shows_counts_epoch_and_injected_nodes_but_no_text() {
             (Some(0), Some(0))
         );
         assert_eq!(v["injected_node_ids"], serde_json::json!([5]));
+        assert_eq!(
+            v["recalls"],
+            serde_json::json!([{"message_at_ms": 1234, "node_ids": [5]}])
+        );
         assert!(!out(&o).contains(CHAT_MARKER) && !err(&o).contains(CHAT_MARKER));
     }
     // sess2 rolled over once (90 messages): one chunk, ten messages kept.

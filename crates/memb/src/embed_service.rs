@@ -2,8 +2,8 @@
 //!
 //! Every memb process on this machine (each host's MCP server, every hook) asks this one
 //! process for vectors over a per-user named pipe, so there is one model in memory and no
-//! model load per hook. It starts on demand, unloads the model when idle and exits when
-//! nothing has asked for a while.
+//! model load per hook. It starts on demand and exits, with the model, when nothing has asked for
+//! a while: loading takes about 3 seconds, which a person waits for at their next prompt.
 use memb_embed::gemma::GemmaEmbedder;
 use memb_embed::service::{call, pipe_name, serve, CallError, Request, Response};
 use std::path::Path;
@@ -11,7 +11,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const DEFAULT_IDLE_SECS: u64 = 900;
-const MODEL_IDLE_SECS: u64 = 300;
 
 fn idle_exit() -> Duration {
     let secs = std::env::var("MEMB_EMBED_SERVICE_IDLE_SECS")
@@ -41,13 +40,6 @@ fn serve_forever(root: &Path) -> i32 {
         return 1;
     };
     let embedder = Arc::new(GemmaEmbedder::new(directory));
-    {
-        let embedder = embedder.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(30));
-            embedder.unload_if_idle(Duration::from_secs(MODEL_IDLE_SECS));
-        });
-    }
     let handler = {
         Arc::new(move |request: Request| match request {
             Request::Ping => Response {

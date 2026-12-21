@@ -22,7 +22,7 @@ The current implementation uses the local browser inspector rather than the earl
 
 Everything memb shows or does at the command line is on the page, apart from writing nodes, forms and pockets, applying or rolling back proposals, restoring versions, the mirror export and `routine run-now`, which stay in the tools and the commands.
 
-- **Scrolls.** Every session in the Evidence section has a **Read scroll** button: the live scroll (the messages not yet cut into a chunk), a page of 10 at a time, with the client, the last activity, the chunks made, the dedup epoch and the nodes injected in it. A chunk is read as before. Both are conversation text: they follow the capture and memory switches.
+- **Scrolls.** Every session in the Evidence section has a **Read scroll** button: the live scroll (the messages not yet cut into a chunk), a page of 10 at a time, with the client, the last activity, the chunks made and the nodes recall does not show again yet. Under a message of yours stand the memories it brought up. A chunk is read as before. Both are conversation text: they follow the capture and memory switches.
 - **History.** The newest 40 revisions of the graph (`memb history`), or of one node; a row opens that node's versions.
 - **Checks.** `memb graph check` (the nodes that break the built-in edge rules), `memb curate report` for the last 1, 7 or 30 days, and `memb models status` (no hashing), with every path replaced by a marker.
 - **Settings.** Every `config.toml` setting with its effective value (`memb config list`), the switches (`memb doctor`'s switch lines, and quick turn on and off for session capture, daily curation, automatic apply and custom pockets) and the daemon.

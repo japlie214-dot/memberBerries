@@ -460,7 +460,9 @@ fn restore_brings_the_pocket_and_its_nodes_back_and_purge_needs_the_typed_name()
     assert!(trash_names(&root).is_empty());
     let v: Value = serde_json::from_str(&ok(&root, &["pocket", "show", "lab"]).out).unwrap();
     assert_eq!(v["nodes"], 3, "{v}");
-    // restore refuses a taken id, and leaves the entry
+    // restore refuses a taken id, and leaves the entry. The trash takes one entry of a name a second.
+    let next_second = || std::thread::sleep(std::time::Duration::from_millis(1100));
+    next_second();
     ok(&root, &["pocket", "delete", "lab", "--yes"]);
     ok(&root, &["pocket", "create", "lab"]);
     assert!(refused(&root, &["pocket", "restore", "lab"])
@@ -468,6 +470,7 @@ fn restore_brings_the_pocket_and_its_nodes_back_and_purge_needs_the_typed_name()
         .contains("already exists"));
     assert_eq!(trash_names(&root).len(), 1);
     let entry2 = trash_names(&root).remove(0);
+    next_second();
     ok(&root, &["pocket", "delete", "lab", "--yes"]);
     // two entries for one id: the id is ambiguous, the entry name is not
     let names = trash_names(&root);

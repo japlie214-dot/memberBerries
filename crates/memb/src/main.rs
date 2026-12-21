@@ -1862,7 +1862,7 @@ fn hook(event: &str, cli: &str) -> Result<(), String> {
         event,
         cli,
         &format!(
-            "outcome={} stage={} captured={} matched={} injected={} elapsed_ms={} why={} ids={} lines={}",
+            "outcome={} stage={} captured={} matched={} injected={} elapsed_ms={} why={} ids={} lines={} already={}",
             result.as_ref().copied().unwrap_or("failed"),
             activity.stage,
             activity.captured,
@@ -1872,6 +1872,7 @@ fn hook(event: &str, cli: &str) -> Result<(), String> {
             activity.why,
             ids.join(","),
             activity.lines,
+            activity.already,
         ),
     );
     result.map(|_| ())
@@ -1892,6 +1893,8 @@ struct HookActivity {
     ids: Vec<u64>,
     /// How many lines about the project were shown.
     lines: usize,
+    /// How many memories were left out because the session was shown them before.
+    already: usize,
 }
 
 fn run_hook(
@@ -2090,36 +2093,28 @@ fn run_hook(
     } else {
         &content[..end]
     };
-    // Nobody asked for this answer, so only what is really about the prompt is added.
-    let (found, by_meaning) = memb_rag::recall(&store, query)?;
-    activity.matched = found.len();
-    activity.why = match (found.is_empty(), by_meaning) {
-        (true, true) => "nothing-close",
-        (true, false) => "model-not-ready",
-        (false, _) => "",
+    // Nobody asked for this answer, so only what is really about the prompt is added, and nothing
+    // that this conversation was shown before.
+    let seen =
+        store.with_db(|db| memb_scroll::shown_nodes(db, &session, limits.dedup_reset_chunks))?;
+    let found = memb_rag::recall(&store, query, &seen)?;
+    activity.already = found.already;
+    activity.matched = found.nodes.len() + found.already;
+    activity.why = match (activity.matched, found.by_meaning) {
+        (0, true) => "nothing-close",
+        (0, false) => "model-not-ready",
+        _ => "",
     };
     // What a hook injects is capped (`retrieval.max_inject_tokens`, 4 bytes a token): nodes
     // are added best match first and a node that would not fit is left out, and is not marked as
-    // injected, so a later prompt may still bring it.
+    // shown, so a later prompt may still bring it.
     let mut used = INJECT_PREFIX.len() + 2; // the prefix and the brackets of the JSON array
     let mut selected = Vec::new();
-    for node in found {
+    for node in found.nodes {
         let text = serde_json::to_string(&node).map_err(|_| "serialization")?;
         let cost = text.len() + usize::from(!selected.is_empty());
-        if used + cost > budget {
-            continue;
-        }
-        if store.with_db(|db| {
-            memb_scroll::should_inject_and_mark_version(
-                db,
-                &session,
-                node.id,
-                limits.dedup_reset_chunks,
-                node.updated_at_ms,
-            )
-        })? {
+        if used + cost <= budget {
             used += cost;
-            activity.ids.push(node.id);
             selected.push(node);
         }
     }
@@ -2131,6 +2126,14 @@ fn run_hook(
             &[lines, format!("{INJECT_PREFIX}{found}"), nudge],
         );
         activity.injected = selected.len();
+        activity.ids = selected.iter().map(|n| n.id).collect();
+        // After the answer went out: a hook that is ended before this only shows them again.
+        let shown: Vec<(u64, u64)> = selected.iter().map(|n| (n.id, n.updated_at_ms)).collect();
+        let reset = limits.dedup_reset_chunks;
+        let kept = store.with_db(|db| memb_scroll::record_recall(db, &session, now, &shown, reset));
+        if kept.is_err() {
+            activity.why = "not-recorded";
+        }
         return Ok("recall-injected");
     }
     add_context(event, cli, &[lines, nudge]);

@@ -817,3 +817,53 @@ fn the_summary_of_a_compaction_is_kept_and_marked() {
     let folders = store.with_db(memb_scroll::session_folders).unwrap();
     assert_eq!(folders.get("cc_c1").unwrap(), "pierconsole");
 }
+
+#[test]
+fn each_message_keeps_which_memories_it_brought_up() {
+    let e = Env::new("recalls");
+    let store = Store::open(&e.data).unwrap();
+    let node = store
+        .remember(Draft {
+            title: "orchard irrigation".into(),
+            desc: "water the orchard each friday morning".into(),
+            form: Form::Topic,
+            edges: vec![],
+            properties: BTreeMap::new(),
+        })
+        .unwrap();
+    drop(store);
+    let question = format!(
+        "{} orchard irrigation schedule question",
+        "please remind me about the ".repeat(4)
+    );
+    let ask = |id: &str| json!({"session_id": id, "cwd": cwd(&e), "prompt": question});
+    assert!(!e.capture("cc", "prompt-submit", &ask("r")).0.is_empty());
+    assert_eq!(e.capture("cc", "prompt-submit", &ask("r")).0, "");
+    let log = std::fs::read_to_string(e.data.join("hooks.log")).unwrap();
+    let last = log.lines().last().unwrap();
+    assert!(
+        last.contains("outcome=recall-filtered") && last.contains("matched=1"),
+        "{last}"
+    );
+    assert!(last.contains("already=1"), "{last}");
+    let read = || {
+        let store = Store::open(&e.data).unwrap();
+        store
+            .with_db(|db| {
+                let said = memb_scroll::read_scroll(db, "cc_r")?.unwrap().messages;
+                let shown = memb_scroll::shown_nodes(db, "cc_r", 7)?;
+                Ok((said, memb_scroll::recalls(db, "cc_r")?, shown))
+            })
+            .unwrap()
+    };
+    let said = e.messages("cc_r");
+    assert_eq!(said.len(), 2);
+    let (said, recalls, shown) = read();
+    assert_eq!(recalls, BTreeMap::from([(said[0].ts_ms, vec![node.id])]));
+    assert_eq!(shown.len(), 1);
+    // After a compaction it may come again, and the record of the first message stays.
+    let compacted = json!({"session_id": "r", "cwd": cwd(&e), "source": "compact"});
+    e.capture("cc", "session-start", &compacted);
+    assert!(!e.capture("cc", "prompt-submit", &ask("r")).0.is_empty());
+    assert_eq!(read().1.len(), 2);
+}

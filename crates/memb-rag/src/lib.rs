@@ -94,15 +94,27 @@ pub struct Filter {
     pub form: Option<String>,
     /// Property name to the value it must hold.
     pub props: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Nodes the reader has in front of them already, with the update time of what they saw. One
+    /// that did not change since is left out, also where an arrow leads to it.
+    pub seen: std::collections::BTreeMap<u64, u64>,
 }
 
 impl Filter {
     pub fn is_empty(&self) -> bool {
-        self.form.is_none() && self.props.is_empty()
+        self.form.is_none() && self.props.is_empty() && self.seen.is_empty()
+    }
+
+    fn saw(&self, node: &Node) -> bool {
+        self.seen
+            .get(&node.id)
+            .is_some_and(|at| *at >= node.updated_at_ms)
     }
 
     pub fn matches(&self, node: &Node) -> bool {
         use serde_json::Value;
+        if self.saw(node) {
+            return false;
+        }
         if let Some(form) = &self.form {
             let name = serde_json::to_value(node.form).ok();
             if name.as_ref().and_then(Value::as_str) != Some(form.as_str()) {
@@ -262,20 +274,32 @@ pub const PROJECT_BONUS: f64 = 0.15;
 /// none. A node that is linked to the best one comes along (a claim on a rule matters as much as
 /// the rule); a topic only when it matched itself. The flag says whether meaning was compared, or
 /// only words because the model was not ready.
-pub fn recall(store: &Store, query: &str) -> Result<(Vec<Node>, bool), String> {
+/// `seen` (node id and the update time of what was shown) is what the conversation holds already: it
+/// is left out before the ranking, so that it takes no place from what is new.
+pub fn recall(
+    store: &Store,
+    query: &str,
+    seen: &std::collections::BTreeMap<u64, u64>,
+) -> Result<Recalled, String> {
     CLOSENESS.with(|c| c.borrow_mut().take());
-    let found = search(store, query)?;
+    let filter = Filter {
+        seen: seen.clone(),
+        ..Filter::default()
+    };
+    let found = with_filter(&filter, || search(store, query))?;
     let close = CLOSENESS.with(|c| c.borrow_mut().take());
-    let by_meaning = close.is_some();
-    if found.is_empty() {
-        return Ok((found, by_meaning));
-    }
+    let mut answer = Recalled {
+        by_meaning: close.is_some(),
+        ..Recalled::default()
+    };
     let short = query.chars().count() < RECALL_SHORT_PROMPT;
-    if close.is_none() && short {
-        return Ok((Vec::new(), false));
+    if (close.is_none() && short) || (found.is_empty() && seen.is_empty()) {
+        return Ok(answer);
     }
+    let all = store.load_all_nodes()?;
+    let known: Vec<&Node> = all.values().filter(|n| filter.saw(n)).collect();
     let mut keyword: std::collections::BTreeMap<u64, f64> =
-        Store::lexical_scored_in(&store.load_all_nodes()?, query, 10, None)?
+        Store::lexical_scored_in(&all, query, 10 + known.len(), None)?
             .into_iter()
             .filter(|(_, s)| *s >= RECALL_KEYWORD)
             .collect();
@@ -287,47 +311,98 @@ pub fn recall(store: &Store, query: &str) -> Result<(Vec<Node>, bool), String> {
             .collect()
     };
     let asked = words(query);
-    for n in &found {
+    for n in found.iter().chain(known.iter().copied()) {
         let title = words(&n.title);
         if title.len() >= 2 && title.is_subset(&asked) {
             keyword.insert(n.id, 1.0);
         }
     }
-    let found = worth_recalling(found, close.as_ref(), &keyword, short);
-    Ok((found, by_meaning))
+    // What was shown does not open the door for weaker ones: the new ones must stand out themselves.
+    let is_known = |id: &u64| all.get(id).is_some_and(|n| filter.saw(n));
+    let bar = Bar::new(close.as_ref(), &keyword, short, &is_known);
+    answer.nodes = worth_recalling(found, &bar);
+    let bar = Bar::new(close.as_ref(), &keyword, short, &|_| false);
+    answer.already = known
+        .iter()
+        .filter(|n| n.status == memb_core::NodeStatus::Active && bar.passes(n))
+        .count();
+    Ok(answer)
 }
 
-fn worth_recalling(
-    found: Vec<Node>,
-    close: Option<&Closeness>,
-    keyword: &std::collections::BTreeMap<u64, f64>,
-    short: bool,
-) -> Vec<Node> {
-    let mut least = f32::INFINITY;
-    let mut words_count = true;
-    if let Some(c) = close {
-        let best = c.cosine.values().copied().fold(f32::NEG_INFINITY, f32::max);
-        // The scores of the other backends keep unrelated nodes below their floor.
-        if c.backend != Backend::Gemma {
-            least = default_score_floor(c.backend);
-        } else if c.cosine.len() < RECALL_SMALL_GRAPH {
-            if best >= RECALL_SMALL_SCORE {
-                least = RECALL_SMALL_SCORE - 0.05;
-            }
-        } else {
-            words_count = !short || best - c.mean >= RECALL_KEYWORD_STANDS_OUT;
-            if best - c.mean >= RECALL_STANDS_OUT {
-                least = c.mean + RECALL_KEEP;
+/// What `recall` found for a prompt.
+#[derive(Debug, Default)]
+pub struct Recalled {
+    pub nodes: Vec<Node>,
+    /// Whether meaning was compared, or only words because the model was not ready.
+    pub by_meaning: bool,
+    /// How many would have been shown too, but the conversation holds them already.
+    pub already: usize,
+}
+
+/// What a node needs to be shown to someone who did not ask for it.
+struct Bar<'a> {
+    close: Option<&'a Closeness>,
+    keyword: &'a std::collections::BTreeMap<u64, f64>,
+    least: f32,
+    words_count: bool,
+}
+
+impl<'a> Bar<'a> {
+    fn new(
+        close: Option<&'a Closeness>,
+        keyword: &'a std::collections::BTreeMap<u64, f64>,
+        short: bool,
+        known: &dyn Fn(&u64) -> bool,
+    ) -> Self {
+        let mut least = f32::INFINITY;
+        let mut words_count = true;
+        if let Some(c) = close {
+            let new = c.cosine.iter().filter(|(id, _)| !known(id));
+            let best = new.map(|(_, s)| *s).fold(f32::NEG_INFINITY, f32::max);
+            // The scores of the other backends keep unrelated nodes below their floor.
+            if c.backend != Backend::Gemma {
+                least = default_score_floor(c.backend);
+            } else if c.cosine.len() < RECALL_SMALL_GRAPH {
+                if best >= RECALL_SMALL_SCORE {
+                    least = RECALL_SMALL_SCORE - 0.05;
+                }
+            } else {
+                words_count = !short || best - c.mean >= RECALL_KEYWORD_STANDS_OUT;
+                if best - c.mean >= RECALL_STANDS_OUT {
+                    least = c.mean + RECALL_KEEP;
+                }
             }
         }
+        Bar {
+            close,
+            keyword,
+            least,
+            words_count,
+        }
     }
-    let direct = |n: &Node| {
-        (words_count && keyword.contains_key(&n.id))
-            || close
-                .and_then(|c| c.cosine.get(&n.id))
-                .is_some_and(|s| *s >= least)
-    };
-    let Some(best) = found.iter().find(|n| direct(n)).cloned() else {
+
+    fn cosine(&self, node: &Node) -> f32 {
+        self.close
+            .and_then(|c| c.cosine.get(&node.id))
+            .copied()
+            .unwrap_or(f32::NEG_INFINITY)
+    }
+
+    fn passes(&self, node: &Node) -> bool {
+        (self.words_count && self.keyword.contains_key(&node.id)) || self.cosine(node) >= self.least
+    }
+}
+
+fn worth_recalling(found: Vec<Node>, bar: &Bar) -> Vec<Node> {
+    // The one that is closest by itself, not the one a bonus put first; the first among equals.
+    let best = found.iter().filter(|n| bar.passes(n)).reduce(|a, b| {
+        if bar.cosine(b) > bar.cosine(a) {
+            b
+        } else {
+            a
+        }
+    });
+    let Some(best) = best.cloned() else {
         return Vec::new();
     };
     let linked = |n: &Node| {
@@ -336,7 +411,7 @@ fn worth_recalling(
     };
     found
         .into_iter()
-        .filter(|n| direct(n) || linked(n))
+        .filter(|n| bar.passes(n) || linked(n))
         .collect()
 }
 
@@ -1730,7 +1805,15 @@ fn fuse_edges(
         None => lexical.iter().copied().collect(),
     };
     prefer_project(&all, &mut base, params);
-    let adj = edges::adjacency(store, &all, version);
+    let mut all = all;
+    let adj = match &filter {
+        Some(f) if !f.seen.is_empty() => {
+            all.retain(|_, n| !f.saw(n));
+            // Not the arrows of the whole graph, so it must not be kept for another search.
+            edges::adjacency(store, &all, None)
+        }
+        _ => edges::adjacency(store, &all, version),
+    };
     // The scores the ranking used: with the boost, what arrows from other candidates passed on.
     let ranked = if es.boost > 0.0 {
         edges::boosted(&base, &adj, es.boost)
@@ -1937,7 +2020,9 @@ fn fuse_with_params(
             vec_scored.into_iter().map(|(s, id)| (id, s)).collect()
         };
         let mut base = fuse_scores(&lexical, &vectors, floor, params);
-        prefer_project(&store.load_all_nodes()?, &mut base, params);
+        if project::current().is_some() {
+            prefer_project(&store.load_all_nodes()?, &mut base, params);
+        }
         let ids: Vec<u64> = base.keys().copied().collect();
         let neighbors = if params.graph_weight > 0.0 {
             store.graph_neighbors(&ids)?
@@ -1954,12 +2039,21 @@ fn fuse_with_params(
         ranked.into_iter().take(top_k).map(|(id, _)| id).collect()
     } else {
         let mut base = lexical.iter().copied().collect();
-        prefer_project(&store.load_all_nodes()?, &mut base, params);
+        if project::current().is_some() {
+            prefer_project(&store.load_all_nodes()?, &mut base, params);
+        }
         let ranked = edges::rank(&base);
         set_trace(trace_of(&lexical, &[], &ranked, None));
         ranked.into_iter().take(top_k).map(|(id, _)| id).collect()
     };
-    let (nodes, caps) = store.expand_one_hop_capped(&fused_seeds, 8.max(top_k))?;
+    // What was seen takes no place from what is new.
+    let most = 8.max(top_k);
+    let seen = filter.as_ref().map_or(0, |f| f.seen.len());
+    let (mut nodes, caps) = store.expand_one_hop_capped(&fused_seeds, most + seen)?;
+    if let Some(f) = &filter {
+        nodes.retain(|n| !f.saw(n));
+    }
+    nodes.truncate(most);
     raise(|s| {
         s.edges_capped |= caps.edges;
         s.claims_capped |= caps.claims;
@@ -2008,6 +2102,58 @@ mod tests {
         assert!(fuse_scores(&[(3, 0.9)], &[], floor, &p).contains_key(&3));
         // A vector at or below the floor contributes nothing.
         assert_eq!(fuse_scores(&[], &[(4, 0.55)], floor, &p)[&4], 0.0);
+    }
+
+    /// What the conversation holds already takes no place, neither as a match nor as a neighbour.
+    #[test]
+    fn what_was_seen_makes_room_for_the_next_match() {
+        let dir = std::env::temp_dir().join(format!("memb-rag-seen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let add = |title: String, form: Form, to: Option<u64>| {
+            let edges = to.map(memb_core::EdgeSpec::to).into_iter().collect();
+            let draft = Draft {
+                title,
+                desc: "Where the ferry timetable is kept.".into(),
+                form,
+                edges,
+                properties: BTreeMap::new(),
+            };
+            store.remember(draft).unwrap()
+        };
+        let topic = add("Harbour".into(), Form::Topic, None);
+        let facts: Vec<Node> = (0..14)
+            .map(|i| add(format!("Ferry timetable {i}"), Form::Fact, Some(topic.id)))
+            .collect();
+        let question = "the ferry timetable ".repeat(8);
+        let seen: BTreeMap<u64, u64> = facts[..12]
+            .iter()
+            .map(|n| (n.id, n.updated_at_ms))
+            .collect();
+        let ids = |r: &Recalled| r.nodes.iter().map(|n| n.id).collect::<Vec<_>>();
+        let search = |seen: &BTreeMap<u64, u64>| {
+            let filter = Filter {
+                seen: seen.clone(),
+                ..Filter::default()
+            };
+            let found = with_filter(&filter, || hybrid_search(&store, &question, None, &[]));
+            let nodes = found.unwrap();
+            Recalled {
+                nodes,
+                ..Recalled::default()
+            }
+        };
+        let fresh = ids(&search(&seen));
+        assert!(fresh.contains(&facts[12].id) && fresh.contains(&facts[13].id));
+        assert!(fresh.iter().all(|id| !seen.contains_key(id)), "{fresh:?}");
+        // Changed since it was seen: new again.
+        let mut older = seen.clone();
+        older.insert(facts[0].id, facts[0].updated_at_ms - 1);
+        assert!(ids(&search(&older)).contains(&facts[0].id));
+        // The next search of the process still has every arrow.
+        assert!(ids(&search(&BTreeMap::new())).len() >= 5);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The search as it ships (edges on), not only the plain one beside it.
@@ -3456,11 +3602,18 @@ mod tests {
         };
         let none = std::collections::BTreeMap::new();
         let ids = |v: Vec<Node>| v.iter().map(|n| n.id).collect::<Vec<_>>();
-        let pick = |c: Option<&Closeness>, k| ids(worth_recalling(found(), c, k, true));
+        let pick = |c: Option<&Closeness>, k| {
+            ids(worth_recalling(found(), &Bar::new(c, k, true, &|_| false)))
+        };
         // Small talk: 0.72 is above the score floor but nothing stands out.
         assert!(pick(Some(&close(0.72, 100)), &none).is_empty());
         // A fact that stands out comes with the claim on it, not with its topic or a sibling.
         assert_eq!(pick(Some(&close(0.80, 100)), &none), [2, 3]);
+        // The fact was shown before: what is left must stand out by itself.
+        let seen = close(0.80, 100);
+        let rest = found().into_iter().filter(|n| n.id != 2).collect();
+        let bar = Bar::new(Some(&seen), &none, true, &|id| *id == 2);
+        assert!(worth_recalling(rest, &bar).is_empty());
         // A strong keyword match is enough, also without any vector.
         let word = std::collections::BTreeMap::from([(4, 0.6)]);
         assert_eq!(pick(None, &word), [4]);

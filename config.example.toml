@@ -34,7 +34,7 @@ capture = true              # on by default: that is what memb is for. MEMB_SCRO
 max_messages = 90            # 10..=1000: a scroll that reaches this many messages becomes a chunk
 retain_tail = 10             # 1..=max_messages/2: messages kept as overlap after a rollover
 min_prompt_chars = 20        # prompts shorter than this never trigger node retrieval
-dedup_reset_every_n_chunks = 7   # a node may be injected again once the chunk count crosses a multiple of this (1 to N new chunks later)
+dedup_reset_every_n_chunks = 7   # besides after a compaction, a node may be shown again once the chunk count crosses a multiple of this
 ignore_dirs = []             # patterns such as "*/tmp/*": matching working directories are never captured
 
 [embeddings]

@@ -33,6 +33,11 @@ pub fn inspect_session(store: &Store, cfg: &Config, wanted: &str) -> Result<Vec<
     let mut found = Vec::new();
     for key in keys {
         if let Some(s) = store.with_db(|db| memb_scroll::session_state(db, &key, reset))? {
+            let recalls: Vec<Value> = store
+                .with_db(|db| memb_scroll::recalls(db, &key))?
+                .into_iter()
+                .map(|(at, ids)| json!({"message_at_ms": at, "node_ids": ids}))
+                .collect();
             found.push(json!({
                 "session_key": key,
                 "cli": s.cli,
@@ -42,6 +47,7 @@ pub fn inspect_session(store: &Store, cfg: &Config, wanted: &str) -> Result<Vec<
                 "dedup_epoch": s.dedup_epoch,
                 "dedup_reset_every_n_chunks": reset,
                 "injected_node_ids": s.injected_node_ids,
+                "recalls": recalls,
                 "last_active_ms": s.last_active_ms,
                 "memb_process_private_mib": memb_win::process_private_mib(),
             }));

@@ -78,7 +78,7 @@ fn outcomes_are_private_and_do_not_change_hook_output() {
     let before = fs::read_to_string(&path).unwrap();
     assert!(before.contains("event=prompt-submit outcome=recall-empty stage=recall captured=1 matched=0 injected=0 elapsed_ms="), "{before}");
     assert!(
-        before.contains(" why=model-not-ready ids= lines=0\n"),
+        before.contains(" why=model-not-ready ids= lines=0 already=0\n"),
         "{before}"
     );
     assert!(before.contains("event=assistant-stop outcome=captured stage=capture captured=1"));
