@@ -5,6 +5,15 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.60.0 (2026-12-22)
+
+The curator can look after lessons without you, merges included.
+
+- **`curator.auto_apply_lessons` is on by default.** With `curator.auto_apply` on, the curator adds, improves and withdraws lessons by itself, as it does facts and claims. If you had `curator.auto_apply` on, lessons that were waiting are decided by the next run. `false` makes them wait for you again. `curator.auto_apply` itself is still off by default, and then everything waits.
+- **The setting covers a merge of two lessons too.** Until now a merge waited for you whatever it said.
+- **A correction is no longer lost to a wrong field.** When the curator changed a node and one field broke a rule, for example an empty `unless`, memb noticed only while applying the change and dropped it. The curator now hears it at once and mends it.
+- **Everything can still be undone.** `memb proposals audit` lists what was applied, `memb proposals rollback <id>` reverses it (both halves of a merge), and `memb proposals pause` stops all automatic applying.
+
 ## 0.59.0 (2026-12-22)
 
 Two lessons that say the same become one, and only when you agree.

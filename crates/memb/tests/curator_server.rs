@@ -478,6 +478,15 @@ fn a_new_lesson_is_held_against_those_it_may_repeat_and_two_can_become_one() {
     let everywhere = json!({"desc": "Both", "properties": {"projects": null}});
     let (ok, err) = a.tool("propose", merge(everywhere));
     assert!(!err, "{ok}");
+    // So do they for an update: a correction must not be lost when it is applied.
+    let update = |unless: Value| json!({"action": "UPDATE", "id": first, "patch": {"desc": "Run it twice.", "properties": {"unless": unless}}, "source_chunks": [CHUNK]});
+    let (msg, err) = a.tool("propose", update(json!("")));
+    assert!(
+        err && msg.contains("unless") && msg.contains("null"),
+        "{msg}"
+    );
+    let (ok, err) = a.tool("propose", update(json!(null)));
+    assert!(!err, "{ok}");
     let mut wrong = merge(json!({}));
     wrong["retire_id"] = json!(run.fact);
     let (msg, err) = a.tool("propose", wrong);

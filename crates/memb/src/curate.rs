@@ -1237,12 +1237,9 @@ fn apply_recorded(
     }
 }
 
-/// True when the action would change more than one node or remove a whole subtree; those
-/// are never applied automatically.
+/// True when the action would leave other nodes without their anchor; those are never applied
+/// automatically. A merge of two lessons is not one: it moves everything over and is undone as one.
 fn is_cascade(store: &Store, action: &CuratorAction) -> Result<bool, String> {
-    if matches!(action, CuratorAction::LessonMerge { .. }) {
-        return Ok(true);
-    }
     let CuratorAction::Retract { id, .. } = action else {
         return Ok(false);
     };
@@ -1275,7 +1272,7 @@ fn is_about_a_lesson(store: &Store, action: &CuratorAction) -> Result<bool, Stri
 }
 
 /// Applies the proposals of one run by itself, within the rails: not while paused, no lesson
-/// unless `curator.auto_apply_lessons`, at most
+/// when `curator.auto_apply_lessons` is off, at most
 /// `curator.max_auto_edits` per run (0, the default, is no limit), never a cascading
 /// retraction. Anything held stays pending for `proposals apply`. Returns the ids
 /// applied and the number held.
@@ -2262,7 +2259,7 @@ mod tests {
     }
 
     #[test]
-    fn lessons_that_look_alike_reach_the_curator_and_a_merge_waits_for_the_person() {
+    fn lessons_that_look_alike_reach_the_curator_and_a_merge_follows_the_lesson_setting() {
         let (store, root) = temp_store("lessons");
         let add = |form: &str, title: &str, edges: Value, props: Value| {
             let draft = json!({"title": title, "desc": "d", "form": form, "edges": edges, "properties": props});
@@ -2290,27 +2287,29 @@ mod tests {
         assert!(alike_lessons(&store, &vectors, 5, DAY_MS)
             .unwrap()
             .is_empty());
-        // Held even when lessons are applied without asking; applied and undone as one.
+        // Held when the person wants to see lessons first; applied and undone as one.
         let action = json!({"action": "LESSON_MERGE", "keep_id": a, "retire_id": b, "patch": {"desc": "both"}});
         let id = store
             .with_db(|db| ledger::add(db, 5, action.clone(), Vec::new()))
             .unwrap();
         let mut cfg = Config::default();
         cfg.curator.auto_apply = true;
-        cfg.curator.auto_apply_lessons = true;
+        cfg.curator.auto_apply_lessons = false;
         let (applied, held) = auto_apply(&store, &cfg, &[id], 6, &mut Vec::new()).unwrap();
         assert_eq!((applied.len(), held), (0, 1));
         let state = |id| store.inspect(id).unwrap().unwrap();
+        assert_eq!(state(b).status, memb_core::NodeStatus::Active);
+        cfg.curator.auto_apply_lessons = true;
+        let (applied, held) = auto_apply(&store, &cfg, &[id], 7, &mut Vec::new()).unwrap();
+        assert_eq!((applied, held), (vec![id], 0));
         let mut out = Vec::new();
-        let mut yes = format!("APPLY {id}\n").into_bytes();
-        apply_interactive(&store, &cfg, id, 7, &mut &yes[..], &mut out).unwrap();
         assert_eq!(state(a).desc, "both");
         assert_eq!(
             state(a).properties["triggers"],
             json!(["it broke", "you said so"])
         );
         assert_eq!(state(b).status, memb_core::NodeStatus::Retracted);
-        yes = format!("ROLLBACK {id}\n").into_bytes();
+        let yes = format!("ROLLBACK {id}\n").into_bytes();
         assert!(rollback_interactive(&store, id, 8, &mut &yes[..], &mut out).unwrap());
         assert_eq!(state(a).desc, "d");
         assert_eq!(state(b).status, memb_core::NodeStatus::Active);

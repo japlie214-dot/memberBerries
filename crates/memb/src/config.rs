@@ -137,8 +137,8 @@ pub struct Curator {
     /// Most proposals one run may apply automatically; the rest wait for review. 0 (the default
     /// since 0.37.0) means no limit.
     pub max_auto_edits: u32,
-    /// Whether `auto_apply` covers lessons too. A lesson steers every session after it, so it waits
-    /// for the owner unless they say otherwise.
+    /// Whether `auto_apply` covers lessons too, as it does facts and claims. Off: they wait for the
+    /// owner.
     pub auto_apply_lessons: bool,
 }
 
@@ -313,7 +313,7 @@ impl Default for Curator {
             daemon_enabled: true,
             auto_apply: false,
             max_auto_edits: 0,
-            auto_apply_lessons: false,
+            auto_apply_lessons: true,
         }
     }
 }

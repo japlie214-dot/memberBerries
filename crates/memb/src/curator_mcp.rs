@@ -793,7 +793,11 @@ impl Curator {
             A::Update { id, patch } => {
                 no_after("UPDATE")?;
                 need("id", *id, None)?;
-                own_triggers(&nodes, Some(*id), patch.properties.as_ref())
+                own_triggers(&nodes, Some(*id), patch.properties.as_ref())?;
+                // Refused now, the agent can mend it; refused when applied, the correction is lost.
+                let before = nodes.get(id).ok_or("node not found")?;
+                Store::check_patch(&nodes, before, patch.clone())
+                    .map_err(|why| format!("{why}; null in patch.properties removes a property"))
             }
             A::Retract {
                 id,

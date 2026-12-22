@@ -3,8 +3,8 @@
 
     python twins_curator.py <memb exe> <empty scratch root> <gemma dir> [--command "<agentic curator command>"] [--cases ..] [--reps 1]
 
-Same harness as projects_curator.py. Lessons are applied without asking, but a merge always waits: the trial checks that it
-did, approves it as the person would, and judges the graph after that.
+Same harness as projects_curator.py. Lessons are applied without asking, merges too: the trial checks that nothing is left
+waiting and judges the graph after that.
 """
 import json
 
@@ -59,7 +59,7 @@ def related(P, m, t):
 
 
 def twins(P, m, t):
-    """Two the person wrote that say one thing: merged after approval, nothing lost, undone in one go."""
+    """Two the person wrote that say one thing: merged without asking, nothing lost, undone in one go."""
     a = add(m, t, *TRY, **WHEN, triggers=["you said it works"], start=True)
     b = add(m, t, "Open the file before saying it is done", "Open the export or page you made and look at it before you report it as finished.",
             when="About to report a file or page as done", aim="No broken result reaches the person", triggers=["did you open it"])
@@ -104,13 +104,12 @@ def run(a, name, rep):
     rc, out, err, dt = P.cli("curate", timeout=900)
     packets = json.loads(out.strip().splitlines()[-1]).get("packets") if rc == 0 else None
     merged = []
-    for row in P.cli("proposals", "--status", "pending")[1].splitlines():
-        p = json.loads(row)
-        action = json.loads(P.cli("proposals", "show", str(p["id"]))[1])
-        if "LESSON_MERGE" in json.dumps(action):
-            merged.append(action)
-            back = P.cli("proposals", "apply", str(p["id"]), stdin=f"APPLY {p['id']}\n")
-            assert back[0] == 0, back
+    for status in ("applied", "pending"):
+        for row in P.cli("proposals", "--status", status)[1].splitlines():
+            action = json.loads(P.cli("proposals", "show", str(json.loads(row)["id"]))[1])
+            if "LESSON_MERGE" in json.dumps(action):
+                assert status == "applied", action
+                merged.append(action)
     m = P.mcp()
     active = [n for n in PC.graph(m) if n["status"] == "active"]
     m.close()

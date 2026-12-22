@@ -737,12 +737,17 @@ fn linked_chunks_form_one_packet_that_is_judged_only_once() {
 }
 
 #[test]
-fn a_lesson_waits_for_the_owner_unless_they_say_otherwise() {
-    for (allow, applied) in [(false, false), (true, true)] {
-        let dir = Dir::new(
-            &format!("lesson{allow}"),
-            &format!("auto_apply = true\nauto_apply_lessons = {allow}\n"),
-        );
+fn a_lesson_is_applied_like_a_fact_unless_the_owner_wants_to_see_it_first() {
+    for (name, config, applied) in [
+        ("lesson_default", "auto_apply = true\n", true),
+        (
+            "lesson_held",
+            "auto_apply = true\nauto_apply_lessons = false\n",
+            false,
+        ),
+        ("lesson_manual", "", false),
+    ] {
+        let dir = Dir::new(name, config);
         let topic = dir.seed();
         dir.reply(&json!([
             {"action":"LESSON_ADD","title":"Test before saying it works","desc":"Run it once for real and show the output","parents":[topic],
@@ -758,7 +763,8 @@ fn a_lesson_waits_for_the_owner_unless_they_say_otherwise() {
         };
         assert_eq!(lessons(&dir) == 1, applied);
         if !applied {
-            assert_eq!(summary["held_for_review"], 1);
+            let held = u64::from(!config.is_empty());
+            assert_eq!(summary["held_for_review"], held, "{summary}");
             let out = dir.run(&["proposals", "apply", "1"], "APPLY 1\n");
             assert!(out.status.success(), "{}", text(&out.stderr));
             assert_eq!(lessons(&dir), 1, "{}", text(&out.stdout));

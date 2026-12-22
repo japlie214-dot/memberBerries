@@ -836,8 +836,28 @@ impl Store {
         Ok(after)
     }
 
+    /// Whether the patch breaks a rule of the node itself. Writes nothing. A start place is left out:
+    /// one may become free before the patch is applied.
+    pub fn check_patch(
+        all: &BTreeMap<u64, Node>,
+        before: &Node,
+        patch: NodePatch,
+    ) -> Result<(), String> {
+        Self::patched_node(all, before, patch).map(|_| ())
+    }
+
     /// `before` with the patch, checked against the graph `all`.
     fn patched(all: &BTreeMap<u64, Node>, before: &Node, patch: NodePatch) -> Result<Node, String> {
+        let after = Self::patched_node(all, before, patch)?;
+        Self::verify_start_place(all, Some(before.id), after.form, &after.properties)?;
+        Ok(after)
+    }
+
+    fn patched_node(
+        all: &BTreeMap<u64, Node>,
+        before: &Node,
+        patch: NodePatch,
+    ) -> Result<Node, String> {
         let mut after = before.clone();
         if let Some(t) = patch.title {
             after.title = validate_title(&t).map_err(|e| e.to_string())?;
@@ -862,7 +882,6 @@ impl Store {
         }
         memb_core::validate_lesson(after.form, &after.desc, &after.properties)
             .map_err(|e| e.to_string())?;
-        Self::verify_start_place(all, Some(before.id), after.form, &after.properties)?;
         after.updated_at_ms = now_ms();
         Ok(after)
     }

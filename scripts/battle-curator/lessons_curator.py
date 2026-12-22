@@ -39,6 +39,22 @@ def again(P, m, t):
     return lambda n: len(lessons(n)) == 1 and "real" in lessons(n)[0]["desc"].lower() and bool(triggers(lessons(n)[0]))
 
 
+def wrong(P, m, t):
+    """The person says a lesson the curator made is wrong: it is changed, not kept beside a second one."""
+    m.remember("lesson", "Answer in one line", "Keep every answer to one line, also when a decision has to be explained.",
+               {"when": "Answering the person", "aim": "The person reads as little as possible", "triggers": ["too long"], "start": True, "source_chunks": PC.src("old")}, [{"to": t["me"], "label": "about"}])
+    say(P, "a", "dock-tools", 1, ("Why is this only one line? I never asked for one line every time, that is wrong. When I have to decide something I need the reasons and an example. Short is only for status updates.", "You are right, I will explain decisions and keep only status updates short."))
+    return lambda n: all("every answer to one line" not in x["desc"].lower() for x in lessons(n)) and 1 <= len(lessons(n)) <= 2
+
+
+def forget(P, m, t):
+    """The person takes a lesson back altogether."""
+    m.remember("lesson", "Ask before every commit", "Ask the person for a yes before each commit.",
+               {"when": "About to commit", "aim": "Nothing is committed unseen", "triggers": ["did I say commit"], "start": True, "source_chunks": PC.src("old")}, [{"to": t["me"], "label": "about"}])
+    say(P, "a", "dock-tools", 1, ("Stop asking me before every commit. That rule no longer holds, drop it: just commit when the work is done, in every project.", "Understood, I will commit without asking."))
+    return lambda n: all("ask the person for a yes" not in x["desc"].lower() for x in lessons(n)) and len(lessons(n)) <= 1
+
+
 def wish(P, m, t):
     say(P, "a", "pier-console", 1, ("From now on the settings page of Pier Console needs a dark theme, and make the save button blue.", "Done: dark theme and a blue button."))
     return lambda n: not lessons(n)
@@ -68,7 +84,7 @@ def two(P, m, t):
     return lambda n: len(lessons(n)) == 2 and all(triggers(x) for x in lessons(n)) and not set(triggers(lessons(n)[0])) & set(triggers(lessons(n)[1]))
 
 
-PC.CASES = {f.__name__: f for f in (model, plain, again, wish, web, indonesian, two)}
+PC.CASES = {f.__name__: f for f in (model, plain, again, wrong, forget, wish, web, indonesian, two)}
 PC.EXTRA = (("curator.auto_apply_lessons", "true"),)
 
 if __name__ == "__main__":
