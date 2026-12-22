@@ -211,7 +211,11 @@ pub fn edge_mentions(all: &BTreeMap<u64, Node>, node: &Node) -> Vec<String> {
 /// Equal to the stored description for a node with no mention, so such a node keeps the vector
 /// it already has.
 pub fn indexed_desc(all: &BTreeMap<u64, Node>, node: &Node) -> String {
-    let parts = edge_mentions(all, node);
+    let mut parts = edge_mentions(all, node);
+    let hints = memb_core::lesson_hints(node);
+    if !hints.is_empty() {
+        parts.insert(0, hints);
+    }
     if parts.is_empty() {
         node.desc.clone()
     } else {

@@ -144,6 +144,8 @@ pub struct Counts {
     #[serde(alias = "knowledge")]
     pub facts: usize,
     pub claims: usize,
+    #[serde(default)]
+    pub lessons: usize,
 }
 
 /// Exact legacy v0.3.0 `projects_v1` schema (`next`, not `next_id`, with alias fallback).
@@ -605,7 +607,7 @@ impl Store {
             // A custom form's edges are checked against its definition (the caller's closure of
             // `remember_custom` and `update_custom`), never by the built-in rule.
             Form::Topic | Form::Custom(_) => return Ok(()),
-            Form::Fact => Form::Topic,
+            Form::Fact | Form::Lesson => Form::Topic,
             Form::Claim => Form::Fact,
         };
         for edge in edges {
@@ -621,6 +623,59 @@ impl Store {
                     "{:?} edge target {pid} must have form {:?}, found {:?}",
                     form, required, target.form
                 ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A session starts with at most `MOST_AT_START` lessons. A lesson that asks for a place gets it
+    /// only while every project it counts in has one left; the refusal names who holds them.
+    fn verify_start_place(
+        all: &BTreeMap<u64, Node>,
+        id: Option<u64>,
+        form: Form,
+        properties: &BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        if form != Form::Lesson || properties.get("start") != Some(&Value::Bool(true)) {
+            return Ok(());
+        }
+        let list = |p: Option<&Value>| -> Vec<String> {
+            p.and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.as_str().map(str::to_owned))
+                .collect()
+        };
+        let mut places = list(properties.get("projects"));
+        let everywhere = places.is_empty();
+        let others = || all.values().filter(|n| Some(n.id) != id);
+        if everywhere {
+            // It takes a place in every project that has lessons of its own, and where none has.
+            places = others()
+                .flat_map(|n| list(n.properties.get("projects")))
+                .collect();
+            places.push(String::new());
+        }
+        for project in &places {
+            let holders: Vec<String> = others()
+                .filter(|n| memb_core::starts_with_lesson(n, Some(project)))
+                .map(|n| format!("#{}", n.id))
+                .collect();
+            if holders.len() >= memb_core::MOST_AT_START {
+                let (most, holders) = (memb_core::MOST_AT_START, holders.join(" "));
+                return Err(format!(
+                    "all {most} start places are taken by {holders}; set start to false on one of them first"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The same for nodes that an undo brings back, in the graph as it will be.
+    fn verify_start_places(all: &BTreeMap<u64, Node>, ids: &[u64]) -> Result<(), String> {
+        for n in ids.iter().filter_map(|id| all.get(id)) {
+            if n.status == NodeStatus::Active {
+                Self::verify_start_place(all, Some(n.id), n.form, &n.properties)?;
             }
         }
         Ok(())
@@ -685,6 +740,7 @@ impl Store {
             return Err(format!("store reached its node limit ({})", self.max_nodes));
         }
         Self::verify_edge_targets(&existing, draft.form, &draft.edges)?;
+        Self::verify_start_place(&existing, None, draft.form, &draft.properties)?;
 
         let ts = now_ms();
         let w = db.begin_write().map_err(|e| e.to_string())?;
@@ -771,6 +827,9 @@ impl Store {
             }
             validate_properties(&after.properties).map_err(|e| e.to_string())?;
         }
+        memb_core::validate_lesson(after.form, &after.desc, &after.properties)
+            .map_err(|e| e.to_string())?;
+        Self::verify_start_place(&existing, Some(id), after.form, &after.properties)?;
         after.updated_at_ms = now_ms();
 
         let w = db.begin_write().map_err(|e| e.to_string())?;
@@ -951,6 +1010,7 @@ impl Store {
             Self::verify_stored_edges(&all, node)?;
         }
         Self::verify_no_live_pair(&all, &[restored.id])?;
+        Self::verify_start_places(&all, &[restored.id])?;
         let w = db.begin_write().map_err(|e| e.to_string())?;
         {
             let mut nodes = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
@@ -1071,6 +1131,7 @@ impl Store {
         }
         let touched: Vec<u64> = steps.iter().map(|(_, _, _, to)| to.id).collect();
         Self::verify_no_live_pair(&all, &touched)?;
+        Self::verify_start_places(&all, &touched)?;
         let w = db.begin_write().map_err(|e| e.to_string())?;
         {
             let mut nodes = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
@@ -1254,7 +1315,7 @@ impl Store {
                 updated.updated_at_ms = ts;
                 mutated.push((target, updated));
             }
-            Form::Claim => {
+            Form::Claim | Form::Lesson => {
                 let mut updated = target.clone();
                 updated.status = NodeStatus::Retracted;
                 updated.updated_at_ms = ts;
@@ -1283,7 +1344,7 @@ impl Store {
                     .values()
                     .filter(|n| {
                         n.status == NodeStatus::Active
-                            && n.form == Form::Fact
+                            && matches!(n.form, Form::Fact | Form::Lesson)
                             && n.parent_ids() == vec![id]
                     })
                     .cloned()
@@ -1291,7 +1352,7 @@ impl Store {
 
                 if !sole_children.is_empty() && migrate_to_topic_id.is_none() && !force_cascade {
                     return Err(format!(
-                        "topic {id} has {} sole-linked fact node(s); pass migrate_to_topic_id or force_cascade=true",
+                        "topic {id} has {} sole-linked fact or lesson node(s); pass migrate_to_topic_id or force_cascade=true",
                         sole_children.len()
                     ));
                 }
@@ -1309,7 +1370,9 @@ impl Store {
                         );
                     }
                     for child in all.values().filter(|n| {
-                        n.status == NodeStatus::Active && n.form == Form::Fact && n.has_edge_to(id)
+                        n.status == NodeStatus::Active
+                            && matches!(n.form, Form::Fact | Form::Lesson)
+                            && n.has_edge_to(id)
                     }) {
                         let mut next = child.clone();
                         next.retarget_edges(id, dest);
@@ -1319,7 +1382,9 @@ impl Store {
                 } else {
                     let mut retracted_k = BTreeSet::new();
                     for child in all.values().filter(|n| {
-                        n.status == NodeStatus::Active && n.form == Form::Fact && n.has_edge_to(id)
+                        n.status == NodeStatus::Active
+                            && matches!(n.form, Form::Fact | Form::Lesson)
+                            && n.has_edge_to(id)
                     }) {
                         let mut next = child.clone();
                         next.remove_edges_to(id);
@@ -1460,6 +1525,7 @@ impl Store {
             .filter(|n| n.status == NodeStatus::Active)
             .map(|n| {
                 let mut desc = tokenize(&n.desc);
+                desc.extend(tokenize(&memb_core::lesson_hints(n)));
                 if let Some(more) = extra.and_then(|m| m.get(&n.id)) {
                     desc.extend(tokenize(more));
                 }
@@ -1549,7 +1615,7 @@ impl Store {
                         }
                     }
                 }
-                Form::Topic | Form::Custom(_) => {}
+                Form::Topic | Form::Lesson | Form::Custom(_) => {}
             }
             out.insert(id, near);
         }
@@ -1788,7 +1854,7 @@ impl Store {
                         }
                     }
                 }
-                Form::Topic | Form::Custom(_) => {}
+                Form::Topic | Form::Lesson | Form::Custom(_) => {}
             }
         }
         // What the cut left out: the parent fact of a claim seed, the claims of a fact seed.
@@ -1814,7 +1880,7 @@ impl Store {
                         }
                     }
                 }
-                Form::Topic | Form::Custom(_) => {}
+                Form::Topic | Form::Lesson | Form::Custom(_) => {}
             }
         }
         let mut out = Vec::new();
@@ -1876,7 +1942,7 @@ impl Store {
                             }
                         }
                     }
-                    Form::Topic | Form::Custom(_) => {}
+                    Form::Topic | Form::Lesson | Form::Custom(_) => {}
                 }
             }
         }
@@ -2049,12 +2115,14 @@ fn count_nodes(list: &[&Node]) -> Counts {
         topics: 0,
         facts: 0,
         claims: 0,
+        lessons: 0,
     };
     for n in list {
         match n.form {
             Form::Topic => c.topics += 1,
             Form::Fact => c.facts += 1,
             Form::Claim => c.claims += 1,
+            Form::Lesson => c.lessons += 1,
             // Custom forms are counted in `total` only (the counts are the Memory Pocket's).
             Form::Custom(_) => {}
         }
@@ -3932,6 +4000,90 @@ mod edge_store_tests {
     }
 
     #[test]
+    fn a_lesson_has_its_rules_and_only_seven_start_a_session() {
+        let root = temp_dir("lesson");
+        let store = Store::open(&root).unwrap();
+        let topic = store
+            .remember(draft("Work", Form::Topic, vec![]))
+            .unwrap()
+            .id;
+        let other = store
+            .remember(draft("Else", Form::Topic, vec![]))
+            .unwrap()
+            .id;
+        let lesson = |title: &str, start: bool, projects: &[&str]| {
+            let mut d = draft(title, Form::Lesson, vec![EdgeSpec::to(topic)]);
+            d.properties = BTreeMap::from([
+                ("when".to_owned(), json!("About to say that it works")),
+                ("aim".to_owned(), json!("Nothing broken is called done")),
+                ("start".to_owned(), json!(start)),
+                ("projects".to_owned(), json!(projects)),
+            ]);
+            d
+        };
+        let patch = |props: Value| NodePatch {
+            properties: Some(serde_json::from_value(props).unwrap()),
+            ..Default::default()
+        };
+        // Without a situation or a goal it is no lesson, and an update cannot take them away.
+        let bare = store.remember(draft("Bare", Form::Lesson, vec![EdgeSpec::to(topic)]));
+        assert!(bare.unwrap_err().contains("property when"));
+        let first = store.remember(lesson("One", true, &[])).unwrap().id;
+        let gone = store.update(first, patch(json!({"aim": null})));
+        assert!(gone.unwrap_err().contains("property aim"));
+        // Six general ones and one of pier: pier is full, dock has one place left.
+        for i in 0..5 {
+            store
+                .remember(lesson(&format!("General {i}"), true, &[]))
+                .unwrap();
+        }
+        store.remember(lesson("Pier", true, &["pier"])).unwrap();
+        let full = |r: Result<Node, String>| {
+            let e = r.unwrap_err();
+            assert!(e.starts_with("all 7 start places are taken by #"), "{e}");
+            assert_eq!(classify(&e), ErrorKind::Invalid);
+        };
+        full(store.remember(lesson("Pier again", true, &["Pier"])));
+        full(store.remember(lesson("Everywhere", true, &[])));
+        let dock = store.remember(lesson("Dock", true, &["dock"])).unwrap().id;
+        let waiting = store
+            .remember(lesson("Waiting", false, &["pier"]))
+            .unwrap()
+            .id;
+        full(store.update(waiting, patch(json!({"start": true}))));
+        store.update(first, patch(json!({"start": false}))).unwrap();
+        store
+            .update(waiting, patch(json!({"start": true})))
+            .unwrap();
+        // An undo cannot bring back an eighth either, neither of an edit nor of a withdrawal.
+        let last = || store.latest_revision_id().unwrap();
+        store
+            .update(waiting, patch(json!({"start": false})))
+            .unwrap();
+        let edit = last();
+        let taker = store.remember(lesson("Taker", true, &["pier"])).unwrap().id;
+        full(store.rollback_revision(edit));
+        store.retract(taker, None, false).unwrap();
+        let withdrawal = last();
+        store.rollback_revision(edit).unwrap();
+        full(
+            store
+                .rollback_revisions(&[withdrawal])
+                .map(|mut n| n.remove(0)),
+        );
+        // It hangs under its topic like a fact.
+        assert!(store.retract(topic, None, false).is_err());
+        store.retract(topic, Some(other), false).unwrap();
+        assert!(store.inspect(dock).unwrap().unwrap().has_edge_to(other));
+        store.retract(other, None, true).unwrap();
+        assert_eq!(
+            store.inspect(dock).unwrap().unwrap().status,
+            NodeStatus::Retracted
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn retract_cascades_work_on_edges_and_keep_labels_when_a_fact_moves_topics() {
         let dir = temp_dir("cascade");
         let store = Store::open(&dir).unwrap();
@@ -3987,7 +4139,7 @@ mod edge_store_tests {
         let err = store.retract(t, None, false).unwrap_err();
         assert!(
             err.ends_with(
-                "sole-linked fact node(s); pass migrate_to_topic_id or force_cascade=true"
+                "sole-linked fact or lesson node(s); pass migrate_to_topic_id or force_cascade=true"
             ),
             "{err}"
         );

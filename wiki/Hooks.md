@@ -17,7 +17,7 @@ Messages over 16 KiB and empty messages are dropped, not truncated. Credentials 
 
 ## What is stored
 
-Each session keeps a live scroll of messages. When a newly arrived message brings a scroll to 90 messages, those 90 (including the new one) become a numbered chunk and the last 10 of them stay in the live scroll as overlap. Chunks are the raw evidence the curator reads (`scroll_chunk_read` returns bounded pages) and contain private conversation text, so treat the data directory accordingly. Recall shows a node once per session until the host compacts the conversation or starts it anew. As a safety net for a host that does not report this, it also starts over whenever the session's chunk count crosses a multiple of `scroll.dedup_reset_every_n_chunks` (default 7). Which nodes a message brought up is kept beside the scroll, by the time of the message: the Inspector and `memb inspect session` show it, the curator does not get it.
+Each session keeps a live scroll of messages. When a newly arrived message brings a scroll to 90 messages, those 90 (including the new one) become a numbered chunk and the last 10 of them stay in the live scroll as overlap. Chunks are the raw evidence the curator reads (`scroll_chunk_read` returns bounded pages) and contain private conversation text, so treat the data directory accordingly. Recall shows a node once per session until the host compacts the conversation or starts it anew. As a safety net for a host that does not report this, it also starts over whenever the session's chunk count crosses a multiple of `scroll.dedup_reset_every_n_chunks` (default 7). Which nodes a message brought up is kept beside the scroll, by the time of the message: the Inspector and `memb inspect session` show it, the curator does not get it. It is kept for 6 months (183 days, since 0.58.0).
 
 ## Per host
 
@@ -39,6 +39,15 @@ Capturing a message prints nothing on stdout. The only stdout is the context tha
 ### Antigravity details
 
 Antigravity's `Stop` payload (`conversationId`, `workspacePaths`, `transcriptPath`, `fullyIdle`, ...) carries no message text, so memb reads the end of its own transcript instead. It acts only when `fullyIdle` is true, accepts only a transcript at `.../.gemini/antigravity-cli/brain/<conversationId>/.system_generated/logs/transcript.jsonl` (any other path from the payload is refused), reads at most the last 2 MiB, and ignores truncated records. A turn is the last model answer without tool calls plus the user input before it; a repeat of the same final answer is not stored twice. The record layout (`source`, `type`, `status`, `content`) was observed in real transcripts and is not in Antigravity's documentation, so a future Antigravity change can silently stop capture; the hook then does nothing rather than guessing.
+
+## Lessons (0.58.0)
+
+A lesson ([Memory](Memory.md)) says how the person wants work done. Claude Code and Codex get them in two moments:
+
+- **At the start of a session**, and after a compaction: the lessons marked `start: true`, at most 7, those of the folder's project first and then the general ones. Where no start was reported, the first message brings them.
+- **With a message:** up to 2 more. First those with one of their `triggers` in the message, also in a very short one and without the search model; then those that fit it by the same strict rule as every other memory.
+
+Each is one line: `#12 When: ... Do: ... Aim: ... Not when: ...`. They are the one thing memb asks an agent to follow; the text says that what the person says now goes first. A lesson is shown once in a conversation and again after a compaction. A lesson that names other projects is not shown. The lines have a limit of their own (5,000 bytes), apart from `retrieval.max_inject_tokens`. `lessons=` in `hooks.log` counts them. Being shown changes nothing on a lesson: the curator looks at what the person had to correct, not at how often a lesson was seen.
 
 ## The memories of a project (0.55.0)
 

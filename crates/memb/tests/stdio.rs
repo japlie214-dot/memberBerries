@@ -964,7 +964,7 @@ b"}],"confirmed":true}),
         ),
         (
             json!({"title":"Inward","desc":"Synthetic","form":"fact","edges":[{"to":topic,"dir":"in"}],"confirmed":true}),
-            "the edges of a fact or claim must point out of it",
+            "the edges of a fact, claim or lesson must point out of it",
         ),
     ];
     for (args, expected) in cases {

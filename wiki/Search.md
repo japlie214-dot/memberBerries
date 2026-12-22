@@ -37,7 +37,7 @@ A node found by both ranks above one found by either alone.
 {"query":"orchard","pocket":"project-x","form":"decision","where":{"status":"accepted"}}
 ```
 
-- **`form`:** a form name: `topic`, `fact`, `claim`, or a custom form of the pocket. `knowledge` is read as `fact`.
+- **`form`:** a form name: `topic`, `fact`, `claim`, `lesson`, or a custom form of the pocket. `knowledge` is read as `fact`.
 - **`where`:** 1 to 8 properties, each a text (up to 256 bytes), a number or true/false. A node passes when every property is equal to the value. A property that is a list passes when the list holds the value. Numbers compare by value. Text matching is exact and case-sensitive. A node without the property does not pass.
 - **Both together** mean "this form and all of these values".
 - **Related nodes are not filtered.** Arrows still bring in the parent fact of a claim or a neighbour, listed as RELATED; only the hits (DIRECT) are limited.

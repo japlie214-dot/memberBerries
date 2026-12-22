@@ -159,6 +159,13 @@ pub enum CuratorAction {
         #[serde(default)]
         properties: BTreeMap<String, Value>,
     },
+    /// What to do in a situation (0.58.0): `properties` holds `when` and `aim`.
+    LessonAdd {
+        title: String,
+        desc: String,
+        parents: Vec<u64>,
+        properties: BTreeMap<String, Value>,
+    },
     Update {
         id: u64,
         patch: NodePatch,
@@ -197,6 +204,7 @@ impl Proposal {
             | CuratorAction::TopicAdd { properties, .. }
             | CuratorAction::ClaimAdd { properties, .. }
             | CuratorAction::ClaimSupersede { properties, .. }
+            | CuratorAction::LessonAdd { properties, .. }
                 if properties.contains_key("source_chunks") =>
             {
                 return Err("source_chunks is reserved".into())
@@ -271,6 +279,12 @@ impl Proposal {
                 parents,
                 properties,
             } => (Form::Claim, title, desc, parents, properties, Some(*old_id)),
+            CuratorAction::LessonAdd {
+                title,
+                desc,
+                parents,
+                properties,
+            } => (Form::Lesson, title, desc, parents, properties, None),
         };
         let mut properties = properties.clone();
         properties.insert(

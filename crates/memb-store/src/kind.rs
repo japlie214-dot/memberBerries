@@ -98,12 +98,13 @@ pub fn classify(error: &str) -> ErrorKind {
         || has("dependent node(s)")
         || m.starts_with("give between")
         || m.starts_with("supersede is restricted")
+        || (m.starts_with("all ") && has("start places are taken"))
         || m.starts_with("migrate_to_topic_id must")
         || m.starts_with("unsupported or inconsistent revision")
         || m.starts_with("rollback conflict")
         || m.starts_with("before-image does not satisfy")
         || has("cannot be rolled back")
-        || has("sole-linked fact node")
+        || has("sole-linked fact")
         || (has(" edge target ") && has("must have form"))
     {
         return ErrorKind::Invalid;
@@ -322,7 +323,8 @@ mod tests {
             "give between 1 and 200 revisions",
             "revision 3 (`merge`) cannot be rolled back",
             "query exceeds 512 bytes",
-            "topic 4 has 2 sole-linked fact node(s); pass migrate_to_topic_id or force_cascade=true",
+            "topic 4 has 2 sole-linked fact or lesson node(s); pass migrate_to_topic_id or force_cascade=true",
+            "all 7 start places are taken by #1 #2 #3 #4 #5 #6 #7; set start to false on one of them first",
             "Fact edge target 3 must have form Topic, found Claim",
             "supersede is restricted to claim nodes",
             "migrate_to_topic_id must reference a different active topic",

@@ -266,6 +266,9 @@ const KEYS: &[(&str, Getter)] = &[
     ("curator.max_auto_edits", |c: &Config| {
         c.curator.max_auto_edits.to_string()
     }),
+    ("curator.auto_apply_lessons", |c: &Config| {
+        c.curator.auto_apply_lessons.to_string()
+    }),
     ("scheduler.routine_wib_hour", |c: &Config| {
         c.scheduler.routine_wib_hour.to_string()
     }),

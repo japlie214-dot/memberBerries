@@ -5,6 +5,20 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.58.0 (2026-12-21)
+
+memb learns how you want work done, not only what is true.
+
+- **A new form, `lesson`.** It says what to do in a situation (`when`), the goal behind it (`aim`) and when it does not apply (`unless`). It counts everywhere, or only in the `projects` it names. The `remember` skill writes one when you say how you want work done, and the curator proposes one when you had to correct an agent. Both are told to look for the goal behind your words instead of copying them.
+- **A session starts with up to 7 lessons**, those of the project first. The curator chooses them by how often and where a correction was needed, not by how often they were shown. A lesson that no longer needs repeating keeps its place until a stronger one needs it.
+- **Up to two more with a message**, found by their `triggers`: phrases the curator takes from your own words, in your language, and keeps in the lesson. memb has no built-in list. A lesson that fits by meaning comes up too. Each lesson is shown once in a conversation, and again after a compaction.
+- **Corrections are noticed.** The model that summarises a conversation says whether you had to correct or repeat how the agent works, in any wording; the curator reads such a conversation for a lesson.
+- **A lesson waits for your approval**, also with `curator.auto_apply`, because it steers every session after it. `curator.auto_apply_lessons = true` changes that.
+- **What each message brought up is kept for 6 months** instead of as long as the conversation.
+- `memb doctor` no longer names a 300-second limit for the search model. `hooks.log` has `lessons=`.
+
+`lesson` is a reserved form name now. A custom form already called that is hidden by the built-in one: move its nodes to a form of another name before you update.
+
 ## 0.57.0 (2026-12-18)
 
 memb keeps which memories each message brought up, and recall looks past those the agent already has.

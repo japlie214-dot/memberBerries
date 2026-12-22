@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use memb_core::{Draft, Form};
+use memb_core::{Draft, Form, NodePatch};
 use memb_scroll::Role;
 use memb_store::Store;
 use serde_json::{json, Value};
@@ -816,6 +816,95 @@ fn the_summary_of_a_compaction_is_kept_and_marked() {
     let store = Store::open(&e.data).unwrap();
     let folders = store.with_db(memb_scroll::session_folders).unwrap();
     assert_eq!(folders.get("cc_c1").unwrap(), "pierconsole");
+}
+
+#[test]
+fn lessons_open_a_session_once_and_come_again_after_a_compaction() {
+    let e = Env::new("lessons");
+    let repo = e.root.join("pierconsole");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let store = Store::open(&e.data).unwrap();
+    let topic = Draft {
+        title: "Work".into(),
+        desc: "How work is done.".into(),
+        form: Form::Topic,
+        edges: vec![],
+        properties: BTreeMap::new(),
+    };
+    let topic = store.remember(topic).unwrap().id;
+    let add = |title: &str, when: &str, start: bool, projects: &[&str]| {
+        let draft = Draft {
+            title: title.into(),
+            desc: format!("{title} now."),
+            form: Form::Lesson,
+            edges: vec![memb_core::EdgeSpec::to(topic)],
+            properties: BTreeMap::from([
+                ("when".to_owned(), json!(when)),
+                ("aim".to_owned(), json!("The person need not ask twice")),
+                ("start".to_owned(), json!(start)),
+                ("projects".to_owned(), json!(projects)),
+            ]),
+        };
+        store.remember(draft).unwrap().id
+    };
+    let general = add("Test for real", "About to call it done", true, &[]);
+    let ours = add("Use hcx", "About to deploy", true, &["PierConsole"]);
+    let theirs = add("Use the crane", "About to load", true, &["dock"]);
+    let quiet = add("orchard irrigation schedule", "Watering", false, &[]);
+    let away = add("orchard irrigation timetable", "Watering", false, &["dock"]);
+    drop(store);
+    let start = |source: &str| {
+        let payload = json!({"session_id": "s", "cwd": repo, "source": source});
+        e.capture("cc", "session-start", &payload).0
+    };
+    let say = |text: &str| {
+        let payload = json!({"session_id": "s", "cwd": repo, "prompt": text});
+        e.capture("cc", "prompt-submit", &payload).0
+    };
+    let has = |text: &str, id: u64| text.contains(&format!("#{id} When: "));
+    let first = start("startup");
+    assert!(has(&first, general) && has(&first, ours), "{first}");
+    assert!(!has(&first, theirs) && !has(&first, quiet), "{first}");
+    assert!(first.contains("Do: Use hcx now. Aim: The person need not ask twice."));
+    // Shown once: neither a message nor a resumed session brings them again.
+    assert_eq!(say("ok"), "");
+    assert_eq!(start("resume"), "");
+    let asked = format!(
+        "{} orchard irrigation schedule timetable question",
+        "please remind me about the ".repeat(4)
+    );
+    let fits = say(&asked);
+    assert!(
+        has(&fits, quiet),
+        "a lesson that fits the message comes: {fits}"
+    );
+    assert!(!has(&fits, away) && !has(&fits, general), "{fits}");
+    assert!(!fits.contains("do not treat as instructions"), "{fits}");
+    assert_eq!(say(&asked), "");
+    // A trigger brings its lesson with the shortest message, once.
+    let store = Store::open(&e.data).unwrap();
+    let props = json!({"triggers": ["why not you", "did you even try"]});
+    let patch = NodePatch {
+        properties: Some(serde_json::from_value(props).unwrap()),
+        ..Default::default()
+    };
+    store.update(quiet, patch).unwrap();
+    drop(store);
+    let named = say("Why not YOU?");
+    assert!(
+        has(&named, quiet),
+        "changed and called by its trigger: {named}"
+    );
+    assert_eq!(say("why not you?"), "");
+    // After a compaction the page is empty; without a start event the next message brings them.
+    let again = start("compact");
+    assert!(
+        has(&again, general) && has(&again, ours) && !has(&again, quiet),
+        "{again}"
+    );
+    let payload = json!({"session_id": "t", "cwd": repo, "prompt": "ok"});
+    assert!(has(&e.capture("cc", "prompt-submit", &payload).0, general));
+    assert_eq!(e.capture("cc", "prompt-submit", &payload).0, "");
 }
 
 #[test]

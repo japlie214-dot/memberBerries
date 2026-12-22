@@ -465,7 +465,7 @@ fn the_memory_pocket_and_the_built_in_forms_cannot_be_changed_by_any_tool() {
         .iter()
         .map(|f| f["form"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["topic", "fact", "claim"]);
+    assert_eq!(names, ["topic", "fact", "claim", "lesson"]);
     // A custom form cannot be written to the Memory Pocket.
     define_decision(&mut c);
     let text = c.refused("remember", json!({"form":"decision","title":"t","desc":"d","properties":{"rationale":"r"},"edges":[],"confirmed":true}));

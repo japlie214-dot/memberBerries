@@ -16,7 +16,7 @@ A pocket is a siloed knowledge graph with its own store, its own forms and its o
 
 **Boundaries**
 - Pockets are siloed. A node, an edge and a search never cross from one pocket to another.
-- The Memory Pocket and the built-in forms (`topic`, `fact`, `claim`) cannot be changed or deleted. They fill themselves; do not use them as your own store.
+- The Memory Pocket and the built-in forms (`topic`, `fact`, `claim`, `lesson`) cannot be changed or deleted. They fill themselves; do not use them as your own store.
 - Caps: 16 pockets, 64 forms, 16 entries in the trash. A refusal gives the number.
 - `delete_pocket` moves the pocket to a trash the owner can restore; nothing is purged. `list_pockets` shows the node count.
 - If memb or a pocket is switched off, or read-only, by the owner, that was chosen on purpose: tell the user and do not try another route.

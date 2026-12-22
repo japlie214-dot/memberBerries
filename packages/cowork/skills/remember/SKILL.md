@@ -20,6 +20,7 @@ Save only what the user asked for. When you notice something worth keeping that 
 | Nothing about it | `remember` with `form: "fact"` and an edge to its topic |
 | The same memory with an older value | `update` that node: correct the title and `desc` as well as the properties, so the old value stands nowhere in it, not even as "was 48 before": memb keeps the history |
 | A fact this is a reason, exception or limit for | `remember` with `form: "claim"` and an edge to that fact |
+| It says HOW you should work, or corrects how you worked, and would matter again | a lesson, see below |
 | A claim this replaces | `supersede` it |
 | It is already there | Write nothing; tell the user it is already saved |
 | The user says it is wrong, or to forget it | `retract` that node. If a reply says others depend on it, tell the user which and ask |
@@ -36,6 +37,22 @@ Save only what the user asked for. When you notice something worth keeping that 
 ```
 
 `title` is at most 160 characters and names the subject. Numbers, versions and names also go in `properties`.
+
+## Lessons
+
+A `lesson` says what to do in a situation, so that the user need not say it again. Do not copy their words: ask yourself what it cost them, which goal lies behind it, and what would still hold with other tools, models and names. "Use the small model for subagents" is about cost per finished task, not about that model.
+
+```json
+{"form": "lesson", "title": "Delegate at the lowest cost per finished task",
+ "desc": "Start with the smallest model there is; move up one size only when the model itself was the problem.",
+ "edges": [{"to": 7}],
+ "properties": {"when": "Handing work to another model or a subagent",
+   "aim": "Lowest cost per finished task, retries included",
+   "unless": "A larger model has proved cheaper for that kind of work",
+   "triggers": ["burning my usage", "wrong model for this"]}}
+```
+
+`when` (recognisable before the mistake) and `aim` are required, `unless` is optional, each at most 240 bytes, `desc` at most 500. `triggers` are up to 12 short phrases by which memb finds the lesson in what the user writes: what they typed, or would type, when it is needed or was just broken, in their language. No phrase of ordinary messages, and none another lesson has. `projects` limits a lesson to those projects; leave it out when it counts everywhere, which is the usual case. When the user wants it in every session, add `"start": true`; if the 7 places are taken, save it without and tell the user. `search` with `form: "lesson"` first: a lesson they had to repeat needs better words (`update`), not a second one.
 
 ## Which projects it is about
 

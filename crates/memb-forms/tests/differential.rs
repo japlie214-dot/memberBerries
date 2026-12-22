@@ -310,7 +310,7 @@ fn the_builtin_forms_agree_with_the_compiled_write_path() {
         // Lean towards the targets a form accepts so that the accept side is well covered.
         let preferred: Vec<u64> = match form {
             Form::Topic | Form::Custom(_) => pool.clone(),
-            Form::Fact => topics.clone(),
+            Form::Fact | Form::Lesson => topics.clone(),
             Form::Claim => facts.clone(),
         };
         let edges = (0..n)

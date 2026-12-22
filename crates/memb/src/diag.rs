@@ -476,12 +476,11 @@ fn resource_check() -> Check {
         "resources",
         status,
         format!(
-            "{job}; {} physical cores, {} MiB RAM, AVX-512 {}, AVX2+FMA {} -> tier {tier:?} (model idle unload {} s); this process uses {private} MiB",
+            "{job}; {} physical cores, {} MiB RAM, AVX-512 {}, AVX2+FMA {} -> tier {tier:?}; this process uses {private} MiB",
             hw.physical_cores,
             hw.total_ram_mib,
             hw.avx512,
-            hw.avx2_fma,
-            tier.idle_unload_secs()
+            hw.avx2_fma
         ),
     )
 }

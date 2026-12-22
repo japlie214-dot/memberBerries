@@ -125,10 +125,13 @@ def unclear(P, m, t):
 CASES = {f.__name__: f for f in (pizza, other, stays, mind, moved, both, unclear)}
 
 
+EXTRA = ()
+
+
 def run(a, name, rep):
     P = Profile(a.exe, Path(a.root) / f"{name}-{rep}", embed=True, gemma=a.gemma)
     for k, v in (("scroll.retain_tail", "2"), ("scroll.max_messages", "10"), ("curator.protocol", "agentic"), ("curator.auto_apply", "true"),
-                 ("curator.cli_command", a.command), ("curator.fallback_command", a.command)):
+                 ("curator.cli_command", a.command), ("curator.fallback_command", a.command), *EXTRA):
         P.config(k, v)
     m = P.mcp()
     good = CASES[name](P, m, base(m))
@@ -143,7 +146,7 @@ def run(a, name, rep):
     m.close()
     ok = rc == 0 and bool(good(active))
     lines = [f"{'PASS' if ok else 'MISS'} {name} ({dt:.0f} s)"]
-    lines += [f"   #{n['id']} {n['form']} {projects(n)} {n['title']} :: {n['desc'][:120]}" for n in active if n["form"] != "topic" or n["id"] not in before]
+    lines += [f"   #{n['id']} {n['form']} {projects(n)} {n['title']} :: {n['desc'][:400]} {({k: v for k, v in n['properties'].items() if k in ('when', 'aim', 'unless', 'triggers', 'start')} or '')}" for n in active if n["form"] != "topic" or n["id"] not in before]
     if not ok:
         lines += ["   " + x[:300] for x in (out + err).splitlines()[-14:]]
     return ok, "\n".join(lines)

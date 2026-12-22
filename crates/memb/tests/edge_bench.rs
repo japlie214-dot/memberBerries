@@ -909,6 +909,7 @@ fn production_shape(list: &[usize], g: &Graph) -> Vec<usize> {
                     }
                 }
             }
+            Form::Lesson => {}
             Form::Fact => {
                 let kids: Vec<usize> = g.adj[s]
                     .iter()

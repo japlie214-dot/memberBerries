@@ -2,7 +2,7 @@
    is the one state language of the whole page. */
 :root{color-scheme:light dark;
 --side:#f1f1f0;--bg:#fafaf9;--card:#fff;--raised:#ededeb;--ink:#191918;--ink2:#51514e;--ink3:#6e6e6a;--line:#1919181a;--line2:#19191830;
---topic:#4d2346;--fact:#c22750;--claim:#3c5ba6;--x0:#627f22;--x1:#b86a0a;--x2:#b8481c;--x3:#24706f;
+--topic:#4d2346;--fact:#c22750;--claim:#3c5ba6;--lesson:#1f7a5a;--x0:#627f22;--x1:#b86a0a;--x2:#b8481c;--x3:#24706f;
 --leaf:#5c7a2a;--accent:#b01f47;--on-accent:#fff;--ok:#2f6f3e;--warn:#935800;--bad:#b3261e;--stem:#8d8d86;
 --float:0 1px 2px #0000000d,0 8px 24px #00000014;
 --ease:cubic-bezier(.22,1,.36,1);
@@ -11,7 +11,7 @@
 --mono:"Cascadia Code","Cascadia Mono",ui-monospace,Consolas,monospace}
 @media(prefers-color-scheme:dark){:root{
 --side:#101010;--bg:#151515;--card:#1b1b1b;--raised:#262626;--ink:#ededeb;--ink2:#acaca8;--ink3:#8e8e8a;--line:#ededeb17;--line2:#ededeb2e;
---topic:#b06fa4;--fact:#ea5c82;--claim:#7d9ee6;--x0:#a3c052;--x1:#eca545;--x2:#ec7d52;--x3:#5eb5b3;
+--topic:#b06fa4;--fact:#ea5c82;--claim:#7d9ee6;--lesson:#5cc79b;--x0:#a3c052;--x1:#eca545;--x2:#ec7d52;--x3:#5eb5b3;
 --leaf:#9dbb5c;--accent:#f27d9b;--on-accent:#24070f;--ok:#7cc48c;--warn:#e3ae5c;--bad:#f08a80;--stem:#6d6d68;
 --float:0 8px 28px #00000073}}
 *{box-sizing:border-box}

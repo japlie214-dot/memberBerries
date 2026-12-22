@@ -72,7 +72,8 @@ fn reads_never_create_anything_and_show_the_builtins() {
         vec![
             ("topic".into(), 1, true, false),
             ("fact".into(), 1, true, false),
-            ("claim".into(), 1, true, false)
+            ("claim".into(), 1, true, false),
+            ("lesson".into(), 1, true, false)
         ]
     );
     assert_eq!(
@@ -287,7 +288,7 @@ fn custom_forms_cap_at_64_by_default() {
         reg.define(&plain("f64", &[])).unwrap_err(),
         "form registry is full (64 custom forms)"
     );
-    assert_eq!(reg.list().unwrap().len(), 67);
+    assert_eq!(reg.list().unwrap().len(), 68);
 }
 
 #[test]

@@ -398,6 +398,49 @@ fn proposals_are_checked_against_the_graph_and_every_refusal_names_the_field() {
 }
 
 #[test]
+fn a_lesson_is_asked_what_its_names_stand_for_and_shares_no_trigger() {
+    let run = Run::new("lessons", 8, 600_000);
+    let store = Store::open(&run.root).unwrap();
+    let have = json!({"title": "Do it yourself", "desc": "Run the check yourself.", "form": "lesson",
+        "edges": [{"to": run.topic}],
+        "properties": {"when": "About to ask for a check", "aim": "The person decides only", "triggers": ["why not you"]}});
+    let have = store
+        .remember(serde_json::from_value(have).unwrap())
+        .unwrap()
+        .id;
+    drop(store);
+    let mut a = run.agent();
+    let lesson = |desc: &str, trigger: &str| {
+        json!({"action": "LESSON_ADD", "title": "Use the small one", "desc": desc, "parents": [run.topic],
+               "properties": {"when": "Handing work over", "aim": "Lowest cost", "triggers": [trigger]},
+               "source_chunks": [CHUNK]})
+    };
+    let (msg, err) = a.tool(
+        "propose",
+        lesson("Start with the smallest.", "Why not YOU?"),
+    );
+    assert!(
+        err && msg.contains(&format!("lesson {have}")) && msg.contains("trigger"),
+        "{msg}"
+    );
+    let (msg, err) = a.tool(
+        "propose",
+        lesson("Start with Printer 5.5.", "burns my usage"),
+    );
+    assert!(err && msg.contains("Printer 5.5"), "{msg}");
+    let (ok, err) = a.tool(
+        "propose",
+        lesson("Start with the smallest.", "burns my usage"),
+    );
+    assert!(!err, "{ok}");
+    // A lesson may keep its own triggers when they are written again.
+    let patch = json!({"properties": {"triggers": ["why not you", "you do it"]}});
+    let update = json!({"action": "UPDATE", "id": have, "patch": patch, "source_chunks": [CHUNK]});
+    let (ok, err) = a.tool("propose", update);
+    assert!(!err, "{ok}");
+}
+
+#[test]
 fn a_fact_must_list_the_topics_it_names_and_must_not_restate_a_fact_of_the_graph() {
     let run = Run::new("guards", 8, 600_000);
     let store = Store::open(&run.root).unwrap();

@@ -3,7 +3,7 @@
 //! nodes of a custom form (`remember` and `update` call in here when the form is custom).
 //!
 //! What no tool here can ever do: change, rename, switch off or delete the Memory Pocket, or
-//! change or delete a built-in form (`topic`, `fact`, `claim`). Every reply is a fixed sentence or
+//! change or delete a built-in form (`topic`, `fact`, `claim`, `lesson`). Every reply is a fixed sentence or
 //! a result built from ids, counts and charset-limited names; no path, node text or definition
 //! text is echoed, except that `describe_form` returns a form's own instruction, labelled as
 //! untrusted text written by whoever defined the form.
@@ -456,7 +456,7 @@ fn memory_json(memory: &Store) -> Value {
         "state": "on",
         "mode": "read-write",
         "built_in": true,
-        "attached": ["topic", "fact", "claim"],
+        "attached": ["topic", "fact", "claim", "lesson"],
     });
     if let Ok(u) = memory.usage() {
         add_usage(

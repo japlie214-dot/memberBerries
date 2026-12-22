@@ -1122,6 +1122,39 @@ pub fn prune_thin_idle_scrolls(
     Ok(doomed.len())
 }
 
+/// How long the record of what each message brought up is kept.
+pub const KEEP_RECALLS_MS: u64 = 183 * 24 * 3600 * 1000;
+
+/// Removes the records of messages said before `before_ms`. Returns how many there were.
+pub fn prune_recalls(db: &Database, before_ms: u64) -> Result<usize, String> {
+    let w = db.begin_write().map_err(|e| e.to_string())?;
+    let gone: Vec<String> = {
+        let mut table = w.open_table(RECALLS_TABLE).map_err(|e| e.to_string())?;
+        let old = |key: &str| {
+            key.rsplit(':')
+                .next()
+                .and_then(|at| at.parse::<u64>().ok())
+                .is_some_and(|at| at < before_ms)
+        };
+        let gone = table
+            .iter()
+            .map_err(|e| e.to_string())?
+            .filter_map(|entry| entry.ok().map(|(k, _)| k.value().to_owned()))
+            .filter(|k| old(k))
+            .collect::<Vec<_>>();
+        for key in &gone {
+            table.remove(key.as_str()).map_err(|e| e.to_string())?;
+        }
+        gone
+    };
+    if gone.is_empty() {
+        w.abort().map_err(|e| e.to_string())?;
+    } else {
+        w.commit().map_err(|e| e.to_string())?;
+    }
+    Ok(gone.len())
+}
+
 /// What `memb inspect session` shows about one scroll. No message text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionState {
@@ -1417,6 +1450,11 @@ mod tests {
         assert_eq!(shown_nodes(&db, "cc_a", 7).unwrap(), shown, "no title line");
         let kept = BTreeMap::from([(1000, vec![9, 4]), (2000, vec![5])]);
         assert_eq!(recalls(&db, "cc_a").unwrap(), kept, "best first");
+        // An old record goes, whatever its session does; what is on the page stays.
+        assert_eq!(prune_recalls(&db, 1000).unwrap(), 0);
+        record_recall(&db, "cc_a", 999, &[(8, 1)], 7).unwrap();
+        assert_eq!(prune_recalls(&db, 1000).unwrap(), 1);
+        assert_eq!(shown_nodes(&db, "cc_a", 7).unwrap().len(), 4);
         forget_shown(&db, "cc_a").unwrap();
         assert!(shown_nodes(&db, "cc_a", 7).unwrap().is_empty());
         assert_eq!(recalls(&db, "cc_a").unwrap(), kept, "the record stays");

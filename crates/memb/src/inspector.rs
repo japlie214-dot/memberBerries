@@ -488,11 +488,11 @@ fn dress_runs(d: &mut Value) {
 /// The last two weeks by day, as bars on an 840 by 240 field.
 fn growth(nodes: &[Value], now: i64, tz_minutes: i64) -> Value {
     const DAYS: usize = 14;
-    const FORMS: [&str; 4] = ["topic", "fact", "claim", "other"];
+    const FORMS: [&str; 5] = ["topic", "fact", "claim", "lesson", "other"];
     let shift = tz_minutes.clamp(-900, 900) * 60_000;
     let today = (now + shift).div_euclid(DAY_MS);
     let first = today - DAYS as i64 + 1;
-    let mut days = vec![[0u64; 4]; DAYS];
+    let mut days = vec![[0u64; 5]; DAYS];
     let mut before = 0u64;
     for n in nodes {
         let day = (n["created_at_ms"].as_i64().unwrap_or(0) + shift).div_euclid(DAY_MS);
@@ -501,7 +501,7 @@ fn growth(nodes: &[Value], now: i64, tz_minutes: i64) -> Value {
             continue;
         }
         let form = n["form"].as_str().unwrap_or("");
-        let f = FORMS.iter().position(|x| *x == form).unwrap_or(3);
+        let f = FORMS.iter().position(|x| *x == form).unwrap_or(4);
         days[((day - first) as usize).min(DAYS - 1)][f] += 1;
     }
     let added: u64 = days.iter().flatten().sum();

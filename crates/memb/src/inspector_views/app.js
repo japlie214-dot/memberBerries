@@ -31,7 +31,7 @@ const ms=v=>/^\d+$/.test(v)?Number(v):Date.parse(v)||0;
 function ago(t){const s=Math.max(0,(Date.now()-t)/1000);if(s<45)return 'just now';if(s<3600)return Math.round(s/60)+' min ago';if(s<86400)return Math.round(s/3600)+' h ago';if(s<1209600)return Math.round(s/86400)+' d ago';return DF.day.format(t);}
 const when=(t,kind)=>!t?'unknown':kind==='ago'?ago(t):DF[kind||'full'].format(t);
 const dur=v=>{const s=Math.round(v/1000);return s<60?s+' s':Math.floor(s/60)+' min '+(s%60)+' s';};
-const OWN=['topic','fact','claim'];
+const OWN=['topic','fact','claim','lesson'];
 function formVar(f){if(OWN.includes(f))return '--'+f;let x=0;for(const c of String(f))x=(x*31+c.charCodeAt(0))>>>0;return '--x'+x%4;}
 const color=f=>getComputedStyle(document.documentElement).getPropertyValue(formVar(f)).trim();
 /* what the server leaves to the browser: local times, durations and the colour of a form */

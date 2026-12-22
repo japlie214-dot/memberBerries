@@ -3,6 +3,7 @@ use memb_embed::QuantizedVec;
 use memb_store::Store;
 
 pub mod edges;
+pub mod lesson;
 pub mod project;
 pub use edges::{EdgeSearch, DEFAULT_EDGE_BOOST, DEFAULT_EDGE_FILL};
 
@@ -282,10 +283,18 @@ pub fn recall(
     seen: &std::collections::BTreeMap<u64, u64>,
 ) -> Result<Recalled, String> {
     CLOSENESS.with(|c| c.borrow_mut().take());
-    let filter = Filter {
+    let all = store.load_all_nodes()?;
+    let mut filter = Filter {
         seen: seen.clone(),
         ..Filter::default()
     };
+    // A lesson of another project is no help here: left out before the ranking, like what was
+    // seen, so that it takes no place either.
+    let here = project::current().map(|p| p.label);
+    let away = all.values().filter(|n| {
+        n.form == memb_core::Form::Lesson && !memb_core::lesson_counts_in(n, here.as_deref())
+    });
+    filter.seen.extend(away.map(|n| (n.id, u64::MAX)));
     let found = with_filter(&filter, || search(store, query))?;
     let close = CLOSENESS.with(|c| c.borrow_mut().take());
     let mut answer = Recalled {
@@ -296,7 +305,6 @@ pub fn recall(
     if (close.is_none() && short) || (found.is_empty() && seen.is_empty()) {
         return Ok(answer);
     }
-    let all = store.load_all_nodes()?;
     let known: Vec<&Node> = all.values().filter(|n| filter.saw(n)).collect();
     let mut keyword: std::collections::BTreeMap<u64, f64> =
         Store::lexical_scored_in(&all, query, 10 + known.len(), None)?
@@ -324,7 +332,9 @@ pub fn recall(
     let bar = Bar::new(close.as_ref(), &keyword, short, &|_| false);
     answer.already = known
         .iter()
-        .filter(|n| n.status == memb_core::NodeStatus::Active && bar.passes(n))
+        .filter(|n| {
+            n.status == memb_core::NodeStatus::Active && seen.contains_key(&n.id) && bar.passes(n)
+        })
         .count();
     Ok(answer)
 }
@@ -406,7 +416,8 @@ fn worth_recalling(found: Vec<Node>, bar: &Bar) -> Vec<Node> {
         return Vec::new();
     };
     let linked = |n: &Node| {
-        n.form != memb_core::Form::Topic
+        // A lesson is about a situation: sharing a topic with the best one says nothing about it.
+        !matches!(n.form, memb_core::Form::Topic | memb_core::Form::Lesson)
             && (n.edges.iter().any(|e| e.to == best.id) || best.edges.iter().any(|e| e.to == n.id))
     };
     found
@@ -964,7 +975,10 @@ pub fn node_vectors(store: &Store) -> Result<Option<NodeVectors>, String> {
         .values()
         .filter(|n| {
             n.status == memb_core::NodeStatus::Active
-                && matches!(n.form, memb_core::Form::Fact | memb_core::Form::Claim)
+                && matches!(
+                    n.form,
+                    memb_core::Form::Fact | memb_core::Form::Claim | memb_core::Form::Lesson
+                )
         })
         .collect();
     let keys: Vec<[u8; 32]> = wanted
@@ -2152,6 +2166,32 @@ mod tests {
         assert!(ids(&search(&older)).contains(&facts[0].id));
         // The next search of the process still has every arrow.
         assert!(ids(&search(&BTreeMap::new())).len() >= 5);
+        // Lessons of another project take no place and do not count as shown before; a general one
+        // is found like anything else.
+        let facts_of = |r: &Recalled| r.nodes.iter().filter(|n| n.form == Form::Fact).count();
+        let before = recall(&store, &question, &BTreeMap::new()).unwrap();
+        let lesson = |i: usize, projects: &[&str]| {
+            let props = serde_json::json!({"when": "Reading the ferry timetable", "aim": "On time", "projects": projects});
+            let draft = Draft {
+                title: format!("Ferry timetable {i}"),
+                desc: "Read the ferry timetable first.".into(),
+                form: Form::Lesson,
+                edges: vec![memb_core::EdgeSpec::to(topic.id)],
+                properties: serde_json::from_value(props).unwrap(),
+            };
+            store.remember(draft).unwrap().id
+        };
+        (20..26).for_each(|i| {
+            lesson(i, &["dock"]);
+        });
+        let after = recall(&store, &question, &BTreeMap::new()).unwrap();
+        assert!(facts_of(&before) >= 5, "{before:?}");
+        assert_eq!(facts_of(&after), facts_of(&before));
+        assert_eq!(after.already, 0);
+        assert!(after.nodes.iter().all(|n| n.form != Form::Lesson));
+        let general = lesson(30, &[]);
+        let filter: BTreeMap<u64, u64> = facts.iter().map(|n| (n.id, n.updated_at_ms)).collect();
+        assert!(ids(&recall(&store, &question, &filter).unwrap()).contains(&general));
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }

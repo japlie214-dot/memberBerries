@@ -14,6 +14,8 @@ pub const MAX_CHUNKS_PER_PACKET: usize = 5;
 /// Most related nodes listed in one packet.
 pub const MAX_RELATED_NODES: usize = 10;
 const DIRECTIVES: [&str; 4] = ["always use", "never use", "remember that", "from now on"];
+/// Only for a chunk no model has summarized: the summary says whether the person gave a directive or
+/// corrected the agent, in whatever language and words.
 const MAX_EXCERPT_BYTES: usize = 3000;
 const MAX_NODE_DESC_CHARS: usize = 300;
 
@@ -65,15 +67,33 @@ fn has_directive(text: &str) -> bool {
     DIRECTIVES.iter().any(|d| lower.contains(d))
 }
 
-/// Rule 3: the summarizer flagged a standing directive, or one of the user's own
-/// messages (or the summary) contains a directive phrase.
+/// Rule 3: the model that summarized the chunk flagged a standing directive or a correction of how the
+/// agent worked. Before that, a directive phrase in one of the user's own messages.
 pub fn explicit_directive(chunk: &ScrollChunk) -> bool {
-    chunk.explicit_signal == Some(true)
+    chunk.explicit_signal.unwrap_or(false)
         || chunk.summary.as_deref().is_some_and(has_directive)
         || chunk
             .messages
             .iter()
             .any(|m| m.role == Role::User && has_directive(&m.content))
+}
+
+/// The lessons whose triggers the person used in the chunk: it may show that one was not enough.
+fn lessons_named<'a>(
+    chunk: &ScrollChunk,
+    nodes: &'a BTreeMap<u64, Node>,
+) -> impl Iterator<Item = u64> + 'a {
+    let said: Vec<String> = chunk
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .map(|m| memb_core::plain_words(&m.content))
+        .collect();
+    nodes
+        .values()
+        .filter(|n| n.status == NodeStatus::Active && n.form == Form::Lesson)
+        .filter(move |n| said.iter().any(|s| memb_core::triggered(n, s) > 0))
+        .map(|n| n.id)
 }
 
 fn excerpt(chunk: &ScrollChunk) -> String {
@@ -232,12 +252,18 @@ pub fn build_linked_packets(
             for c in part {
                 for (node, score) in links.node_links.get(&c.chunk_id).into_iter().flatten() {
                     let usable = nodes.get(node).is_some_and(|n| {
-                        n.status == NodeStatus::Active && matches!(n.form, Form::Fact | Form::Claim)
+                        n.status == NodeStatus::Active
+                            && matches!(n.form, Form::Fact | Form::Claim | Form::Lesson)
                     });
                     if usable {
                         let best = related.entry(*node).or_insert(0.0);
                         *best = best.max(*score);
                     }
+                }
+            }
+            for c in part {
+                for id in lessons_named(c, nodes) {
+                    related.insert(id, 1.0);
                 }
             }
             let directive = part.iter().any(|c| explicit_directive(c));
@@ -355,6 +381,27 @@ mod tests {
             explicit_signal: flag,
             summary_vec: None,
         }
+    }
+
+    #[test]
+    fn a_lessons_own_words_bring_the_chunk_and_the_lesson_to_the_curator() {
+        let mut lesson = node(5, Form::Lesson, NodeStatus::Active, "Run it first", 1);
+        lesson
+            .properties
+            .insert("triggers".into(), serde_json::json!(["did you even try"]));
+        let nodes = BTreeMap::from([(5, lesson)]);
+        let packets = |c: ScrollChunk| build_linked_packets(&[c], &LinkSet::default(), &nodes);
+        let asked = chunk("chk_a_1", Some("- s"), "Did you even try it?", Some(false));
+        let found = packets(asked.clone());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].related_nodes[0].id, 5);
+        assert!(packets(chunk("chk_a_1", Some("- s"), "What next?", Some(false))).is_empty());
+        let mut agent = asked;
+        agent.messages[0].role = Role::Assistant;
+        assert!(packets(agent).is_empty(), "only the person's words count");
+        // Without a lesson yet, the model that summarized the chunk says that there was a correction.
+        let flagged = chunk("chk_a_1", Some("- s"), "Kok belum dicoba?", Some(true));
+        assert_eq!(packets(flagged).len(), 1);
     }
 
     fn node(id: u64, form: Form, status: NodeStatus, desc: &str, updated: u64) -> Node {

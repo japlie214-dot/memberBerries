@@ -1147,7 +1147,8 @@ fn revision_ops(action: &CuratorAction) -> &'static [&'static str] {
         CuratorAction::Defer {} => &[],
         CuratorAction::KnowledgeUpsert { .. }
         | CuratorAction::TopicAdd { .. }
-        | CuratorAction::ClaimAdd { .. } => &["remember"],
+        | CuratorAction::ClaimAdd { .. }
+        | CuratorAction::LessonAdd { .. } => &["remember"],
         CuratorAction::ClaimSupersede { .. } => &["supersede_old", "supersede_new"],
         CuratorAction::Update { .. } => &["update"],
         CuratorAction::Retract { .. } => &["retract"],
@@ -1203,14 +1204,27 @@ fn is_cascade(store: &Store, action: &CuratorAction) -> Result<bool, String> {
         memb_core::Form::Fact => all
             .values()
             .any(|n| n.status == memb_core::NodeStatus::Active && n.has_edge_to(*id)),
-        memb_core::Form::Claim => false,
+        memb_core::Form::Claim | memb_core::Form::Lesson => false,
         // The curator only ever works on the Memory Pocket, which holds built-in forms only; a
         // custom form would be held for review like a cascade.
         memb_core::Form::Custom(_) => true,
     })
 }
 
-/// Applies the proposals of one run by itself, within the rails: not while paused, at most
+/// True when the action adds, changes or removes a lesson.
+fn is_about_a_lesson(store: &Store, action: &CuratorAction) -> Result<bool, String> {
+    let id = match action {
+        CuratorAction::LessonAdd { .. } => return Ok(true),
+        CuratorAction::Update { id, .. } | CuratorAction::Retract { id, .. } => *id,
+        _ => return Ok(false),
+    };
+    Ok(store
+        .inspect(id)?
+        .is_some_and(|n| n.form == memb_core::Form::Lesson))
+}
+
+/// Applies the proposals of one run by itself, within the rails: not while paused, no lesson
+/// unless `curator.auto_apply_lessons`, at most
 /// `curator.max_auto_edits` per run (0, the default, is no limit), never a cascading
 /// retraction. Anything held stays pending for `proposals apply`. Returns the ids
 /// applied and the number held.
@@ -1246,7 +1260,8 @@ fn auto_apply(
             };
             let action: CuratorAction =
                 serde_json::from_value(resolved).map_err(|e| e.to_string())?;
-            if applied.len() >= limit || is_cascade(store, &action)? {
+            let waits = !cfg.curator.auto_apply_lessons && is_about_a_lesson(store, &action)?;
+            if applied.len() >= limit || waits || is_cascade(store, &action)? {
                 return Ok(None);
             }
             Ok(Some(Proposal::prepare(action, &p.sources)?))

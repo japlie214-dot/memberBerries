@@ -16,7 +16,7 @@ pub const LEGACY_EDGE_LABEL: &str = "parent";
 pub const MAX_PROPERTIES_BYTES: usize = 4096;
 pub const MAX_QUERY_BYTES: usize = 512;
 
-/// The form of a node: one of the three built-in forms, or a custom form defined in the form
+/// The form of a node: one of the four built-in forms, or a custom form defined in the form
 /// registry (T062 P3). A custom form's nodes live only in custom pockets; the Memory Pocket holds
 /// built-in forms only.
 ///
@@ -29,6 +29,9 @@ pub enum Form {
     /// and tool input (a store written before 0.19.0 keeps working); only `fact` is written.
     Fact,
     Claim,
+    /// What to do in a situation, learned from what the person had to correct (0.58.0). It hangs
+    /// under topics like a fact. A program from before reads it as a custom form.
+    Lesson,
     Custom(CustomForm),
 }
 
@@ -40,7 +43,7 @@ pub struct CustomForm(&'static str);
 pub const MAX_INTERNED_FORMS: usize = 256;
 
 /// The names reserved for the built-in forms (`knowledge` is the old name of `fact`).
-pub const RESERVED_FORM_NAMES: [&str; 4] = ["topic", "fact", "claim", "knowledge"];
+pub const RESERVED_FORM_NAMES: [&str; 5] = ["topic", "fact", "claim", "lesson", "knowledge"];
 
 /// A form name: `[a-z][a-z0-9_-]{0,31}`.
 pub fn is_form_name(s: &str) -> bool {
@@ -84,11 +87,12 @@ impl Form {
             "topic" => Ok(Form::Topic),
             "fact" | "knowledge" => Ok(Form::Fact),
             "claim" => Ok(Form::Claim),
+            "lesson" => Ok(Form::Lesson),
             other => CustomForm::new(other).map(Form::Custom),
         }
     }
 
-    /// True for `topic`, `fact` and `claim`.
+    /// True for `topic`, `fact`, `claim` and `lesson`.
     pub fn is_builtin(self) -> bool {
         !matches!(self, Form::Custom(_))
     }
@@ -191,6 +195,7 @@ impl Form {
             Form::Topic => "topic",
             Form::Fact => "fact",
             Form::Claim => "claim",
+            Form::Lesson => "lesson",
             Form::Custom(c) => c.name(),
         }
     }
@@ -200,7 +205,7 @@ impl Form {
     pub fn default_edge_label(self) -> Option<&'static str> {
         match self {
             Form::Topic | Form::Custom(_) => None,
-            Form::Fact => Some("about"),
+            Form::Fact | Form::Lesson => Some("about"),
             Form::Claim => Some("cites"),
         }
     }
@@ -210,7 +215,7 @@ impl Form {
 pub struct Draft {
     pub title: String,
     pub desc: String,
-    /// The node's form: `topic`, `fact` or `claim`.
+    /// The node's form: `topic`, `fact`, `claim` or `lesson`.
     pub form: Form,
     /// The edges the node declares. A topic declares none; a fact 1 to 8 to topics; a claim 1 to
     /// 8 to facts.
@@ -543,6 +548,163 @@ pub fn validate_properties(props: &BTreeMap<String, Value>) -> Result<(), Valida
     Ok(())
 }
 
+/// Most lessons a session starts with.
+pub const MOST_AT_START: usize = 7;
+/// A lesson is read at the start of every session it counts for, so its texts are short.
+pub const MAX_LESSON_DESC_BYTES: usize = 500;
+pub const MAX_LESSON_FIELD_BYTES: usize = 240;
+
+/// Most trigger phrases of one lesson, and how long one may be.
+pub const MAX_TRIGGERS: usize = 12;
+pub const MAX_TRIGGER_BYTES: usize = 60;
+
+/// What a lesson needs beyond the rules of every node: `when` and `aim`, `unless` and `triggers` if it
+/// has them, and `start` as a yes or no. Other forms pass.
+pub fn validate_lesson(
+    form: Form,
+    desc: &str,
+    props: &BTreeMap<String, Value>,
+) -> Result<(), ValidationError> {
+    if form != Form::Lesson {
+        return Ok(());
+    }
+    if desc.len() > MAX_LESSON_DESC_BYTES {
+        return Err(ValidationError(format!(
+            "lesson desc exceeds {MAX_LESSON_DESC_BYTES} bytes"
+        )));
+    }
+    for (name, must) in [("when", true), ("aim", true), ("unless", false)] {
+        let fits = |v: &Value| {
+            v.as_str().is_some_and(|t| {
+                !t.trim().is_empty()
+                    && t.len() <= MAX_LESSON_FIELD_BYTES
+                    && !t.chars().any(char::is_control)
+            })
+        };
+        match props.get(name) {
+            Some(v) if fits(v) => {}
+            None if !must => {}
+            _ => {
+                return Err(ValidationError(format!(
+                    "lesson property {name} must be one line of 1 to {MAX_LESSON_FIELD_BYTES} bytes"
+                )))
+            }
+        }
+    }
+    if props.get("start").is_some_and(|v| !v.is_boolean()) {
+        return Err(ValidationError(
+            "lesson property start must be true or false".into(),
+        ));
+    }
+    let phrases = |v: &Value| {
+        v.as_array().is_some_and(|all| {
+            all.len() <= MAX_TRIGGERS
+                && all.iter().all(|t| {
+                    t.as_str().is_some_and(|t| {
+                        plain_words(t).chars().count() >= 4
+                            && t.len() <= MAX_TRIGGER_BYTES
+                            && !t.chars().any(char::is_control)
+                    })
+                })
+        })
+    };
+    if props.get("triggers").is_some_and(|v| !phrases(v)) {
+        return Err(ValidationError(format!(
+            "lesson property triggers must be a list of up to {MAX_TRIGGERS} phrases of 4 characters to {MAX_TRIGGER_BYTES} bytes"
+        )));
+    }
+    let names = |v: &Value| {
+        v.as_array().is_some_and(|all| {
+            all.iter()
+                .all(|p| p.as_str().is_some_and(|p| !p.trim().is_empty()))
+        })
+    };
+    if props.get("projects").is_some_and(|v| !names(v)) {
+        return Err(ValidationError(
+            "lesson property projects must be a list of project names".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The projects a lesson is limited to; none means that it counts everywhere.
+pub fn lesson_projects(node: &Node) -> Vec<&str> {
+    node.properties
+        .get("projects")
+        .and_then(Value::as_array)
+        .map(|all| all.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+/// A text as its words in lower case with one space between them, so that spelling, punctuation and line
+/// breaks do not keep a phrase from being found.
+pub fn plain_words(text: &str) -> String {
+    let straight = text.replace(['’', '‘'], "'").to_lowercase();
+    straight
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The phrases by which a lesson is recognised in what the person writes. The curator chooses them.
+pub fn triggers(node: &Node) -> Vec<&str> {
+    if node.form != Form::Lesson {
+        return Vec::new();
+    }
+    node.properties
+        .get("triggers")
+        .and_then(Value::as_array)
+        .map(|all| all.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+/// How many letters of the text's words the lesson's triggers cover, 0 when none is in it: two
+/// phrases or a longer one say more than a short one. `said` is the text as `plain_words` gives it.
+pub fn triggered(node: &Node, said: &str) -> usize {
+    let said = format!(" {said} ");
+    triggers(node)
+        .iter()
+        .map(|t| plain_words(t))
+        .filter(|t| !t.is_empty() && said.contains(&format!(" {t} ")))
+        .map(|t| t.chars().count())
+        .sum()
+}
+
+/// What a lesson is found by besides its title and `desc`; empty for other forms.
+pub fn lesson_hints(node: &Node) -> String {
+    let mut parts = triggers(node);
+    if node.form == Form::Lesson {
+        parts.extend(node.properties.get("when").and_then(Value::as_str));
+    }
+    parts.join(". ")
+}
+
+/// Two spellings of a project's name are one project: `parcel-relay`, "Parcel Relay".
+pub fn same_project(a: &str, b: &str) -> bool {
+    let key = |text: &str| -> String {
+        text.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    key(a) == key(b)
+}
+
+/// Whether a session in `project` starts with this lesson.
+pub fn starts_with_lesson(node: &Node, project: Option<&str>) -> bool {
+    node.form == Form::Lesson
+        && node.status == NodeStatus::Active
+        && node.properties.get("start") == Some(&Value::Bool(true))
+        && lesson_counts_in(node, project)
+}
+
+/// Whether a lesson counts in `project`.
+pub fn lesson_counts_in(node: &Node, project: Option<&str>) -> bool {
+    let named = lesson_projects(node);
+    named.is_empty() || project.is_some_and(|p| named.iter().any(|n| same_project(n, p)))
+}
+
 /// The label rules: 1 to 10 characters (at most 40 bytes), after trimming; no control characters
 /// or line breaks; no credential. Labels are compared exactly (case-sensitive).
 pub fn validate_edge_label(label: &str) -> Result<String, ValidationError> {
@@ -613,7 +775,7 @@ pub fn normalize_edges(form: Form, specs: &[EdgeSpec]) -> Result<Vec<Edge>, Vali
     for spec in specs {
         if spec.dir != EdgeDir::Out {
             return Err(ValidationError(
-                "edges of a fact or claim must point out of it".into(),
+                "edges of a fact, claim or lesson must point out of it".into(),
             ));
         }
         if edges.iter().any(|e| e.to == spec.to) {
@@ -648,6 +810,7 @@ impl Draft {
         let desc = validate_desc(&self.desc)?;
         let edges = normalize_edges(self.form, &self.edges)?;
         validate_properties(&self.properties)?;
+        validate_lesson(self.form, &desc, &self.properties)?;
         Ok(ValidDraft {
             title,
             desc,
@@ -882,6 +1045,43 @@ mod tests {
 #[cfg(test)]
 mod edge_tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn triggers_are_a_short_list_of_short_phrases() {
+        let check = |t: Value| {
+            let props = BTreeMap::from([
+                ("when".to_string(), json!("w")),
+                ("aim".to_string(), json!("a")),
+                ("triggers".to_string(), t),
+            ]);
+            validate_lesson(Form::Lesson, "d", &props).is_ok()
+        };
+        assert!(check(json!(["why not you", "cek dulu"])));
+        assert!(check(json!([])));
+        assert!(!check(json!("why not you")), "a list, not a text");
+        assert!(!check(json!(["no!"])), "3 characters are too few");
+        assert!(!check(json!(["x".repeat(61)])), "61 bytes are too many");
+        assert!(!check(json!(["why\nnot you"])), "control character");
+        assert!(!check(json!(vec!["four words here"; 13])), "13 phrases");
+        assert!(!check(json!([7])), "a number is no phrase");
+    }
+
+    #[test]
+    fn a_phrase_is_found_as_whole_words() {
+        let mut n: Node = serde_json::from_value(json!({"id": 1, "form": "lesson", "title": "t",
+            "desc": "d", "properties": {"triggers": ["why not you"]}}))
+        .unwrap();
+        assert!(triggered(&n, &plain_words("Why NOT you?")) > 0);
+        assert!(triggered(&n, &plain_words("Why\nnot   you")) > 0);
+        assert_eq!(triggered(&n, &plain_words("why not your turn")), 0);
+        n.form = Form::Fact;
+        assert_eq!(
+            triggered(&n, &plain_words("why not you")),
+            0,
+            "facts have none"
+        );
+    }
 
     fn out(to: u64, label: &str) -> Edge {
         Edge {
@@ -1073,7 +1273,7 @@ mod edge_tests {
             };
             assert_eq!(
                 normalize_edges(Form::Fact, &[spec]).unwrap_err().0,
-                "edges of a fact or claim must point out of it"
+                "edges of a fact, claim or lesson must point out of it"
             );
         }
         assert_eq!(

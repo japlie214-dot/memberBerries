@@ -61,12 +61,12 @@ pub fn tool_list() -> Vec<Value> {
             "description":"The active topics (id, title), alphabetical, a page at a time (limit up to 200). A fact needs an active topic as parent.",
             "inputSchema":{"type":"object","properties":{"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}}),
         json!({"name":"recent_nodes",
-            "description":"The newest active nodes (id, form, title, age), optionally of one form (topic, fact or claim).",
-            "inputSchema":{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":100},"form":{"type":"string","enum":["topic","fact","claim"]}},"additionalProperties":false}}),
+            "description":"The newest active nodes (id, form, title, age), optionally of one form (topic, fact, claim or lesson).",
+            "inputSchema":{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":100},"form":{"type":"string","enum":["topic","fact","claim","lesson"]}},"additionalProperties":false}}),
         json!({"name":"propose",
-            "description":"Queue one proposal. It is only queued: a person (or memb's own rules) decides whether it applies. Actions: TOPIC_ADD {title, desc, properties} adds a topic when none fits; KNOWLEDGE_UPSERT {title, desc, parents:[topic ids]} adds a fact under existing topics; CLAIM_ADD {title, desc, parents:[fact ids]} adds a claim about existing facts; CLAIM_SUPERSEDE {old_id, title, desc, parents} replaces a claim with new evidence; UPDATE {id, patch:{title?, desc?, properties?, edges?}} edits a node; RETRACT {id, migrate_to_topic_id?} withdraws a node. Every proposal needs source_chunks: 1 to 16 chunk ids of this run that support it. Ids are integers. Write `desc` as one plain sentence that says the fact with its key value, and keep the structured values in `properties` too. `properties.projects` is an optional list of the projects the node is really about (not merely where it was said). A refusal comes back as an error that names the field and the rule: fix it and call again. If a node with the same title exists, you are told its id; add acknowledge_similar:[id] only when yours is really a different node. The same refusal names a topic a new fact mentions but is not listed under (add it to parents), and a fact it mostly restates (a detail of it is a CLAIM_ADD under it). To hang a fact under a topic you proposed in this run (or a claim under a fact you proposed), leave parents empty and name that proposal in after_proposals: it is attached when the proposals are applied in order.",
+            "description":"Queue one proposal. It is only queued: a person (or memb's own rules) decides whether it applies. Actions: TOPIC_ADD {title, desc, properties} adds a topic when none fits; KNOWLEDGE_UPSERT {title, desc, parents:[topic ids]} adds a fact under existing topics; CLAIM_ADD {title, desc, parents:[fact ids]} adds a claim about existing facts; CLAIM_SUPERSEDE {old_id, title, desc, parents} replaces a claim with new evidence; LESSON_ADD {title, desc, parents:[topic ids], properties:{when, aim, unless?, triggers?, projects?, start?}} adds how the person wants work done; UPDATE {id, patch:{title?, desc?, properties?, edges?}} edits a node; RETRACT {id, migrate_to_topic_id?} withdraws a node. Every proposal needs source_chunks: 1 to 16 chunk ids of this run that support it. Ids are integers. Write `desc` as one plain sentence that says the fact with its key value, and keep the structured values in `properties` too. `properties.projects` is an optional list of the projects the node is really about (not merely where it was said). A refusal comes back as an error that names the field and the rule: fix it and call again. If a node with the same title exists, you are told its id; add acknowledge_similar:[id] only when yours is really a different node. The same refusal names a topic a new fact mentions but is not listed under (add it to parents), and a fact it mostly restates (a detail of it is a CLAIM_ADD under it). To hang a fact under a topic you proposed in this run (or a claim under a fact you proposed), leave parents empty and name that proposal in after_proposals: it is attached when the proposals are applied in order.",
             "inputSchema":{"type":"object","properties":{
-                "action":{"type":"string","enum":["TOPIC_ADD","KNOWLEDGE_UPSERT","CLAIM_ADD","CLAIM_SUPERSEDE","UPDATE","RETRACT"]},
+                "action":{"type":"string","enum":["TOPIC_ADD","KNOWLEDGE_UPSERT","CLAIM_ADD","CLAIM_SUPERSEDE","LESSON_ADD","UPDATE","RETRACT"]},
                 "title":{"type":"string"},"desc":{"type":"string"},
                 "parents":{"type":"array","items":{"type":"integer","minimum":1}},
                 "old_id":{"type":"integer","minimum":1},"id":{"type":"integer","minimum":1},
@@ -159,6 +159,8 @@ struct Curator {
     spec: RunSpec,
     /// What the agent queued in this run, in order (withdrawn ones stay, marked).
     queued: Vec<Queued>,
+    /// The names with a version it was asked about: each is questioned once.
+    asked: Vec<String>,
 }
 
 struct Queued {
@@ -210,6 +212,24 @@ fn lead_words(title: &str) -> Vec<String> {
         .take(2)
         .map(str::to_owned)
         .collect()
+}
+
+/// The first name with a version in a text: a capitalised word and a number after it.
+fn versioned_name(text: &str) -> Option<String> {
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .collect();
+    words
+        .windows(2)
+        .find(|w| {
+            w[0].starts_with(char::is_uppercase)
+                && w[0].chars().count() >= 3
+                && w[1].starts_with(|c: char| c.is_ascii_digit())
+                && w[1].chars().all(|c| c.is_ascii_digit() || c == '.')
+                && (w[1].contains('.') || w[1].len() <= 2)
+        })
+        .map(|w| clip(&w.join(" "), 40))
 }
 
 /// Letters and digits only, in lowercase: "Kanban Board" and "kanbanBoard" are the same name.
@@ -467,10 +487,12 @@ impl Curator {
         }
         let form = match args.get("form") {
             None | Some(Value::Null) => None,
-            Some(Value::String(f)) if ["topic", "fact", "claim"].contains(&f.as_str()) => {
+            Some(Value::String(f))
+                if ["topic", "fact", "claim", "lesson"].contains(&f.as_str()) =>
+            {
                 Some(f.clone())
             }
-            Some(_) => return Err("form must be topic, fact or claim".into()),
+            Some(_) => return Err("form must be topic, fact, claim or lesson".into()),
         };
         let now = now_ms();
         let mut nodes: Vec<Node> = self
@@ -546,7 +568,7 @@ impl Curator {
                 Ok(())
             } else {
                 Err(format!(
-                    "after_proposals is for KNOWLEDGE_UPSERT, CLAIM_ADD and CLAIM_SUPERSEDE, not {action}"
+                    "after_proposals is for KNOWLEDGE_UPSERT, CLAIM_ADD, CLAIM_SUPERSEDE and LESSON_ADD, not {action}"
                 ))
             }
         };
@@ -587,6 +609,36 @@ impl Curator {
                     return Err(format!(
                         "node {} already has this title; UPDATE it, supersede it, or add acknowledge_similar:[{}] if yours is a different node",
                         n.id, n.id
+                    ));
+                }
+            }
+            Ok(())
+        };
+        // Two lessons with one trigger would both come up for the same words.
+        let own_triggers = |me: Option<u64>, props: Option<&BTreeMap<String, Value>>| {
+            let mine: Vec<String> = props
+                .and_then(|p| p.get("triggers"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.as_str().map(memb_core::plain_words))
+                .collect();
+            for n in nodes.values().filter(|n| {
+                n.status == NodeStatus::Active
+                    && Some(n.id) != me
+                    && !p.acknowledged.contains(&n.id)
+            }) {
+                let theirs = memb_core::triggers(n);
+                if let Some(t) = theirs
+                    .iter()
+                    .find(|t| mine.contains(&memb_core::plain_words(t)))
+                {
+                    return Err(format!(
+                        "lesson {} ({}) has the trigger \"{}\" already: UPDATE that lesson if yours says the same, otherwise choose words that tell the two apart, or add acknowledge_similar:[{}] if both should come up for them",
+                        n.id,
+                        clip(&n.title, 60),
+                        clip(t, 60),
+                        n.id
                     ));
                 }
             }
@@ -706,9 +758,21 @@ impl Curator {
                 waits("KNOWLEDGE_UPSERT")?;
                 parents(ps, Form::Fact)
             }
-            A::Update { id, .. } => {
+            A::LessonAdd {
+                title,
+                parents: ps,
+                properties,
+                ..
+            } => {
+                waits("TOPIC_ADD")?;
+                parents(ps, Form::Topic)?;
+                similar(Form::Lesson, title)?;
+                own_triggers(None, Some(properties))
+            }
+            A::Update { id, patch } => {
                 no_after("UPDATE")?;
-                need("id", *id, None)
+                need("id", *id, None)?;
+                own_triggers(Some(*id), patch.properties.as_ref())
             }
             A::Retract {
                 id,
@@ -737,6 +801,21 @@ impl Curator {
             ));
         }
         self.check_graph(&proposed)?;
+        if let memb_curator::CuratorAction::LessonAdd {
+            title,
+            desc,
+            properties,
+            ..
+        } = &proposed.action
+        {
+            let part = |k: &str| properties.get(k).and_then(Value::as_str).unwrap_or("");
+            let text = format!("{title}\n{desc}\n{}\n{}", part("when"), part("unless"));
+            if let Some(name) = versioned_name(&text).filter(|n| !self.asked.contains(n)) {
+                let why = format!("the lesson names {name}, which will be outdated one day: write what it stands for in title, desc, when and unless, so that the lesson still holds then; if the lesson really is about {name} itself, propose it again as it is");
+                self.asked.push(name);
+                return Err(why);
+            }
+        }
         let pairs: Vec<(String, String)> = proposed
             .source_chunks
             .iter()
@@ -1100,6 +1179,7 @@ pub fn serve() -> Result<(), String> {
         store,
         spec,
         queued: already,
+        asked: Vec::new(),
     };
     let mut state = (false, false);
     let mut input = io::stdin().lock();
@@ -1123,6 +1203,27 @@ pub fn serve() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_name_with_a_version_is_noticed_and_a_plain_number_is_not() {
+        use super::versioned_name;
+        assert_eq!(
+            versioned_name("start with Haiku 5.5, then").as_deref(),
+            Some("Haiku 5.5")
+        );
+        assert_eq!(
+            versioned_name("Use Python 3 here").as_deref(),
+            Some("Python 3")
+        );
+        for text in [
+            "wait 30 seconds",
+            "the smallest model",
+            "Since 2026 it is so",
+            "At 3 it ends",
+        ] {
+            assert_eq!(versioned_name(text), None, "{text}");
+        }
+    }
+
     #[test]
     fn a_page_of_conversation_always_arrives_whole_and_says_where_the_rest_begins() {
         use super::{fit_page, PAGE_BYTES};

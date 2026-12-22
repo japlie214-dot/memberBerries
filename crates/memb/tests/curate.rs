@@ -737,6 +737,36 @@ fn linked_chunks_form_one_packet_that_is_judged_only_once() {
 }
 
 #[test]
+fn a_lesson_waits_for_the_owner_unless_they_say_otherwise() {
+    for (allow, applied) in [(false, false), (true, true)] {
+        let dir = Dir::new(
+            &format!("lesson{allow}"),
+            &format!("auto_apply = true\nauto_apply_lessons = {allow}\n"),
+        );
+        let topic = dir.seed();
+        dir.reply(&json!([
+            {"action":"LESSON_ADD","title":"Test before saying it works","desc":"Run it once for real and show the output","parents":[topic],
+             "properties":{"when":"About to say that something works","aim":"Nothing broken is called done"},"source_chunks":[CHUNK]}
+        ]));
+        let out = dir.run(&["curate"], "");
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let summary = json_line(&out.stdout);
+        assert_eq!(summary["proposals"], json!([1]));
+        let lessons = |dir: &Dir| {
+            let nodes = dir.store().load_all_nodes().unwrap();
+            nodes.values().filter(|n| n.form.name() == "lesson").count()
+        };
+        assert_eq!(lessons(&dir) == 1, applied);
+        if !applied {
+            assert_eq!(summary["held_for_review"], 1);
+            let out = dir.run(&["proposals", "apply", "1"], "APPLY 1\n");
+            assert!(out.status.success(), "{}", text(&out.stderr));
+            assert_eq!(lessons(&dir), 1, "{}", text(&out.stdout));
+        }
+    }
+}
+
+#[test]
 fn auto_apply_applies_within_limits_and_every_edit_can_be_rolled_back_by_proposal() {
     let dir = Dir::new("auto", "auto_apply = true\nmax_auto_edits = 2\n");
     let topic = dir.seed();
