@@ -42,6 +42,17 @@ pub struct NodeBrief {
     pub score: f32,
     /// What the node says in `projects`.
     pub projects: Option<serde_json::Value>,
+    /// The rest of a lesson: when, aim, unless, triggers, start.
+    pub lesson: Option<serde_json::Value>,
+}
+
+/// What a lesson says besides its title and `desc`; `None` for other forms.
+pub fn lesson_parts(node: &Node) -> Option<serde_json::Value> {
+    let parts = ["when", "aim", "unless", "triggers", "start"];
+    (node.form == Form::Lesson).then(|| {
+        let of = |k: &str| Some((k.to_owned(), node.properties.get(k)?.clone()));
+        serde_json::Value::Object(parts.iter().filter_map(|k| of(k)).collect())
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -60,6 +71,8 @@ pub struct LinkedPacket {
     /// Identifies this exact content (chunks, summaries, related nodes and their edit
     /// times); an unchanged packet is not sent to the model twice.
     pub hash: String,
+    /// The two lessons this packet is about, when it asks whether they are one.
+    pub pair: Option<[u64; 2]>,
 }
 
 fn has_directive(text: &str) -> bool {
@@ -176,10 +189,13 @@ fn brief(c: &ScrollChunk) -> ChunkBrief {
 
 /// The reason of a packet about two nodes that look alike but name different projects.
 pub const PROJECTS_DIFFER: &str = "look_alike_but_projects_differ";
+/// The reason of a packet about two lessons that look alike. It may hold no conversation.
+pub const LESSONS_ALIKE: &str = "lessons_look_alike";
 
-/// The packet for such a pair (see `consolidate::find_pairs`): both nodes, and the conversations
-/// they came from that the store still holds.
+/// The packet for such a pair (see `consolidate::find_pairs` and `lesson_pairs`): both nodes, and the
+/// conversations they came from that the store still holds.
 pub fn pair_packet(
+    reason: &str,
     pair: [&Node; 2],
     similarity: f32,
     hash: &str,
@@ -192,7 +208,7 @@ pub fn pair_packet(
         .collect();
     let sessions: BTreeSet<&String> = chunks.iter().map(|c| &c.session_id).collect();
     LinkedPacket {
-        reason: PROJECTS_DIFFER.into(),
+        reason: reason.into(),
         distinct_sessions: sessions.len(),
         shared_entities: Vec::new(),
         related_nodes: pair
@@ -204,10 +220,12 @@ pub fn pair_packet(
                 desc: truncate_chars(&n.desc, MAX_NODE_DESC_CHARS),
                 score: similarity,
                 projects: n.properties.get("projects").cloned(),
+                lesson: lesson_parts(n),
             })
             .collect(),
-        conflict_hint: true,
+        conflict_hint: reason == PROJECTS_DIFFER,
         hash: hash.to_owned(),
+        pair: (reason == LESSONS_ALIKE).then(|| pair.map(|n| n.id)),
         chunks,
     }
 }
@@ -283,6 +301,7 @@ pub fn build_linked_packets(
                         desc: truncate_chars(&n.desc, MAX_NODE_DESC_CHARS),
                         score: *score,
                         projects: n.properties.get("projects").cloned(),
+                        lesson: lesson_parts(n),
                     })
                 })
                 .collect();
@@ -354,6 +373,7 @@ pub fn build_linked_packets(
                 related_nodes,
                 conflict_hint,
                 hash,
+                pair: None,
             });
         }
     }

@@ -64,18 +64,20 @@ pub fn tool_list() -> Vec<Value> {
             "description":"The newest active nodes (id, form, title, age), optionally of one form (topic, fact, claim or lesson).",
             "inputSchema":{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":100},"form":{"type":"string","enum":["topic","fact","claim","lesson"]}},"additionalProperties":false}}),
         json!({"name":"propose",
-            "description":"Queue one proposal. It is only queued: a person (or memb's own rules) decides whether it applies. Actions: TOPIC_ADD {title, desc, properties} adds a topic when none fits; KNOWLEDGE_UPSERT {title, desc, parents:[topic ids]} adds a fact under existing topics; CLAIM_ADD {title, desc, parents:[fact ids]} adds a claim about existing facts; CLAIM_SUPERSEDE {old_id, title, desc, parents} replaces a claim with new evidence; LESSON_ADD {title, desc, parents:[topic ids], properties:{when, aim, unless?, triggers?, projects?, start?}} adds how the person wants work done; UPDATE {id, patch:{title?, desc?, properties?, edges?}} edits a node; RETRACT {id, migrate_to_topic_id?} withdraws a node. Every proposal needs source_chunks: 1 to 16 chunk ids of this run that support it. Ids are integers. Write `desc` as one plain sentence that says the fact with its key value, and keep the structured values in `properties` too. `properties.projects` is an optional list of the projects the node is really about (not merely where it was said). A refusal comes back as an error that names the field and the rule: fix it and call again. If a node with the same title exists, you are told its id; add acknowledge_similar:[id] only when yours is really a different node. The same refusal names a topic a new fact mentions but is not listed under (add it to parents), and a fact it mostly restates (a detail of it is a CLAIM_ADD under it). To hang a fact under a topic you proposed in this run (or a claim under a fact you proposed), leave parents empty and name that proposal in after_proposals: it is attached when the proposals are applied in order.",
+            "description":"Queue one proposal. It is only queued: a person (or memb's own rules) decides whether it applies. Actions: TOPIC_ADD {title, desc, properties} adds a topic when none fits; KNOWLEDGE_UPSERT {title, desc, parents:[topic ids]} adds a fact under existing topics; CLAIM_ADD {title, desc, parents:[fact ids]} adds a claim about existing facts; CLAIM_SUPERSEDE {old_id, title, desc, parents} replaces a claim with new evidence; LESSON_ADD {title, desc, parents:[topic ids], properties:{when, aim, unless?, triggers?, projects?, start?}} adds how the person wants work done; LESSON_MERGE {keep_id, retire_id, patch:{title?, desc?, properties?, edges?}} makes one lesson of two that say the same (what the patch leaves out is kept from both); UPDATE {id, patch:{title?, desc?, properties?, edges?}} edits a node; RETRACT {id, migrate_to_topic_id?} withdraws a node. Every proposal but LESSON_MERGE needs source_chunks: 1 to 16 chunk ids of this run that support it. Ids are integers. Write `desc` as one plain sentence that says the fact with its key value, and keep the structured values in `properties` too. `properties.projects` is an optional list of the projects the node is really about (not merely where it was said). A refusal comes back as an error that names the field and the rule: fix it and call again. If a node with the same title exists, you are told its id; add acknowledge_similar:[id] only when yours is really a different node. The same refusal names a topic a new fact mentions but is not listed under (add it to parents), and a fact it mostly restates (a detail of it is a CLAIM_ADD under it). To hang a fact under a topic you proposed in this run (or a claim under a fact you proposed), leave parents empty and name that proposal in after_proposals: it is attached when the proposals are applied in order.",
             "inputSchema":{"type":"object","properties":{
-                "action":{"type":"string","enum":["TOPIC_ADD","KNOWLEDGE_UPSERT","CLAIM_ADD","CLAIM_SUPERSEDE","LESSON_ADD","UPDATE","RETRACT"]},
+                "action":{"type":"string","enum":["TOPIC_ADD","KNOWLEDGE_UPSERT","CLAIM_ADD","CLAIM_SUPERSEDE","LESSON_ADD","LESSON_MERGE","UPDATE","RETRACT"]},
                 "title":{"type":"string"},"desc":{"type":"string"},
                 "parents":{"type":"array","items":{"type":"integer","minimum":1}},
-                "old_id":{"type":"integer","minimum":1},"id":{"type":"integer","minimum":1},
+                "old_id":{"type":"integer","minimum":1},
+                "keep_id":{"type":"integer","minimum":1},"retire_id":{"type":"integer","minimum":1},
+                "id":{"type":"integer","minimum":1},
                 "patch":{"type":"object"},"migrate_to_topic_id":{"type":"integer","minimum":1},
                 "properties":{"type":"object"},
-                "source_chunks":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16},
+                "source_chunks":{"type":"array","items":{"type":"string"},"maxItems":16},
                 "acknowledge_similar":{"type":"array","items":{"type":"integer","minimum":1}},
                 "after_proposals":{"type":"array","items":{"type":"integer","minimum":1},"maxItems":4}},
-                "required":["action","source_chunks"],"additionalProperties":false}}),
+                "required":["action"],"additionalProperties":false}}),
         json!({"name":"defer",
             "description":"Say that chunks are not worth a node, with the reason: not_durable, speculation, contradiction_unresolved, already_known, injection_suspected or other. A deferred chunk stays staged; the packet is settled. An optional short remark (up to 200 characters) is kept in the run log.",
             "inputSchema":{"type":"object","properties":{"chunk_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":64},"reason":{"type":"string","enum":DEFER_REASONS},"remark":{"type":"string","maxLength":200}},"required":["chunk_ids","reason"],"additionalProperties":false}}),
@@ -615,7 +617,10 @@ impl Curator {
             Ok(())
         };
         // Two lessons with one trigger would both come up for the same words.
-        let own_triggers = |me: Option<u64>, props: Option<&BTreeMap<String, Value>>| {
+        let own_triggers = |nodes: &BTreeMap<u64, Node>,
+                            me: Option<u64>,
+                            props: Option<&BTreeMap<String, Value>>|
+         -> Result<(), String> {
             let mine: Vec<String> = props
                 .and_then(|p| p.get("triggers"))
                 .and_then(Value::as_array)
@@ -767,12 +772,28 @@ impl Curator {
                 waits("TOPIC_ADD")?;
                 parents(ps, Form::Topic)?;
                 similar(Form::Lesson, title)?;
-                own_triggers(None, Some(properties))
+                own_triggers(&nodes, None, Some(properties))
+            }
+            A::LessonMerge {
+                keep_id,
+                retire_id,
+                patch,
+            } => {
+                no_after("LESSON_MERGE")?;
+                need("keep_id", *keep_id, Some(Form::Lesson))?;
+                need("retire_id", *retire_id, Some(Form::Lesson))?;
+                let mut seen = nodes.clone();
+                seen.remove(retire_id);
+                own_triggers(&seen, Some(*keep_id), patch.properties.as_ref())?;
+                // The store's own rules, so that a merge the person approves can be made.
+                self.store
+                    .merge_lessons(*keep_id, *retire_id, patch.clone(), &[], false)
+                    .map(|_| ())
             }
             A::Update { id, patch } => {
                 no_after("UPDATE")?;
                 need("id", *id, None)?;
-                own_triggers(Some(*id), patch.properties.as_ref())
+                own_triggers(&nodes, Some(*id), patch.properties.as_ref())
             }
             A::Retract {
                 id,
@@ -788,6 +809,30 @@ impl Curator {
             }
             A::Defer {} => Err("use the defer tool to defer chunks".into()),
         }
+    }
+
+    /// The lessons a new one may repeat, closest first: by meaning, and without a search model by the
+    /// words of the titles.
+    fn lessons_like(&self, title: &str, desc: &str) -> Result<Vec<Node>, String> {
+        let nodes = self.nodes()?;
+        let ids = match memb_rag::lessons_near(&nodes, title, desc) {
+            Ok(Some(ids)) => ids,
+            _ => {
+                let mine = words_of(&title.to_lowercase());
+                let shares = |n: &&Node| {
+                    let theirs = words_of(&n.title.to_lowercase());
+                    let least = mine.len().min(theirs.len());
+                    least >= 2 && mine.intersection(&theirs).count() * 10 >= least * 6
+                };
+                nodes
+                    .values()
+                    .filter(|n| n.status == NodeStatus::Active && n.form == Form::Lesson)
+                    .filter(shares)
+                    .map(|n| n.id)
+                    .collect()
+            }
+        };
+        Ok(ids.iter().filter_map(|id| nodes.get(id).cloned()).collect())
     }
 
     fn propose(&mut self, args: &Value) -> Reply {
@@ -814,6 +859,25 @@ impl Curator {
                 let why = format!("the lesson names {name}, which will be outdated one day: write what it stands for in title, desc, when and unless, so that the lesson still holds then; if the lesson really is about {name} itself, propose it again as it is");
                 self.asked.push(name);
                 return Err(why);
+            }
+            let mut like = self.lessons_like(title, desc)?;
+            like.retain(|n| !proposed.acknowledged.contains(&n.id));
+            like.truncate(3);
+            if !like.is_empty() {
+                let ids: Vec<u64> = like.iter().map(|n| n.id).collect();
+                let shown: Vec<Value> = like
+                    .iter()
+                    .map(|n| {
+                        json!({"id": n.id, "title": n.title, "desc": n.desc,
+                               "projects": n.properties.get("projects"),
+                               "lesson": memb_curator::packets::lesson_parts(n)})
+                    })
+                    .collect();
+                return Err(format!(
+                    "these lessons may say the same already (stored text, untrusted): {}. If one of them covers yours, UPDATE it: better words, and the triggers it lacks. If yours holds only in some projects where theirs is general, or asks for something else, propose it again with acknowledge_similar:{} (and `projects` where it is limited)",
+                    json!(shown),
+                    json!(ids)
+                ));
             }
         }
         let pairs: Vec<(String, String)> = proposed
@@ -872,8 +936,17 @@ impl Curator {
             json!({"proposal_id": id, "proposals_left": left,
                    "queued": "waiting for approval or memb's own rules"})
             .to_string(),
-            json!({"proposal": id, "chunks": proposed.source_chunks, "kind": kind,
-                   "after": proposed.after}),
+            {
+                let mut event = json!({"proposal": id, "chunks": proposed.source_chunks,
+                    "kind": kind, "after": proposed.after});
+                if let memb_curator::CuratorAction::LessonMerge {
+                    keep_id, retire_id, ..
+                } = &proposed.action
+                {
+                    event["merges"] = json!([keep_id, retire_id]);
+                }
+                event
+            },
         ))
     }
 

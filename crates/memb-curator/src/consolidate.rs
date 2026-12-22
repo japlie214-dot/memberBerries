@@ -255,6 +255,76 @@ pub fn find_pairs(
     (plans, disputes)
 }
 
+/// Two lessons that look alike. Code cannot merge them: their situation, goal and triggers have to be
+/// written anew, so the curator reads both and the person decides.
+#[derive(Debug, Clone)]
+pub struct LessonPair {
+    pub ids: [u64; 2],
+    pub cosine: f32,
+    /// The conversations behind them; none when the person wrote both.
+    pub sources: Vec<(String, String)>,
+    /// Stable for this pair until one of the two changes.
+    pub hash: String,
+}
+
+/// Up to `max` pairs of active lessons, most similar first, that `wanted` lets through. Lessons the
+/// person wrote are compared too. A lesson appears in at most one pair.
+pub fn lesson_pairs(
+    nodes: &BTreeMap<u64, Node>,
+    vectors: &[(u64, QuantizedVec)],
+    max: usize,
+    wanted: &mut dyn FnMut(&LessonPair) -> bool,
+) -> Vec<LessonPair> {
+    let lessons: Vec<(&Node, &QuantizedVec)> = vectors
+        .iter()
+        .filter_map(|(id, v)| Some((nodes.get(id)?, v)))
+        .filter(|(n, _)| n.form == Form::Lesson && n.status == NodeStatus::Active)
+        .collect();
+    let lessons = &lessons[lessons.len().saturating_sub(MAX_SCAN)..];
+    let mut close: Vec<(f32, &Node, &Node)> = Vec::new();
+    for (i, (a, va)) in lessons.iter().enumerate() {
+        for (b, vb) in &lessons[i + 1..] {
+            let cosine = va.cosine(vb);
+            if cosine >= memb_core::LESSONS_ALIKE {
+                close.push((cosine, a, b));
+            }
+        }
+    }
+    close.sort_by(|x, y| {
+        y.0.total_cmp(&x.0)
+            .then((x.1.id, x.2.id).cmp(&(y.1.id, y.2.id)))
+    });
+    let mut used = BTreeSet::new();
+    let mut found = Vec::new();
+    for (cosine, a, b) in close {
+        if found.len() >= max {
+            break;
+        }
+        if used.contains(&a.id) || used.contains(&b.id) {
+            continue;
+        }
+        let mut sources = sources_of(a);
+        sources.extend(sources_of(b));
+        sources.sort();
+        sources.dedup();
+        let text = format!(
+            "lessons:{}:{}:{}:{}",
+            a.id, b.id, a.updated_at_ms, b.updated_at_ms
+        );
+        let pair = LessonPair {
+            ids: [a.id, b.id],
+            cosine,
+            sources,
+            hash: format!("{:x}", Sha256::digest(text)),
+        };
+        if wanted(&pair) {
+            used.extend(pair.ids);
+            found.push(pair);
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,6 +358,39 @@ mod tests {
             pocket: "memory".into(),
             form_version: 1,
         }
+    }
+
+    #[test]
+    fn lessons_that_look_alike_are_paired_whoever_wrote_them() {
+        let mut nodes: BTreeMap<u64, Node> = [
+            node(1, Form::Topic, vec![], false),
+            node(2, Form::Lesson, vec![1], false),
+            node(3, Form::Lesson, vec![1], true),
+            node(4, Form::Lesson, vec![1], false),
+            node(5, Form::Fact, vec![1], true),
+        ]
+        .into_iter()
+        .map(|n| (n.id, n))
+        .collect();
+        // 2 and 3 are 0.80 apart, too far for two facts; 4 is something else; 5 is no lesson.
+        let vectors = vec![
+            (2, unit(1.0, 0.0)),
+            (3, unit(0.8, 0.6)),
+            (4, unit(0.0, 1.0)),
+            (5, unit(1.0, 0.0)),
+        ];
+        assert!(find_merges(&nodes, &vectors, 5).is_empty());
+        let pairs = lesson_pairs(&nodes, &vectors, 5, &mut |_| true);
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].ids, [2, 3]);
+        assert_eq!(pairs[0].sources.len(), 1);
+        let judged = pairs[0].hash.clone();
+        let mut fresh = |p: &LessonPair| p.hash != judged;
+        assert!(lesson_pairs(&nodes, &vectors, 5, &mut fresh).is_empty());
+        nodes.get_mut(&2).unwrap().updated_at_ms += 1;
+        assert_eq!(lesson_pairs(&nodes, &vectors, 5, &mut fresh).len(), 1);
+        nodes.get_mut(&3).unwrap().status = NodeStatus::Retracted;
+        assert!(lesson_pairs(&nodes, &vectors, 5, &mut |_| true).is_empty());
     }
 
     fn unit(x: f32, y: f32) -> QuantizedVec {

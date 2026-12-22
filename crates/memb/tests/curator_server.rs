@@ -94,6 +94,7 @@ impl Run {
                 hash: "h1".into(),
                 chunk_ids: vec![CHUNK.into()],
                 view: json!({"packet": 1, "reason": "test", "chunks": [{"chunk_id": CHUNK, "summary": "- gate first"}]}),
+                pair: None,
             }],
         };
         let dir = root.join("curator-run");
@@ -438,6 +439,56 @@ fn a_lesson_is_asked_what_its_names_stand_for_and_shares_no_trigger() {
     let update = json!({"action": "UPDATE", "id": have, "patch": patch, "source_chunks": [CHUNK]});
     let (ok, err) = a.tool("propose", update);
     assert!(!err, "{ok}");
+}
+
+#[test]
+fn a_new_lesson_is_held_against_those_it_may_repeat_and_two_can_become_one() {
+    let run = Run::new("lesson_twins", 8, 600_000);
+    let store = Store::open(&run.root).unwrap();
+    let add = |title: &str, projects: Value| {
+        let have = json!({"title": title, "desc": "Run it once.", "form": "lesson",
+            "edges": [{"to": run.topic}],
+            "properties": {"when": "About to report", "aim": "No broken result", "projects": projects}});
+        store
+            .remember(serde_json::from_value(have).unwrap())
+            .unwrap()
+            .id
+    };
+    let first = add("Open the export before reporting", json!([]));
+    let second = add("Reread every request", json!(["pier"]));
+    drop(store);
+    let mut a = run.agent();
+    // Without a search model the words of the titles decide; the lesson is shown in full.
+    let mut lesson = json!({"action": "LESSON_ADD", "title": "Open every export before reporting it",
+        "desc": "Look at it.", "parents": [run.topic],
+        "properties": {"when": "Reporting an export", "aim": "It opens"}, "source_chunks": [CHUNK]});
+    let (msg, err) = a.tool("propose", lesson.clone());
+    assert!(err && msg.contains("may say the same"), "{msg}");
+    assert!(
+        msg.contains("No broken result") && !msg.contains("Reread"),
+        "{msg}"
+    );
+    lesson["acknowledge_similar"] = json!([first]);
+    let (ok, err) = a.tool("propose", lesson);
+    assert!(!err, "{ok}");
+    // The store's rules answer before the merge is queued, and nothing is changed by asking.
+    let merge = |patch: Value| json!({"action": "LESSON_MERGE", "keep_id": first, "retire_id": second, "patch": patch});
+    let (msg, err) = a.tool("propose", merge(json!({"desc": "Both"})));
+    assert!(err && msg.contains("different projects"), "{msg}");
+    let everywhere = json!({"desc": "Both", "properties": {"projects": null}});
+    let (ok, err) = a.tool("propose", merge(everywhere));
+    assert!(!err, "{ok}");
+    let mut wrong = merge(json!({}));
+    wrong["retire_id"] = json!(run.fact);
+    let (msg, err) = a.tool("propose", wrong);
+    assert!(err && msg.contains("must be a lesson"), "{msg}");
+    drop(a);
+    assert_eq!(
+        memb_curator::agentic::Outcome::read(&run.events()).merged,
+        [[first, second]]
+    );
+    let store = Store::open(&run.root).unwrap();
+    assert_eq!(store.inspect(first).unwrap().unwrap().desc, "Run it once.");
 }
 
 #[test]

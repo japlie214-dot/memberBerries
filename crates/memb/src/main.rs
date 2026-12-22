@@ -3298,7 +3298,13 @@ fn close_memories(store: &Store, node: &memb_core::Node, embedded: bool) -> Vec<
 fn with_close(mut result: Value, close: Vec<memb_core::Node>) -> Value {
     if !close.is_empty() {
         result["close_to"] = json!({
-            "nodes": close.iter().map(|n| json!({"id": n.id, "title": n.title, "desc": n.desc})).collect::<Vec<_>>(),
+            "nodes": close.iter().map(|n| {
+                let mut one = json!({"id": n.id, "title": n.title, "desc": n.desc});
+                if let Some(parts) = memb_curator::packets::lesson_parts(n) {
+                    one["lesson"] = parts;
+                }
+                one
+            }).collect::<Vec<_>>(),
             "advice": "saved, but these may say the same: if one does, update it with what is new and retract the node you just saved; if not, leave both",
         });
     }

@@ -38,6 +38,9 @@ pub struct RunPacket {
     pub hash: String,
     pub chunk_ids: Vec<String>,
     pub view: Value,
+    /// The two lessons it asks about; such a packet may have no chunk.
+    #[serde(default)]
+    pub pair: Option<[u64; 2]>,
 }
 
 /// What `memb curate` tells the curator server about one run. Written before the agent starts,
@@ -79,6 +82,7 @@ impl RunSpec {
                 hash: p.hash.clone(),
                 chunk_ids: ids,
                 view: packet_view(i + 1, p, projects),
+                pair: p.pair,
             });
         }
         Self {
@@ -130,11 +134,17 @@ fn packet_view(index: usize, p: &LinkedPacket, projects: &[String]) -> Value {
         "distinct_sessions": p.distinct_sessions,
         "conflict_hint": p.conflict_hint,
         "shared_entities": p.shared_entities.iter().map(|e| clean(e)).collect::<Vec<_>>(),
-        "related_nodes": p.related_nodes.iter().map(|r| json!({
-            "id": r.id, "form": r.form, "title": clean(&r.title),
-            "desc": clean(&r.desc), "similarity": (f64::from(r.score) * 100.0).round() / 100.0,
-            "projects": r.projects,
-        })).collect::<Vec<_>>(),
+        "related_nodes": p.related_nodes.iter().map(|r| {
+            let mut node = json!({
+                "id": r.id, "form": r.form, "title": clean(&r.title),
+                "desc": clean(&r.desc), "similarity": (f64::from(r.score) * 100.0).round() / 100.0,
+                "projects": r.projects,
+            });
+            if let Some(parts) = &r.lesson {
+                node["lesson"] = parts.clone();
+            }
+            node
+        }).collect::<Vec<_>>(),
         "chunks": p.chunks.iter().map(|c| json!({
             "chunk_id": c.chunk_id,
             "explicit_directive": c.explicit_directive,
@@ -188,6 +198,8 @@ pub struct Outcome {
     pub proposals: Vec<u64>,
     /// Chunk ids cited by those proposals.
     pub cited: BTreeSet<String>,
+    /// The lessons those proposals make one of, two by two.
+    pub merged: Vec<[u64; 2]>,
     /// Proposals the agent withdrew again.
     pub withdrawn: Vec<u64>,
     /// Chunk ids the agent judged not worth a node, with the reason it gave.
@@ -198,7 +210,7 @@ pub struct Outcome {
 impl Outcome {
     pub fn read(log: &str) -> Self {
         let mut o = Self::default();
-        let mut queued: Vec<(u64, Vec<String>)> = Vec::new();
+        let mut queued: Vec<(u64, Vec<String>, Option<[u64; 2]>)> = Vec::new();
         for line in log.lines() {
             let Ok(v) = serde_json::from_str::<Value>(line) else {
                 continue;
@@ -225,7 +237,8 @@ impl Outcome {
                             .flatten()
                             .filter_map(|c| c.as_str().map(str::to_owned))
                             .collect();
-                        queued.push((id, chunks));
+                        let pair = serde_json::from_value(v["merges"].clone()).ok();
+                        queued.push((id, chunks, pair));
                     }
                 }
                 "withdraw" => {
@@ -247,24 +260,28 @@ impl Outcome {
                 _ => {}
             }
         }
-        for (id, chunks) in queued {
+        for (id, chunks, pair) in queued {
             if o.withdrawn.contains(&id) {
                 continue;
             }
             o.proposals.push(id);
             o.cited.extend(chunks);
+            o.merged.extend(pair);
         }
         o
     }
 
     /// The packets of `spec` that got a terminal answer: a proposal or a deferral that names
-    /// one of their chunks, or the agent's own `finish` (everything left is judged not worth
+    /// one of their chunks, a merge of their two lessons, or the agent's own `finish` (everything left is judged not worth
     /// a node). The others were not looked at and go to the next model.
     pub fn resolved(&self, spec: &RunSpec) -> Vec<usize> {
         spec.packets
             .iter()
             .filter(|p| {
                 self.finished
+                    || p.pair.is_some_and(|[a, b]| {
+                        self.merged.contains(&[a, b]) || self.merged.contains(&[b, a])
+                    })
                     || p.chunk_ids
                         .iter()
                         .any(|c| self.cited.contains(c) || self.deferred.contains_key(c))
@@ -365,12 +382,14 @@ pub struct Proposed {
     pub after: Vec<u64>,
 }
 
-const PROPOSE_KEYS: [&str; 12] = [
+const PROPOSE_KEYS: [&str; 14] = [
     "action",
     "title",
     "desc",
     "parents",
     "old_id",
+    "keep_id",
+    "retire_id",
     "id",
     "patch",
     "migrate_to_topic_id",
@@ -405,16 +424,17 @@ pub fn parse_proposal(args: &Value, chunk_ok: impl Fn(&str) -> bool) -> Result<P
         "CLAIM_ADD",
         "CLAIM_SUPERSEDE",
         "LESSON_ADD",
+        "LESSON_MERGE",
         "UPDATE",
         "RETRACT",
     ]
     .contains(&action)
     {
         return Err(
-            "action must be TOPIC_ADD, KNOWLEDGE_UPSERT, CLAIM_ADD, CLAIM_SUPERSEDE, LESSON_ADD, UPDATE or RETRACT".into(),
+            "action must be TOPIC_ADD, KNOWLEDGE_UPSERT, CLAIM_ADD, CLAIM_SUPERSEDE, LESSON_ADD, LESSON_MERGE, UPDATE or RETRACT".into(),
         );
     }
-    for field in ["id", "old_id"] {
+    for field in ["id", "old_id", "keep_id", "retire_id"] {
         if let Some(v) = map.get(field) {
             if let Some(e) = id_error(field, v) {
                 return Err(e);
@@ -454,6 +474,9 @@ pub fn parse_proposal(args: &Value, chunk_ok: impl Fn(&str) -> bool) -> Result<P
                     .ok_or_else(|| "source_chunks must be a list of chunk id strings".to_string())
             })
             .collect::<Result<Vec<_>, _>>()?,
+        // The two lessons are the evidence: the person may have written both.
+        None if action == "LESSON_MERGE" => Vec::new(),
+        Some(Value::Array(a)) if a.is_empty() && action == "LESSON_MERGE" => Vec::new(),
         _ => return Err("source_chunks must list 1 to 16 chunk ids from this run".into()),
     };
     if sources.iter().any(|c| !chunk_ok(c)) {
@@ -564,6 +587,7 @@ Guidelines (use your judgment; the method is yours):\n\
 - A lesson (LESSON_ADD, under the topic it belongs to) says what to do in a situation, so that the person need not say it again. Only the person's own words make one: a correction, a repetition (\"again\", \"I already told you\") or a standing wish about how the agent works, never the agent's opinion, a tool's output or a web page. Do not copy the words. Think: what did they literally ask, what did it cost them, which goal lies behind it that would still hold with other tools, models, projects and names, and when would following the words blindly work against that goal? `desc`: what to do. Then read it as if next year's tools and models had replaced today's: wherever it names one, write what that one stands for instead (\"the fastest printer there is\", not \"the X200\"), unless the lesson is about that very thing. The same goes for `when` and `unless`. `properties.when`: the situation, recognisable BEFORE the mistake. `properties.aim`: the goal. `properties.unless`: when it does not apply. `properties.triggers`: up to 12 phrases of 2 to 5 words by which it is found in what the person writes, in their own language: the words they would use the next time it is broken, such as the complaint or question they made, not the rule itself and not a whole sentence. Take their words from the chunks and cut them to the part that would come again; leave out names of models, versions, files and other things that age. A phrase that also turns up in ordinary requests and questions (\"is it done\", \"fix the export\") is no trigger, and no two lessons share one. A lesson that was broken without a trigger being hit gets the words the person used, by an UPDATE with the whole list. Search with form lesson first: the same lesson corrected again is an UPDATE of its words, for it did not work as it stands, not a second one. A new feature wish, a next step or a bug in a product is no lesson.\n\
 - `properties.start` true on a lesson puts it among the at most {most} a session starts with; a lesson with `projects` takes a place only there. Give the places to what most likely prevents a correction in ordinary work: corrected on several days, in several projects or often in that one. A lesson nobody had to repeat lately is working: move it out only for a stronger one, by an UPDATE of each.\n\
 - A packet with the reason look_alike_but_projects_differ holds two nodes that say nearly the same. Read their chunks. If they are one thing: UPDATE the one you keep (with `patch.parents` and `patch.properties.projects` as they are true now: where the conversations disagree the latest one counts, where both still hold name both) and RETRACT the other. If they are two things, or you cannot tell, leave both and defer.\n\
+- A packet with the reason lessons_look_alike holds two lessons that may be one (`lesson` has their when, aim, unless and triggers); it may have no chunks. Ask of each: would an agent that follows this one, in its spirit, also do what the other asks? If that holds for one of them, they are one lesson: a different example, kind of file or wording, or a narrower case of the same goal, does not make two, and a detail worth keeping goes into the merged text. They are two when they ask for different or opposite behaviour, serve different goals, or one is a rule for one project beside the general one; then, or when you cannot tell, leave both, and defer the packet's chunks if it has any. For one lesson, LESSON_MERGE {{keep_id, retire_id, patch}}: keep the one that says the goal best and write in the patch what the merged lesson should say, in at most 500 bytes of `desc`, with `when`, `aim` and `unless` that still cover both, and only the triggers worth keeping. Nothing that either lesson asks for may get lost. The same action joins two lessons you notice yourself. Every merge waits for the person.\n\
 - A message that begins with \"[The agent's summary of the conversation so far\" is the agent's own retelling. Use it to understand what was tried, what failed and what was decided; it can be wrong, and each one repeats the one before. Where the person's own words differ, theirs count, and a repetition is not new evidence.\n\
 - propose queues one proposal (up to {max_proposals} in this run). A fact can hang under a topic you proposed in this run, and a claim under a fact you proposed, by naming it in after_proposals and leaving parents empty. A refusal comes back as an error that names the field: read it and call again. review shows what you queued and what is still unanswered; withdraw takes one of yours back.\n\
 - defer chunks that will not matter in two weeks, with the reason and, if useful, a short remark. Call finish when every chunk has an answer.\n\
@@ -695,18 +719,47 @@ mod tests {
                     hash: "a".into(),
                     chunk_ids: vec!["c1".into()],
                     view: json!({}),
+                    pair: None,
                 },
                 RunPacket {
                     index: 2,
                     hash: "b".into(),
                     chunk_ids: vec!["c9".into()],
                     view: json!({}),
+                    pair: None,
                 },
             ],
         };
         assert_eq!(o.resolved(&spec), [1]);
         let done = Outcome::read(&event_line(9, "finish", &Ok(json!({}))));
         assert_eq!(done.resolved(&spec), [1, 2]);
+        // Two lessons without a conversation are settled by their merge, unless it is withdrawn.
+        let mut pair = spec.clone();
+        pair.packets[1].chunk_ids.clear();
+        pair.packets[1].pair = Some([4, 7]);
+        let made = json!({"proposal": 3, "chunks": [], "merges": [7, 4]});
+        let merge = event_line(1, "propose", &Ok(made));
+        assert_eq!(Outcome::read(&merge).resolved(&pair), [2]);
+        let back = event_line(2, "withdraw", &Ok(json!({"withdrawn": [3]})));
+        let undone = Outcome::read(&format!("{merge}\n{back}"));
+        assert!(undone.resolved(&pair).is_empty());
+    }
+
+    #[test]
+    fn a_merge_of_lessons_needs_no_chunk_but_two_ids() {
+        let merge = |v: Value| {
+            let mut a = json!({"action":"LESSON_MERGE","keep_id":4,"retire_id":7,"patch":{}});
+            a.as_object_mut()
+                .unwrap()
+                .extend(v.as_object().unwrap().clone());
+            call(a)
+        };
+        assert!(merge(json!({})).unwrap().source_chunks.is_empty());
+        assert!(merge(json!({"source_chunks": ["c1"]})).is_ok());
+        assert!(merge(json!({"source_chunks": ["c7"]})).is_err());
+        let e = merge(json!({"retire_id": "7"})).unwrap_err();
+        assert!(e.starts_with("retire_id must be an integer"), "{e}");
+        assert!(merge(json!({"title": "t"})).is_err());
     }
 
     #[test]

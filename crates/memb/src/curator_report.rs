@@ -243,7 +243,7 @@ pub fn render(records: &[Value], proposals: &[StoredProposal], since_ms: u64, no
         .filter(|p| {
             matches!(
                 p.action["action"].as_str(),
-                Some("UPDATE" | "RETRACT" | "CLAIM_SUPERSEDE")
+                Some("UPDATE" | "RETRACT" | "CLAIM_SUPERSEDE" | "LESSON_MERGE")
             )
         })
         .map(|p| {

@@ -680,6 +680,21 @@ pub fn lesson_hints(node: &Node) -> String {
     parts.join(". ")
 }
 
+/// Two lessons whose meanings are at least this close may be one. Measured with EmbeddingGemma on
+/// `scripts/battle-curator/lesson_groups.json` (example `lesson_probe`): of 18 pairs that say the same
+/// 9 are this close, of 307 others none. Facts need 0.88: lessons are short and reworded more freely.
+pub const LESSONS_ALIKE: f32 = 0.79;
+/// A new lesson this close to another is questioned once. Lower, for the answer costs little: 13 of the
+/// 18 pairs, and 22 of the 307 others.
+pub const LESSON_NEAR: f32 = 0.74;
+
+/// Whether two lessons are limited to the same projects, however they are spelt.
+pub fn same_projects(a: &Node, b: &Node) -> bool {
+    let (a, b) = (lesson_projects(a), lesson_projects(b));
+    let within = |x: &[&str], y: &[&str]| x.iter().all(|p| y.iter().any(|q| same_project(p, q)));
+    within(&a, &b) && within(&b, &a)
+}
+
 /// Two spellings of a project's name are one project: `parcel-relay`, "Parcel Relay".
 pub fn same_project(a: &str, b: &str) -> bool {
     let key = |text: &str| -> String {

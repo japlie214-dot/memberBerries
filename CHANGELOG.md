@@ -5,6 +5,16 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.59.0 (2026-12-22)
+
+Two lessons that say the same become one, and only when you agree.
+
+- **A new lesson is held against those you have.** When the curator is about to add a lesson close to an existing one, memb shows it that lesson in full. It then improves the existing one, or says why both are needed: one counts in a single project only, or they ask for different things.
+- **Lessons you have already are compared too**, also those you wrote yourself. The curator reads up to 3 close pairs per run and says whether they are one. A pair it judged is not asked about again until one of the two changes or the record expires.
+- **One approval per merge.** The new proposal `LESSON_MERGE` improves one lesson and withdraws the other in a single step. Topics, triggers, a start place and the sources of both are kept unless the proposal says otherwise. It waits for you in `memb proposals`, also with `curator.auto_apply_lessons = true`, and `memb proposals rollback <id>` undoes both halves together.
+- **An agent that saves a lesson for you** is told about a close one, with its `when`, `aim` and triggers.
+- Lessons are compared with a limit of their own (0.79). With the one for facts (0.88), none of 18 pairs of reworded lessons was found; now 9 are, and none of 307 other pairs. A new lesson is questioned from 0.74.
+
 ## 0.58.0 (2026-12-21)
 
 memb learns how you want work done, not only what is true.

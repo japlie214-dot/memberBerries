@@ -1070,7 +1070,7 @@ fn clip_name(name: &str) -> String {
 /// One short reason why an item of the model's reply is not an action memb can read. Built
 /// from fixed sentences and, at most, a clipped field name: model text is never repeated.
 pub(crate) fn why_not_an_action(object: &serde_json::Map<String, Value>) -> String {
-    const ACTIONS: [(&str, &[&str], &[&str]); 7] = [
+    const ACTIONS: [(&str, &[&str], &[&str]); 8] = [
         (
             "TOPIC_ADD",
             &["title", "desc"],
@@ -1096,6 +1096,11 @@ pub(crate) fn why_not_an_action(object: &serde_json::Map<String, Value>) -> Stri
             &["title", "desc", "parents", "properties"],
             &["title", "desc", "parents", "properties"],
         ),
+        (
+            "LESSON_MERGE",
+            &["keep_id", "retire_id", "patch"],
+            &["keep_id", "retire_id", "patch"],
+        ),
         ("UPDATE", &["id", "patch"], &["id", "patch"]),
         (
             "RETRACT",
@@ -1116,7 +1121,7 @@ pub(crate) fn why_not_an_action(object: &serde_json::Map<String, Value>) -> Stri
         Value::String(_) => Some(format!("{field} is a string, not a number")),
         _ => Some(format!("{field} is not a number")),
     };
-    for field in ["id", "old_id"] {
+    for field in ["id", "old_id", "keep_id", "retire_id"] {
         if let Some(problem) = object.get(field).and_then(|v| id_problem(field, v)) {
             return problem;
         }

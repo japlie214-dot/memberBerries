@@ -655,7 +655,8 @@ fn known_projects(store: &Store) -> Result<Vec<String>, String> {
 }
 
 /// Packets for nodes that look like duplicates but name different projects: code cannot tell which
-/// is right now, so the curator gets both with the conversations they came from.
+/// is right now, so the curator gets both with the conversations they came from. And packets for
+/// lessons that look alike.
 fn disputed_packets(
     store: &Store,
     now: u64,
@@ -664,7 +665,41 @@ fn disputed_packets(
     let Some((_, vectors)) = memb_rag::node_vectors(store)? else {
         return Ok(Vec::new());
     };
-    disputes_of(store, &vectors, now, ttl)
+    let mut made = disputes_of(store, &vectors, now, ttl)?;
+    made.extend(alike_lessons(store, &vectors, now, ttl)?);
+    Ok(made)
+}
+
+/// Pairs of lessons that may say the same, each judged once until one of the two changes. The person
+/// may have written both, so a pair without a conversation is asked about too.
+fn alike_lessons(
+    store: &Store,
+    vectors: &[(u64, memb_embed::QuantizedVec)],
+    now: u64,
+    ttl: u64,
+) -> Result<Vec<packets::LinkedPacket>, String> {
+    use memb_curator::consolidate::{lesson_pairs, LessonPair};
+    let nodes = store.load_all_nodes()?;
+    let mut fresh =
+        |p: &LessonPair| store.with_db(|db| links::hash_seen(db, &p.hash, now, ttl)) == Ok(false);
+    let mut made = Vec::new();
+    for p in lesson_pairs(&nodes, vectors, MAX_MERGES_PER_RUN, &mut fresh) {
+        let [Some(a), Some(b)] = p.ids.map(|id| nodes.get(&id)) else {
+            continue;
+        };
+        let ids: Vec<String> = p.sources.iter().map(|(_, chunk)| chunk.clone()).collect();
+        let mut chunks = store.with_db(|db| memb_scroll::chunks_by_id(db, &ids))?;
+        chunks.sort_by_key(|c| std::cmp::Reverse(c.created_at_ms));
+        let why = packets::LESSONS_ALIKE;
+        made.push(packets::pair_packet(
+            why,
+            [a, b],
+            p.cosine,
+            &p.hash,
+            &chunks,
+        ));
+    }
+    Ok(made)
 }
 
 fn disputes_of(
@@ -697,7 +732,13 @@ fn disputes_of(
         let mut chunks = said(&d)?;
         // The latest first: they say what is true now.
         chunks.sort_by_key(|c| std::cmp::Reverse(c.created_at_ms));
-        made.push(packets::pair_packet([a, b], d.cosine, &d.hash, &chunks));
+        made.push(packets::pair_packet(
+            packets::PROJECTS_DIFFER,
+            [a, b],
+            d.cosine,
+            &d.hash,
+            &chunks,
+        ));
     }
     Ok(made)
 }
@@ -960,7 +1001,13 @@ pub fn run_curate(
         summary.proposals.extend(pass.proposals.iter().copied());
         cited.extend(pass.cited.iter().cloned());
         judged.extend(pass.settled.iter().cloned());
-        text_packets = pass.unsettled.iter().map(|&i| sent[i]).collect();
+        // The text protocol knows no merge: two lessons wait for an agent.
+        text_packets = pass
+            .unsettled
+            .iter()
+            .map(|&i| sent[i])
+            .filter(|p| p.pair.is_none())
+            .collect();
         if !pass.deferred.is_empty() {
             let _ = writeln!(
                 notice,
@@ -1150,6 +1197,7 @@ fn revision_ops(action: &CuratorAction) -> &'static [&'static str] {
         | CuratorAction::ClaimAdd { .. }
         | CuratorAction::LessonAdd { .. } => &["remember"],
         CuratorAction::ClaimSupersede { .. } => &["supersede_old", "supersede_new"],
+        CuratorAction::LessonMerge { .. } => &["update", "retract"],
         CuratorAction::Update { .. } => &["update"],
         CuratorAction::Retract { .. } => &["retract"],
     }
@@ -1192,6 +1240,9 @@ fn apply_recorded(
 /// True when the action would change more than one node or remove a whole subtree; those
 /// are never applied automatically.
 fn is_cascade(store: &Store, action: &CuratorAction) -> Result<bool, String> {
+    if matches!(action, CuratorAction::LessonMerge { .. }) {
+        return Ok(true);
+    }
     let CuratorAction::Retract { id, .. } = action else {
         return Ok(false);
     };
@@ -1214,7 +1265,7 @@ fn is_cascade(store: &Store, action: &CuratorAction) -> Result<bool, String> {
 /// True when the action adds, changes or removes a lesson.
 fn is_about_a_lesson(store: &Store, action: &CuratorAction) -> Result<bool, String> {
     let id = match action {
-        CuratorAction::LessonAdd { .. } => return Ok(true),
+        CuratorAction::LessonAdd { .. } | CuratorAction::LessonMerge { .. } => return Ok(true),
         CuratorAction::Update { id, .. } | CuratorAction::Retract { id, .. } => *id,
         _ => return Ok(false),
     };
@@ -2207,6 +2258,62 @@ mod tests {
             .unwrap();
         let again = disputes_of(&store, &vectors, 5, DAY_MS).unwrap();
         assert!(again.is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn lessons_that_look_alike_reach_the_curator_and_a_merge_waits_for_the_person() {
+        let (store, root) = temp_store("lessons");
+        let add = |form: &str, title: &str, edges: Value, props: Value| {
+            let draft = json!({"title": title, "desc": "d", "form": form, "edges": edges, "properties": props});
+            store
+                .remember(serde_json::from_value(draft).unwrap())
+                .unwrap()
+                .id
+        };
+        let topic = add("topic", "Work", json!([]), json!({}));
+        let under = json!([{"to": topic}]);
+        let props = |t: &str| json!({"when": "w", "aim": "a", "triggers": [t]});
+        let a = add("lesson", "Try it", under.clone(), props("it broke"));
+        let b = add("lesson", "Open it first", under, props("you said so"));
+        let vectors = [(a, unit(1.0, 0.0)), (b, unit(0.8, 0.6))];
+        let found = alike_lessons(&store, &vectors, 5, DAY_MS).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].pair, Some([a, b]));
+        assert!(found[0].chunks.is_empty(), "the person wrote both");
+        let parts = found[0].related_nodes[1].lesson.as_ref().unwrap();
+        assert_eq!(parts["triggers"], json!(["you said so"]));
+        let judged = vec![found[0].hash.clone()];
+        store
+            .with_db(|db| links::record_hashes(db, &judged, 5, DAY_MS))
+            .unwrap();
+        assert!(alike_lessons(&store, &vectors, 5, DAY_MS)
+            .unwrap()
+            .is_empty());
+        // Held even when lessons are applied without asking; applied and undone as one.
+        let action = json!({"action": "LESSON_MERGE", "keep_id": a, "retire_id": b, "patch": {"desc": "both"}});
+        let id = store
+            .with_db(|db| ledger::add(db, 5, action.clone(), Vec::new()))
+            .unwrap();
+        let mut cfg = Config::default();
+        cfg.curator.auto_apply = true;
+        cfg.curator.auto_apply_lessons = true;
+        let (applied, held) = auto_apply(&store, &cfg, &[id], 6, &mut Vec::new()).unwrap();
+        assert_eq!((applied.len(), held), (0, 1));
+        let state = |id| store.inspect(id).unwrap().unwrap();
+        let mut out = Vec::new();
+        let mut yes = format!("APPLY {id}\n").into_bytes();
+        apply_interactive(&store, &cfg, id, 7, &mut &yes[..], &mut out).unwrap();
+        assert_eq!(state(a).desc, "both");
+        assert_eq!(
+            state(a).properties["triggers"],
+            json!(["it broke", "you said so"])
+        );
+        assert_eq!(state(b).status, memb_core::NodeStatus::Retracted);
+        yes = format!("ROLLBACK {id}\n").into_bytes();
+        assert!(rollback_interactive(&store, id, 8, &mut &yes[..], &mut out).unwrap());
+        assert_eq!(state(a).desc, "d");
+        assert_eq!(state(b).status, memb_core::NodeStatus::Active);
         let _ = std::fs::remove_dir_all(root);
     }
 

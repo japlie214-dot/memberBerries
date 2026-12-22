@@ -805,32 +805,7 @@ impl Store {
             return Err(format!("cannot update non-active node {id}"));
         }
 
-        let mut after = before.clone();
-        if let Some(t) = patch.title {
-            after.title = validate_title(&t).map_err(|e| e.to_string())?;
-        }
-        if let Some(d) = patch.desc {
-            after.desc = validate_desc(&d).map_err(|e| e.to_string())?;
-        }
-        if let Some(specs) = patch.edges {
-            let valid = normalize_edges(after.form, &specs).map_err(|e| e.to_string())?;
-            Self::verify_edge_targets(&existing, after.form, &valid)?;
-            after.edges = valid;
-        }
-        if let Some(pmap) = patch.properties {
-            for (k, v) in pmap {
-                if v.is_null() {
-                    after.properties.remove(&k);
-                } else {
-                    after.properties.insert(k, v);
-                }
-            }
-            validate_properties(&after.properties).map_err(|e| e.to_string())?;
-        }
-        memb_core::validate_lesson(after.form, &after.desc, &after.properties)
-            .map_err(|e| e.to_string())?;
-        Self::verify_start_place(&existing, Some(id), after.form, &after.properties)?;
-        after.updated_at_ms = now_ms();
+        let after = Self::patched(&existing, &before, patch)?;
 
         let w = db.begin_write().map_err(|e| e.to_string())?;
         {
@@ -859,6 +834,160 @@ impl Store {
         }
         w.commit().map_err(|e| e.to_string())?;
         Ok(after)
+    }
+
+    /// `before` with the patch, checked against the graph `all`.
+    fn patched(all: &BTreeMap<u64, Node>, before: &Node, patch: NodePatch) -> Result<Node, String> {
+        let mut after = before.clone();
+        if let Some(t) = patch.title {
+            after.title = validate_title(&t).map_err(|e| e.to_string())?;
+        }
+        if let Some(d) = patch.desc {
+            after.desc = validate_desc(&d).map_err(|e| e.to_string())?;
+        }
+        if let Some(specs) = patch.edges {
+            let valid = normalize_edges(after.form, &specs).map_err(|e| e.to_string())?;
+            Self::verify_edge_targets(all, after.form, &valid)?;
+            after.edges = valid;
+        }
+        if let Some(pmap) = patch.properties {
+            for (k, v) in pmap {
+                if v.is_null() {
+                    after.properties.remove(&k);
+                } else {
+                    after.properties.insert(k, v);
+                }
+            }
+            validate_properties(&after.properties).map_err(|e| e.to_string())?;
+        }
+        memb_core::validate_lesson(after.form, &after.desc, &after.properties)
+            .map_err(|e| e.to_string())?;
+        Self::verify_start_place(all, Some(before.id), after.form, &after.properties)?;
+        after.updated_at_ms = now_ms();
+        Ok(after)
+    }
+
+    /// Makes one lesson of two in one write: `keep` gets the patch and `retire` is withdrawn. What the
+    /// patch leaves out is kept from both: the topics, the triggers (the kept lesson's first, as many
+    /// as fit), a start place if either had one, and the sources. With `commit` false it only says
+    /// whether it could be done. Undone by rolling its two revisions back together.
+    pub fn merge_lessons(
+        &self,
+        keep: u64,
+        retire: u64,
+        patch: NodePatch,
+        sources: &[Value],
+        commit: bool,
+    ) -> Result<Node, String> {
+        let _lock = acquire_os_lock(&self.root)?;
+        let db = self.open_db()?;
+        self.check_pocket_write(&db, None)?;
+        let mut all = Self::load_all_nodes_locked(&db)?;
+        let lesson = |id: u64| {
+            all.get(&id)
+                .filter(|n| {
+                    n.status == NodeStatus::Active && n.form == Form::Lesson && keep != retire
+                })
+                .cloned()
+                .ok_or("a merge needs two different active lessons")
+        };
+        let (kept, old) = (lesson(keep)?, lesson(retire)?);
+        let mut patch = patch;
+        let mut props = patch.properties.take().unwrap_or_default();
+        if !props.contains_key("projects") && !memb_core::same_projects(&kept, &old) {
+            return Err("the two lessons count in different projects: say in patch.properties.projects where the merged one counts, null for everywhere".into());
+        }
+        let list = |n: &Node, key: &str| -> Vec<Value> {
+            let found = n.properties.get(key).and_then(Value::as_array);
+            found.cloned().unwrap_or_default()
+        };
+        if !props.contains_key("start") {
+            let starts = |n: &Node| n.properties.get("start") == Some(&Value::Bool(true));
+            if starts(&kept) || starts(&old) {
+                props.insert("start".into(), Value::Bool(true));
+            }
+        }
+        if !props.contains_key("triggers") {
+            let mut said = std::collections::BTreeSet::new();
+            let mut both = memb_core::triggers(&kept);
+            both.extend(memb_core::triggers(&old));
+            both.retain(|t| said.insert(memb_core::plain_words(t)));
+            both.truncate(memb_core::MAX_TRIGGERS);
+            if !both.is_empty() {
+                props.insert("triggers".into(), serde_json::json!(both));
+            }
+        }
+        let mut from = list(&kept, "merged_from");
+        from.extend(list(&old, "merged_from"));
+        from.push(serde_json::json!(retire));
+        let mut cited = list(&kept, "source_chunks");
+        cited.extend(list(&old, "source_chunks"));
+        cited.extend(sources.iter().cloned());
+        for (key, values) in [("merged_from", from), ("source_chunks", cited)] {
+            let mut once: Vec<Value> = Vec::new();
+            for v in values {
+                if !once.contains(&v) {
+                    once.push(v);
+                }
+            }
+            if !once.is_empty() {
+                props.insert(key.into(), Value::Array(once));
+            }
+        }
+        patch.properties = Some(props);
+        if patch.edges.is_none() {
+            let mut edges = kept.edges.clone();
+            for e in &old.edges {
+                if !edges.iter().any(|k| k.to == e.to) {
+                    edges.push(e.clone());
+                }
+            }
+            edges.truncate(8);
+            let spec = |e: &memb_core::Edge| EdgeSpec {
+                to: e.to,
+                label: Some(e.label.clone()),
+                dir: e.dir,
+            };
+            patch.edges = Some(edges.iter().map(spec).collect());
+        }
+        let mut gone = old.clone();
+        gone.status = NodeStatus::Retracted;
+        // Its start place is free for the merged one.
+        all.insert(retire, gone.clone());
+        let merged = Self::patched(&all, &kept, patch)?;
+        gone.updated_at_ms = merged.updated_at_ms;
+        if !commit {
+            return Ok(merged);
+        }
+        let w = db.begin_write().map_err(|e| e.to_string())?;
+        {
+            let mut nodes = w.open_table(NODES_TABLE).map_err(|e| e.to_string())?;
+            let mut meta = w.open_table(META_TABLE).map_err(|e| e.to_string())?;
+            let mut revs = w.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
+            for (op, before, after) in [("update", kept, merged.clone()), ("retract", old, gone)] {
+                let rev_id = Self::next_counter(&mut meta, "next_rev")?;
+                if revs.get(rev_id).map_err(|e| e.to_string())?.is_some() {
+                    return Err("revision counter collision".into());
+                }
+                let bytes = stored_node(&after).map_err(|e| e.to_string())?;
+                nodes
+                    .insert(after.id, bytes.as_slice())
+                    .map_err(|e| e.to_string())?;
+                let rev = stored_rev(&Revision {
+                    rev_id,
+                    ts_ms: after.updated_at_ms,
+                    op: op.into(),
+                    node_id: after.id,
+                    before: Some(before),
+                    after: Some(after),
+                })
+                .map_err(|e| e.to_string())?;
+                revs.insert(rev_id, rev.as_slice())
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        w.commit().map_err(|e| e.to_string())?;
+        Ok(merged)
     }
 
     /// Keeps the newest `keep` revisions of every node (at least one) and removes the older ones,
@@ -4071,6 +4200,38 @@ mod edge_store_tests {
                 .rollback_revisions(&[withdrawal])
                 .map(|mut n| n.remove(0)),
         );
+        // Two become one in one step: the start place, topics and triggers of both, and an undo.
+        let two = store.remember(lesson("Two", false, &[])).unwrap().id;
+        let mut words = patch(json!({"triggers": ["you said so", "try it"]}));
+        words.edges = Some(vec![EdgeSpec::to(other)]);
+        store.update(two, words).unwrap();
+        let own = json!({"triggers": ["Try it!", "it broke"]});
+        store.update(waiting, patch(own)).unwrap();
+        let merge = |p: Value, commit| store.merge_lessons(two, waiting, patch(p), &[], commit);
+        assert!(merge(json!({}), true)
+            .unwrap_err()
+            .contains("different projects"));
+        let mark = last();
+        let seen = merge(json!({"projects": ["pier"]}), false).unwrap();
+        assert_eq!(last(), mark, "a trial writes nothing");
+        let done = merge(json!({"projects": ["pier"]}), true).unwrap();
+        assert_eq!(seen.properties, done.properties);
+        assert_eq!(done.properties["start"], json!(true));
+        assert_eq!(done.properties["merged_from"], json!([waiting]));
+        assert_eq!(
+            done.properties["triggers"],
+            json!(["you said so", "try it", "it broke"])
+        );
+        assert!(done.has_edge_to(topic) && done.has_edge_to(other));
+        let state = |id| store.inspect(id).unwrap().unwrap();
+        assert_eq!(state(waiting).status, NodeStatus::Retracted);
+        let again = merge(json!({}), true).unwrap_err();
+        assert_eq!(classify(&again), ErrorKind::Invalid);
+        store.rollback_revisions(&[mark + 1, mark + 2]).unwrap();
+        assert_eq!(state(waiting).status, NodeStatus::Active);
+        assert_eq!(state(two).title, "Two");
+        assert!(!state(two).has_edge_to(topic));
+        store.retract(two, None, false).unwrap();
         // It hangs under its topic like a fact.
         assert!(store.retract(topic, None, false).is_err());
         store.retract(topic, Some(other), false).unwrap();

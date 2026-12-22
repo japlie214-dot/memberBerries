@@ -99,6 +99,8 @@ pub fn classify(error: &str) -> ErrorKind {
         || m.starts_with("give between")
         || m.starts_with("supersede is restricted")
         || (m.starts_with("all ") && has("start places are taken"))
+        || m.starts_with("a merge needs")
+        || m.starts_with("the two lessons count in")
         || m.starts_with("migrate_to_topic_id must")
         || m.starts_with("unsupported or inconsistent revision")
         || m.starts_with("rollback conflict")

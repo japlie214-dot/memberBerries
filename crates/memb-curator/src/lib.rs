@@ -166,6 +166,13 @@ pub enum CuratorAction {
         parents: Vec<u64>,
         properties: BTreeMap<String, Value>,
     },
+    /// One lesson of two that say the same (0.59.0): `keep_id` gets the patch, `retire_id` is
+    /// withdrawn, in one step. Never applied without the person.
+    LessonMerge {
+        keep_id: u64,
+        retire_id: u64,
+        patch: NodePatch,
+    },
     Update {
         id: u64,
         patch: NodePatch,
@@ -190,8 +197,13 @@ impl Proposal {
         source_chunks: &[(String, String)],
     ) -> Result<Self, String> {
         let sources: BTreeSet<_> = source_chunks.iter().cloned().collect();
+        // A lesson the person wrote has no conversation behind it, and may still be merged.
+        let bare = matches!(
+            action,
+            CuratorAction::Defer {} | CuratorAction::LessonMerge { .. }
+        );
         if !matches!(action, CuratorAction::Defer {})
-            && (sources.is_empty()
+            && ((sources.is_empty() && !bare)
                 || sources
                     .iter()
                     .any(|(s, c)| s.trim().is_empty() || c.trim().is_empty()))
@@ -208,6 +220,19 @@ impl Proposal {
                 if properties.contains_key("source_chunks") =>
             {
                 return Err("source_chunks is reserved".into())
+            }
+            CuratorAction::LessonMerge {
+                keep_id,
+                retire_id,
+                patch,
+            } => {
+                if keep_id == retire_id {
+                    return Err("keep_id and retire_id are the same lesson".into());
+                }
+                let own = |k: &str| patch.properties.as_ref().is_some_and(|p| p.contains_key(k));
+                if own("source_chunks") || own("merged_from") {
+                    return Err("source_chunks and merged_from are reserved".into());
+                }
             }
             CuratorAction::Update { patch, .. } => {
                 if patch
@@ -254,6 +279,7 @@ impl Proposal {
             // Update and retract carry no new node; they are applied in place.
             CuratorAction::Defer {}
             | CuratorAction::Update { .. }
+            | CuratorAction::LessonMerge { .. }
             | CuratorAction::Retract { .. } => return Ok(None),
             CuratorAction::KnowledgeUpsert {
                 title,
@@ -337,6 +363,20 @@ impl Proposal {
                     .get_or_insert_with(BTreeMap::new)
                     .insert("source_chunks".into(), Value::Array(merged));
                 store.update(id, patch).map(|n| Some(n.id))
+            }
+            CuratorAction::LessonMerge {
+                keep_id,
+                retire_id,
+                patch,
+            } => {
+                let sources: Vec<Value> = self
+                    .source_chunks
+                    .iter()
+                    .map(|(s, c)| json!({"session_id":s,"chunk_id":c}))
+                    .collect();
+                store
+                    .merge_lessons(*keep_id, *retire_id, patch.clone(), &sources, true)
+                    .map(|n| Some(n.id))
             }
             CuratorAction::Retract {
                 id,

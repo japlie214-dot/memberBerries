@@ -931,10 +931,43 @@ pub fn nearly_same(store: &Store, id: u64) -> Result<Vec<u64>, String> {
         .iter()
         .filter(|i| **i != id)
         .filter_map(|i| Some((own.cosine(of(*i)?), *i)))
-        .filter(|(s, _)| *s >= NEARLY_SAME)
+        .filter(|(s, _)| {
+            *s >= if form == memb_core::Form::Lesson {
+                memb_core::LESSONS_ALIKE
+            } else {
+                NEARLY_SAME
+            }
+        })
         .collect();
     close.sort_by(|a, b| b.0.total_cmp(&a.0));
     Ok(close.into_iter().map(|c| c.1).collect())
+}
+
+/// The active lessons whose meaning is near that of a lesson not saved yet, closest first; `None`
+/// without an embedding backend.
+pub fn lessons_near(
+    nodes: &std::collections::BTreeMap<u64, Node>,
+    title: &str,
+    desc: &str,
+) -> Result<Option<Vec<u64>>, String> {
+    let Some((tag, own)) = embed_node(title, desc)? else {
+        return Ok(None);
+    };
+    let mut near = Vec::new();
+    for n in nodes
+        .values()
+        .filter(|n| n.form == memb_core::Form::Lesson && n.status == memb_core::NodeStatus::Active)
+    {
+        match embed_node(&n.title, &n.desc)? {
+            Some((t, v)) if t == tag && v.data.len() == own.data.len() => {
+                near.push((own.cosine(&v), n.id));
+            }
+            _ => return Ok(None),
+        }
+    }
+    near.retain(|(s, _)| *s >= memb_core::LESSON_NEAR);
+    near.sort_by(|a, b| b.0.total_cmp(&a.0));
+    Ok(Some(near.into_iter().map(|n| n.1).collect()))
 }
 
 /// What a node is embedded as by the active backend, with the tag of the vector.
