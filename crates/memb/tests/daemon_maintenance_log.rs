@@ -67,10 +67,15 @@ fn scheduled_outcome(fail_mirror: bool, prefix: &str) -> String {
         }
     });
     let end = Instant::now() + Duration::from_secs(90);
+    // The first backup is due at once and comes before the routine; its line is kept as well.
+    let mut backup_line = String::new();
     let console_line = loop {
         let line = rx
             .recv_timeout(end.saturating_duration_since(Instant::now()))
             .expect("daemon did not report a scheduled outcome");
+        if line.contains("memb: backup made: 0 node(s) of 1 pocket(s), ") {
+            backup_line = format!("{line}\n");
+        }
         if line.contains("memb: routine ") {
             break line;
         }
@@ -80,7 +85,8 @@ fn scheduled_outcome(fail_mirror: bool, prefix: &str) -> String {
     assert!(message.starts_with(prefix), "{message}");
 
     let path = dir.0.join("daemon.log");
-    let expected = format!("{console_line}\n");
+    assert!(!backup_line.is_empty());
+    let expected = format!("{backup_line}{console_line}\n");
     let end = Instant::now() + Duration::from_secs(5);
     // The console line comes just before the best-effort file append.
     while fs::read_to_string(&path).ok().as_deref() != Some(expected.as_str()) {

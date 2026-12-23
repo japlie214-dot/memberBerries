@@ -63,6 +63,7 @@ impl Store {
             let mut meta = w.open_table(META_TABLE).map_err(|e| e.to_string())?;
             let mut revs = w.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
             let id = Self::next_counter(&mut meta, "next_id")?;
+            Self::name_new(&w, id, ts)?;
             let rev_id = Self::next_counter(&mut meta, "next_rev")?;
             if nodes.get(id).map_err(|e| e.to_string())?.is_some()
                 || revs.get(rev_id).map_err(|e| e.to_string())?.is_some()
@@ -221,6 +222,7 @@ impl Store {
             let mut meta = w.open_table(META_TABLE).map_err(|e| e.to_string())?;
             let mut revs = w.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
             let new_id = Self::next_counter(&mut meta, "next_id")?;
+            Self::name_new(&w, new_id, ts)?;
             let rev_old = Self::next_counter(&mut meta, "next_rev")?;
             let rev_new = Self::next_counter(&mut meta, "next_rev")?;
             if nodes.get(new_id).map_err(|e| e.to_string())?.is_some()

@@ -705,6 +705,9 @@ pub fn doctor(
     }
     if let Ok(cfg) = config {
         checks.extend(pocket_checks(root, cfg, now_ms));
+        let (late, line) = crate::backup::state(root, cfg, now_ms);
+        let status = if late { Status::Warn } else { Status::Info };
+        checks.push(Check::new("backups", status, line));
     }
     checks.push(resource_check());
     checks.push(hook_files_check(

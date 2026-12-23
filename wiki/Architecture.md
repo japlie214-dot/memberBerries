@@ -16,7 +16,7 @@ Lexical ranking splits text into Unicode alphanumeric words, lowercases them, dr
 
 The OS account and data-directory ACL are the storage boundary; do not point `MEMB_DATA_DIR` at shared, cloud-synced, or untrusted folders. Any trusted process running as that account can potentially access the database. Calls to a host model can send retrieved text to that host, even though memb itself is local. Review text and scope before approving a write; when testing, isolate the data directory.
 
-Close all clients before creating or restoring a directory backup. Do not hand-edit `memory.redb` or copy it while there is an active writer. If it cannot be opened, first confirm the configured directory and write permissions and check for concurrent profile changes. Do not overwrite a damaged store with an empty one; retain the closed store for recovery. There is no scheduled export or compaction guarantee.
+Close all clients before creating or restoring a directory backup. Do not hand-edit `memory.redb` or copy it while there is an active writer. If it cannot be opened, first confirm the configured directory and write permissions and check for concurrent profile changes. Do not overwrite a damaged store with an empty one; retain the closed store for recovery. `memb backup now` and the daemon's weekly backup copy the store safely while memb runs (since 0.62.0, see [Operations](Operations.md#export-import-and-backups-0620)).
 
 ## Build pipeline
 

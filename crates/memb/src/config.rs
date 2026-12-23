@@ -23,6 +23,30 @@ pub struct Config {
     pub retrieval: Retrieval,
     pub pockets: Pockets,
     pub web: Web,
+    pub backup: Backup,
+}
+
+/// `[backup]`: the copy of all pockets the daemon makes by itself (0.62.0).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Backup {
+    pub auto: bool,
+    pub every_days: u32,
+    /// How many automatic backups are kept; the oldest goes first. Others are never removed.
+    pub keep: u32,
+    /// Where backups go. Unset: a `backups` folder beside the data folder.
+    pub dir: Option<String>,
+}
+
+impl Default for Backup {
+    fn default() -> Self {
+        Self {
+            auto: true,
+            every_days: 7,
+            keep: 24,
+            dir: None,
+        }
+    }
 }
 
 /// `[web]`: the inspector the daemon serves on the loopback address (0.52.0).
@@ -566,6 +590,12 @@ impl Config {
         if let Some(dir) = &d.obsidian_mirror_dir {
             expand_path(dir, "scheduler.obsidian_mirror_dir")?;
         }
+        let b = &self.backup;
+        within("backup.every_days", b.every_days, 1, 365)?;
+        within("backup.keep", b.keep, 1, 1000)?;
+        if let Some(dir) = &b.dir {
+            expand_path(dir, "backup.dir")?;
+        }
         Ok(())
     }
 
@@ -817,6 +847,13 @@ model = \"m;DROP\"
     fn shipped_example_file_parses_to_the_defaults() {
         let example = include_str!("../../../config.example.toml");
         assert_eq!(Config::parse(example).unwrap(), Config::default());
+        let (_, backup) = example.split_once("# [backup]").unwrap();
+        let backup = format!("[backup]{}", backup.replace("\n# ", "\n"));
+        let backup = backup.replace("%USERPROFILE%", "C:");
+        let shown = Config::parse(&backup).unwrap().backup;
+        assert!(shown.dir.is_some());
+        let shown = Backup { dir: None, ..shown };
+        assert_eq!(shown, Backup::default());
         // Every commented-out optional line must also be valid once uncommented.
         const OPTIONAL: [&str; 6] = [
             "port =",

@@ -193,6 +193,20 @@ impl Registry {
         f(&db).map(Some)
     }
 
+    /// Copies the registry file while nothing can write to it. False: there is none yet.
+    pub fn copy_file_to(&self, dest: &Path) -> Result<bool, String> {
+        if !self.folder_present()? {
+            return Ok(false);
+        }
+        let _lock = self.lock()?;
+        if !self.file().exists() {
+            return Ok(false);
+        }
+        fs::copy(self.file(), dest)
+            .map(|_| true)
+            .map_err(|_| UNREADABLE.to_string())
+    }
+
     /// Runs `f` on the registry database for writing, creating the folder and file if needed.
     /// The data folder itself must already exist.
     fn write<T>(&self, f: impl FnOnce(&Database) -> Result<T, String>) -> Result<T, String> {

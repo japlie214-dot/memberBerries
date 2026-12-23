@@ -212,6 +212,32 @@ The pocket and form tools are described in [Memory](Memory.md). What an operator
 - **The config file and older programs.** An older memb (from before pockets) refuses a `config.toml` that has a `[pockets]` table. So the file memb writes on first run, and `config.example.toml`, keep that table commented out (every key is documented in comments, at its default). The table is written only when something needs a value in it: `memb pocket disable`, `enable`, `read-only`, `read-write`, `memb config set pockets.<key>`. Each of those says `A memb from before pockets refuses a config.toml that has a [pockets] table; remove the table (memb config unset pockets.<key> for each key in it) before you go back to one.` while the table is there. Undoing the last switch (`memb pocket enable`, `memb config unset`) removes the table again, so the file is the one an older memb reads.
 - **Older programs.** The Memory Pocket file is unchanged by any of this and older programs read it as before. A pocket with a node of a custom form is never opened by an older program (it does not look in `pockets\`); pointed at such a folder by hand it refuses the node (an error answer, no echo of the node) and leaves it unchanged; opening the file may still touch the older program's own tables.
 
+## Export, import and backups (0.62.0)
+
+```
+memb export [<pocket id>] --out <new file.json>
+memb import <file or name of a backup> [--pocket <id in the backup>] [--into <pocket id here>] [--replace] [--dry-run] [--yes]
+memb backup now | list
+```
+
+**An export** is one pocket (the Memory Pocket if you name none) as readable JSON: its nodes, withdrawn ones included, their kept history, and the custom forms it uses. It holds no conversations. Keep it as private as your memories.
+
+**A backup** is one `.tar.gz` with every pocket, the forms, `config.toml` and the recorded conversations. It is read back and checked before it gets its name. The daemon makes one every 7 days and keeps the newest 24 (`memb-auto-...`); it goes by the files that are there, so a week in which the PC was off is made up for at the next start. If the backup folder is not there, it tries again every hour. If a pocket cannot be read, the rest is saved and no old backup is removed. `memb backup now` makes one of your own (`memb-manual-...`), which memb never removes. Pockets in the trash are not in a backup. By default backups are on the same disk as the data: set `backup.dir` to another drive or a synced folder to be safe from a broken disk. `memb uninstall` removes the default folder with everything else.
+
+**Import, delta (the default).** Nodes are matched by their permanent id, not by their number:
+
+- A node that is only in the file is added. It keeps its number if that is free here, or gets a new one; edges follow. A number written inside a text (`see #210`) is not changed.
+- A node both sides have is taken from the side that changed it last. The other version stays in the history (`memb history --node <id>`). Withdrawing a node is a change too, so an old copy does not bring it back.
+- If one side withdrew a topic and the other hung new facts under it, the topic comes back. If a fact was merged into another one, what was added under it moves there. If more than 7 lessons would be shown at the start, the ones changed longest ago give up their place.
+- The time comes from each machine's clock. A clock that was ahead wins when it should not; the import says when it finds a time in the future.
+- The same thing learned separately on two machines is two nodes until the curator or you merge them.
+
+**Import, `--replace`.** The pocket becomes what the file says, and memb asks you to type `REPLACE` first. From a backup the whole store goes back, conversations included (into another pocket with `--into`, only its nodes). From an export the nodes go back, what is not in the file is withdrawn, and conversations stay. Pockets made after the backup are left alone, and so is `config.toml`. Use this to undo something: with delta, the newer change wins again.
+
+**Which pocket is which.** Every pocket has a permanent id that travels with it. A pocket with the same id is merged even under another name; a pocket of the same name with another id arrives as a new one (`recipes-2`). `--into <pocket id>` merges two different pockets on purpose, and memb remembers that. Another Memory Pocket is refused without `--into memory`, unless the one here is empty. Two machines that shared a copy made before 0.62.0 have different ids: use `--into memory` once; nodes they already shared are then double, so start from a fresh export where you can.
+
+Before every import memb saves the present state (`memb-before-import-...`, the newest 5 are kept). If an import was wrong: `memb import <that name> --replace`.
+
 ## Revision history and rollback
 
 Every `remember`, `update`, `supersede` (two revisions: the old and the new node) and `retract` records numbered revisions with before and after images.

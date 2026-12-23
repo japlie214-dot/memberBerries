@@ -321,6 +321,12 @@ const KEYS: &[(&str, Getter)] = &[
     ("pockets.trash_days", |c: &Config| {
         c.pockets.trash_days.to_string()
     }),
+    ("backup.auto", |c: &Config| c.backup.auto.to_string()),
+    ("backup.every_days", |c: &Config| {
+        c.backup.every_days.to_string()
+    }),
+    ("backup.keep", |c: &Config| c.backup.keep.to_string()),
+    ("backup.dir", |c: &Config| opt(&c.backup.dir)),
     ("web.enabled", |c: &Config| c.web.enabled.to_string()),
     ("web.port", |c: &Config| c.web.port.to_string()),
     ("web.require_key", |c: &Config| {
@@ -2285,7 +2291,7 @@ fn print_plan(plan: &Plan, header: &str, data_dir_too: bool) {
                     f.display()
                 );
             } else if label.is_empty() {
-                println!("  folder {} (data, bin, models, pockets, forms, config.toml: everything in it; links inside are removed as links)", f.display());
+                println!("  folder {} (data, bin, models, pockets, forms, config.toml, backups: everything in it; links inside are removed as links)", f.display());
             } else {
                 println!(
                     "  folder {} ({label}everything in it; links inside are removed as links)",

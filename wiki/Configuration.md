@@ -61,6 +61,10 @@ memb runs without any configuration. To change a limit, put a `config.toml` next
 | `scheduler.idle_sweep_hours` | 24 | 1 to 720 | Scrolls idle longer than this are chunked by the daemon. |
 | `scheduler.idle_sweep_min_messages` | 45 | 1 to 10000, and greater than `scroll.retain_tail` | Smaller scrolls are left alone. |
 | `scheduler.obsidian_mirror_dir` | not set | absolute, existing directory | Where the daemon writes a fresh `mirror-<timestamp>` folder each run. `memb daemon --mirror-out <dir>` overrides it. |
+| `backup.auto` | true | true, false | 0.62.0. Whether `memb daemon` makes a backup by itself ([Operations](Operations.md#export-import-and-backups-0620)). |
+| `backup.every_days` | 7 | 1 to 365 | 0.62.0. Days between two automatic backups. |
+| `backup.keep` | 24 | 1 to 1000 | 0.62.0. Automatic backups kept; the oldest goes first. Backups you made yourself are never removed. |
+| `backup.dir` | not set | absolute directory | 0.62.0. Where backups go. Unset: a `backups` folder beside the data folder, which is the same disk. A memb from before 0.62.0 refuses a config.toml that names any `backup` key. |
 
 ### The `[pockets]` table and older programs
 

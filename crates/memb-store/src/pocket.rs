@@ -397,7 +397,7 @@ impl Store {
         self.with_db(Self::read_pocket_meta)
     }
 
-    fn read_pocket_meta(db: &Database) -> Result<Option<PocketMeta>, String> {
+    pub(crate) fn read_pocket_meta(db: &Database) -> Result<Option<PocketMeta>, String> {
         let r = db.begin_read().map_err(|e| e.to_string())?;
         let table = match r.open_table(POCKET_META_TABLE) {
             Ok(t) => t,
@@ -508,7 +508,7 @@ impl TrashEntry {
 }
 
 /// The inverse of `utc_stamp`: `YYYYMMDDTHHMMSSZ` to milliseconds since the Unix epoch.
-fn parse_stamp(stamp: &str) -> Option<u64> {
+pub fn parse_stamp(stamp: &str) -> Option<u64> {
     let b = stamp.as_bytes();
     if b.len() != 16
         || b[8] != b'T'
@@ -536,7 +536,7 @@ fn parse_stamp(stamp: &str) -> Option<u64> {
 }
 
 /// `YYYYMMDDTHHMMSSZ` for a time in milliseconds since the Unix epoch.
-fn utc_stamp(ms: u64) -> String {
+pub fn utc_stamp(ms: u64) -> String {
     let secs = ms / 1000;
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;

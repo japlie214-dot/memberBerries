@@ -5,6 +5,17 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.62.0 (2026-12-23)
+
+Take your memories along, bring two copies together, and have a backup without thinking of it.
+
+- **`memb export [<pocket>] --out <file>`** writes one pocket to a readable file: its nodes with their history, and the forms it uses. Conversations are not in it.
+- **`memb import <file>`** brings it into another machine, or back. The default is delta: what is missing is added, and of a node that both sides changed, the one changed last wins. The one that lost stays in the node's history. `--replace` makes the pocket what the file says instead, after you confirm. `--dry-run` only says what would happen.
+- **Every node and every pocket has a permanent id (a ULID).** That is how two copies know what belongs together, although both gave the same number to different nodes. Numbers such as `#186` stay what you see and use. A pocket is known by its id, not by its name: a pocket of the same name that is another pocket arrives beside yours, as `recipes-2`. Another machine's Memory Pocket is only merged into yours with `--into memory`.
+- **A backup every week, by itself.** The daemon saves all pockets, forms, settings and conversations to one file in a `backups` folder beside the data folder, reads it back to check it, and keeps the newest 24. If the PC was off, it is made up for. `memb backup now` makes one at any time, `memb backup list` shows them, and `memb import <name>` works with them, delta or `--replace`. Settings: `backup.auto`, `backup.every_days`, `backup.keep`, `backup.dir`. `memb doctor` says when the automatic backup is late.
+- memb saves the present state before every import (the newest 5 are kept).
+- A store that 0.62.0 opened can still be read by an older memb. A memb from before 0.62.0 refuses a config.toml that names `backup`.
+
 ## 0.61.0 (2026-12-23)
 
 See which memories a chat uses, while you chat.

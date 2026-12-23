@@ -116,3 +116,9 @@ cooldown_hours = 20          # 1..=168: minimum time between successful runs
 idle_sweep_hours = 24        # 1..=720: scrolls idle longer than this are chunked
 idle_sweep_min_messages = 45 # must exceed scroll.retain_tail
 # obsidian_mirror_dir = "%LOCALAPPDATA%\\memberBerries\\vault"   # absolute, existing; `daemon --mirror-out` overrides
+
+# [backup]                   # used by `memb daemon` (0.62.0). Commented out: a memb from before 0.62.0 refuses a file that has it
+# auto = true                # a backup of all pockets, forms, settings and conversations by itself
+# every_days = 7             # 1..=365
+# keep = 24                  # 1..=1000: automatic backups kept, the oldest goes first; others are never removed
+# dir = "%USERPROFILE%\\OneDrive\\memb"   # absolute; unset: a `backups` folder beside the data folder

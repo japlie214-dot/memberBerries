@@ -2,15 +2,21 @@ mod custom;
 mod kind;
 mod pocket;
 mod shape;
+mod transfer;
 pub use custom::{CustomParts, TargetLookup};
 pub use kind::{classify, ErrorKind};
 pub use pocket::{
-    check_pocket_id, pocket_ids, trash_entries, FormUse, PocketMeta, PocketMode, PocketUsage,
-    TrashEntry, MAX_POCKETS, MAX_POCKET_NODES, MAX_TRASH_ENTRIES, MEMORY_POCKET,
-    POCKET_META_SCHEMA,
+    check_pocket_id, parse_stamp, pocket_ids, trash_entries, utc_stamp, FormUse, PocketMeta,
+    PocketMode, PocketUsage, TrashEntry, MAX_POCKETS, MAX_POCKET_NODES, MAX_TRASH_ENTRIES,
+    MEMORY_POCKET, POCKET_META_SCHEMA,
 };
 pub use shape::{
     shape_of, Anchor, FormCount, PocketShape, PropertyKey, Transition, ANCHORS_MAX, SHAPE_LIST_MAX,
+};
+
+pub use transfer::{
+    pocket_with_identity, Identity, ImportMode, ImportReport, SnapNode, SnapPocket, Snapshot,
+    EXPORT_FORMAT, EXPORT_VERSION,
 };
 
 use memb_core::{
@@ -313,8 +319,10 @@ impl Store {
             pocket: DEFAULT_POCKET.to_string(),
         };
         let _lock = acquire_os_lock(root)?;
+        store.drop_leftover();
         let db = store.open_db()?;
         Self::init_and_migrate_locked(&db)?;
+        Self::ensure_uids(&db)?;
         drop(db); // publishes the version record (under the lock) before `store` moves
         Ok(store)
     }
@@ -749,6 +757,7 @@ impl Store {
             let mut meta = w.open_table(META_TABLE).map_err(|e| e.to_string())?;
             let mut revs = w.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
             let id = Self::next_counter(&mut meta, "next_id")?;
+            Self::name_new(&w, id, ts)?;
             let rev_id = Self::next_counter(&mut meta, "next_rev")?;
             if nodes.get(id).map_err(|e| e.to_string())?.is_some()
                 || revs.get(rev_id).map_err(|e| e.to_string())?.is_some()
@@ -1354,6 +1363,7 @@ impl Store {
             let mut meta = w.open_table(META_TABLE).map_err(|e| e.to_string())?;
             let mut revs = w.open_table(REVISIONS_TABLE).map_err(|e| e.to_string())?;
             let new_id = Self::next_counter(&mut meta, "next_id")?;
+            Self::name_new(&w, new_id, ts)?;
             let rev_old = Self::next_counter(&mut meta, "next_rev")?;
             let rev_new = Self::next_counter(&mut meta, "next_rev")?;
             if nodes.get(new_id).map_err(|e| e.to_string())?.is_some()

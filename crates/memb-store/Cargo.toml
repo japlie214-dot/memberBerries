@@ -9,3 +9,4 @@ memb-core = { path = "../memb-core" }
 redb.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+ulid = "1.2"

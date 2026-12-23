@@ -42,7 +42,7 @@ command = 'C:\Tools\memb\server\memb.exe'
 args = ['mcp']
 ```
 
-To uninstall, remove only the `memb` extension/plugin or configuration entry and restart the host. For manual Codex registration use `codex mcp remove memb`. Removing the integration does not remove memory. For upgrades, close connected clients, keep a backup of the store, and replace the old binary/package with the new version.
+To uninstall, remove only the `memb` extension/plugin or configuration entry and restart the host. For manual Codex registration use `codex mcp remove memb`. Removing the integration does not remove memory. For upgrades, close connected clients, make a backup (`memb backup now`), and replace the old binary/package with the new version.
 
 ### Verification matrix
 
