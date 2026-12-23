@@ -13,6 +13,8 @@ export type Memory = {
   isListed: boolean
   atMs: number
 }
+/** Of the last replies that ran a described shell command, how many left out the mark. */
+export type Attention = { seen: number; missed: number }
 export type Shown = { memories: Memory[]; problem: string | null }
 
 declare module 'claude-code' {
@@ -21,6 +23,7 @@ declare module 'claude-code' {
       shown: Shaped<Shown>
       touched: Shaped<Touched[]>
       unfolded: Shaped<string>
+      attention: Shaped<Attention>
     }
   }
 }

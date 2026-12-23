@@ -5,6 +5,16 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.64.0 (2026-12-23)
+
+Notice when a long chat no longer follows what was said at its start, and bring it back. Claude Code only, and off until you switch it on.
+
+- **`memb config set attention.enabled true`** adds one small request to the start of each chat: end the description of every shell command with `·`. The mark does nothing else, so when it goes missing, the early instructions, your lessons among them, probably no longer count.
+- **Three strikes.** A reply that runs shell commands and leaves out the mark is one strike. Three among the last 20 such replies, not necessarily in a row, and memb compacts the chat as soon as it is idle. That brings the lessons back. Each strike goes by itself once 20 newer replies followed it. memb never compacts a chat below 100,000 tokens, nor one that did not use the mark at least five times since its start or its last compaction, so it cannot go in circles. Settings: `attention.strikes`, `attention.window`, `attention.min_tokens`.
+- **`memb attention report`** shows how often the mark was left out, by the length of the chat, and when memb compacted. That is how you can judge whether it helps. Only numbers, the model and the chat's id are kept, in a file on your PC.
+- The `/memb-nodes` pane shows the count of the running chat.
+- A chat without a person at the prompt (`claude -p`) is counted and never compacted. Restart Claude Code after a change of the settings. A memb from before 0.64.0 refuses a config.toml that names `attention`.
+
 ## 0.63.0 (2026-12-23)
 
 Your weekly backup can also go to a private GitHub repository of yours, encrypted.

@@ -328,6 +328,18 @@ const KEYS: &[(&str, Getter)] = &[
     ("backup.keep", |c: &Config| c.backup.keep.to_string()),
     ("backup.dir", |c: &Config| opt(&c.backup.dir)),
     ("backup.github", |c: &Config| opt(&c.backup.github)),
+    ("attention.enabled", |c: &Config| {
+        c.attention.enabled.to_string()
+    }),
+    ("attention.strikes", |c: &Config| {
+        c.attention.strikes.to_string()
+    }),
+    ("attention.window", |c: &Config| {
+        c.attention.window.to_string()
+    }),
+    ("attention.min_tokens", |c: &Config| {
+        c.attention.min_tokens.to_string()
+    }),
     ("web.enabled", |c: &Config| c.web.enabled.to_string()),
     ("web.port", |c: &Config| c.web.port.to_string()),
     ("web.require_key", |c: &Config| {
@@ -548,11 +560,30 @@ fn join(lines: &[String], nl: &str) -> String {
 /// memb from before pockets has a strict config reader and refuses any table it does not know, so
 /// the generated file and the shipped example keep the table commented out, and only an owner
 /// command that really needs a value writes it, with this sentence.
-pub const OLDER_MEMB_WEB: &str =
-    "A memb from before 0.52.0 refuses a config.toml that has a [web] table; remove the table (memb config unset web.<key> for each key in it) before you go back to one.";
-
 pub const OLDER_MEMB_CONFIG: &str =
     "A memb from before pockets refuses a config.toml that has a [pockets] table; remove the table (memb config unset pockets.<key> for each key in it) before you go back to one.";
+
+/// The tables an older memb refuses, and the first version that knows each.
+const NEWER_TABLES: &[(&str, &str)] = &[
+    ("pockets", "pockets"),
+    ("web", "0.52.0"),
+    ("backup", "0.62.0"),
+    ("attention", "0.64.0"),
+];
+
+/// The newer table a setting lives in.
+fn newer_table(key: &str) -> Option<(&'static str, &'static str)> {
+    let (table, _) = canonical_key(key).split_once('.')?;
+    NEWER_TABLES.iter().copied().find(|(t, _)| *t == table)
+}
+
+/// What `config set` and `config unset` say about the table of a setting that is still in the file.
+fn older_memb(key: &str) -> String {
+    match newer_table(key) {
+        None | Some(("pockets", _)) => OLDER_MEMB_CONFIG.to_owned(),
+        Some((t, since)) => format!("A memb from before {since} refuses a config.toml that has a [{t}] table; remove the table (memb config unset {t}.<key> for each key in it) before you go back to one."),
+    }
+}
 
 /// Where `[table]` starts and ends (the index of its header and of the next header or the end).
 fn table_span(lines: &[String], table: &str) -> Option<(usize, usize)> {
@@ -766,9 +797,7 @@ pub fn config_set(
     }
     let cfg = Config::parse(&edited)?;
     let (_, get) = KEYS.iter().find(|(k, _)| *k == key).expect("checked");
-    let older = (has_table(&edited, "pockets") && key.starts_with("pockets."))
-        || (has_table(&edited, "web") && key.starts_with("web."))
-        || (has_table(&edited, "backup") && key.starts_with("backup."));
+    let older = newer_table(key).is_some_and(|(t, _)| has_table(&edited, t));
     Ok((key.to_string(), get(&cfg), older))
 }
 
@@ -790,18 +819,15 @@ pub fn config_unset(root: &Path, key: &str, write: bool) -> Result<(String, bool
             edited = unset_key(&edited, old)?;
         }
     }
-    for table in ["pockets", "web", "backup"] {
-        if key.starts_with(&format!("{table}.")) {
-            // The last key gone takes the table with it: an older memb reads the file again.
-            edited = drop_empty_table(&edited, table);
-        }
+    if let Some((table, _)) = newer_table(key) {
+        // The last key gone takes the table with it: an older memb reads the file again.
+        edited = drop_empty_table(&edited, table);
     }
     Config::parse(&edited).map_err(|e| format!("{key} not changed: {e}"))?;
     if write {
         write_atomically(&path, &edited)?;
     }
-    let older = (key.starts_with("pockets.") && has_table(&edited, "pockets"))
-        || (key.starts_with("web.") && has_table(&edited, "web"));
+    let older = newer_table(key).is_some_and(|(t, _)| has_table(&edited, t));
     Ok((format!("{key}: back to the default"), older))
 }
 
@@ -832,14 +858,7 @@ pub fn run_config(root: &Path, args: &[String]) -> i32 {
             let (key, shown, older) = config_set(root, key, value, true)?;
             println!("{key} = {shown}");
             if older {
-                println!(
-                    "{}",
-                    if key.starts_with("web.") {
-                        OLDER_MEMB_WEB
-                    } else {
-                        OLDER_MEMB_CONFIG
-                    }
-                );
+                println!("{}", older_memb(&key));
             }
             Ok(())
         }
@@ -847,14 +866,7 @@ pub fn run_config(root: &Path, args: &[String]) -> i32 {
             let (message, older) = config_unset(root, key, true)?;
             println!("{message}");
             if older {
-                println!(
-                    "{}",
-                    if canonical_key(key).starts_with("web.") {
-                        OLDER_MEMB_WEB
-                    } else {
-                        OLDER_MEMB_CONFIG
-                    }
-                );
+                println!("{}", older_memb(key));
             }
             Ok(())
         }
@@ -2675,6 +2687,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_message_about_an_older_memb_names_the_table_that_was_written() {
+        for (key, table, since) in [
+            ("web.enabled", "[web]", "0.52.0"),
+            ("backup.keep", "[backup]", "0.62.0"),
+            ("attention.enabled", "[attention]", "0.64.0"),
+        ] {
+            let said = older_memb(key);
+            assert!(said.contains(table) && said.contains(since), "{said}");
+        }
+        assert_eq!(older_memb("pockets.enabled"), OLDER_MEMB_CONFIG);
+        assert!(newer_table("curator.auto_apply").is_none());
+    }
 
     fn p(s: &str) -> Option<PathBuf> {
         Some(PathBuf::from(s))

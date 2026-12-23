@@ -24,6 +24,32 @@ pub struct Config {
     pub pockets: Pockets,
     pub web: Web,
     pub backup: Backup,
+    pub attention: Attention,
+}
+
+/// `[attention]`: whether a long chat still follows what was said at its start (0.64.0). Claude Code
+/// only; see `crate::attention`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Attention {
+    /// Off by default: it changes the descriptions of shell commands and compacts chats by itself.
+    pub enabled: bool,
+    /// So many replies without the mark among the last `window` lead to a compaction.
+    pub strikes: u32,
+    pub window: u32,
+    /// Shorter chats are never compacted: their length cannot be the reason.
+    pub min_tokens: u64,
+}
+
+impl Default for Attention {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            strikes: 3,
+            window: 20,
+            min_tokens: 100_000,
+        }
+    }
 }
 
 /// `[backup]`: the copy of all pockets the daemon makes by itself (0.62.0).
@@ -599,6 +625,10 @@ impl Config {
         if let Some(dir) = &b.dir {
             expand_path(dir, "backup.dir")?;
         }
+        let a = &self.attention;
+        within("attention.window", a.window, 1, 200)?;
+        within("attention.strikes", a.strikes, 1, a.window)?;
+        within("attention.min_tokens", a.min_tokens, 0, 10_000_000)?;
         if let Some(repo) = &b.github {
             crate::cloud::check_repo(repo).map_err(|e| format!("backup.github: {e}"))?;
         }
@@ -853,7 +883,11 @@ model = \"m;DROP\"
     fn shipped_example_file_parses_to_the_defaults() {
         let example = include_str!("../../../config.example.toml");
         assert_eq!(Config::parse(example).unwrap(), Config::default());
-        let (_, backup) = example.split_once("# [backup]").unwrap();
+        let (_, rest) = example.split_once("# [backup]").unwrap();
+        let (backup, attention) = rest.split_once("# [attention]").unwrap();
+        let attention = format!("[attention]{}", attention.replace("\n# ", "\n"));
+        let shown = Config::parse(&attention).unwrap().attention;
+        assert_eq!(shown, Attention::default());
         let backup = format!("[backup]{}", backup.replace("\n# ", "\n"));
         let backup = backup.replace("%USERPROFILE%", "C:");
         let shown = Config::parse(&backup).unwrap().backup;

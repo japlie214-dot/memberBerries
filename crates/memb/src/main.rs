@@ -1,3 +1,4 @@
+mod attention;
 mod backup;
 mod cloud;
 mod config;
@@ -151,11 +152,14 @@ fn main() {
         }
     }
     // The owner's commands too: no switch stops a backup or its way back.
-    if let Some(what @ ("export" | "import" | "backup")) = args.first().map(String::as_str) {
+    if let Some(what @ ("export" | "import" | "backup" | "attention")) =
+        args.first().map(String::as_str)
+    {
         let result =
             data_root_bootstrapped().and_then(|root| Ok((config::Config::load(&root)?, root)));
         std::process::exit(match result {
             Ok((cfg, root)) => match what {
+                "attention" => attention::run(&root, &cfg, &args[1..], now_ms().unwrap_or(0)),
                 "export" => backup::run_export(&root, &args[1..]),
                 "import" => backup::run_import(&root, &cfg, &args[1..], &mut io::stdin().lock()),
                 _ => backup::run_backup(&root, &cfg, &args[1..]),
@@ -684,7 +688,7 @@ fn main() {
     }
     if args != ["mcp"] {
         eprintln!(
-            "Usage: memb mcp | memb mcp --curator (used by memb curate) | memb search [--json] <query> | memb web [--port PORT] | memb mirror --out <dir> | memb revisions [--node <id>] | memb history prune | memb restore --node <id> --rev <revision> | memb rollback --rev <id> | memb daemon [--mirror-out <dir>] | memb pocket ... | memb form ... | memb export [<pocket>] --out <file> | memb import <file> [--replace] | memb backup now|list | memb curate [--dry-run | --retry-now] | memb proposals [...] | memb doctor | memb config list|get|set|unset | memb setup [status|config|task|model|migrate|all] | memb uninstall [--yes] | memb inspect session <id> | memb chunk read <id> | memb history [--node <id>] | memb routine run-now | memb --version"
+            "Usage: memb mcp | memb mcp --curator (used by memb curate) | memb search [--json] <query> | memb web [--port PORT] | memb mirror --out <dir> | memb revisions [--node <id>] | memb history prune | memb restore --node <id> --rev <revision> | memb rollback --rev <id> | memb daemon [--mirror-out <dir>] | memb pocket ... | memb form ... | memb export [<pocket>] --out <file> | memb import <file> [--replace] | memb backup now|list | memb attention report | memb curate [--dry-run | --retry-now] | memb proposals [...] | memb doctor | memb config list|get|set|unset | memb setup [status|config|task|model|migrate|all] | memb uninstall [--yes] | memb inspect session <id> | memb chunk read <id> | memb history [--node <id>] | memb routine run-now | memb --version"
         );
         std::process::exit(2);
     }
@@ -2114,7 +2118,13 @@ fn run_hook(
         let shown: Vec<(u64, u64)> = shown.iter().map(|n| (n.id, n.updated_at_ms)).collect();
         activity.lessons = shown.len();
         let lines = project_lines(&store, &session_key, cwd.unwrap_or(""), budget, activity)?;
-        add_context(event, cli, &[lessons, lines]);
+        // Said once at the start and after a compaction, never again in between: that is the test.
+        let mark = if cfg.attention.enabled && cli == "cc" && empty {
+            attention::LESSON.to_owned()
+        } else {
+            String::new()
+        };
+        add_context(event, cli, &[lessons, mark, lines]);
         keep_shown(&store, &session_key, now_ms()?, &shown, reset, activity);
         return Ok(if activity.lines + activity.lessons > 0 {
             "project-shown"

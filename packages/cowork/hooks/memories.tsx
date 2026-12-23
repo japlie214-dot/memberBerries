@@ -1,8 +1,11 @@
 // The pane of /memb-nodes: the memories this chat used, by type, kept up to date while it is open.
+// Also the watch over a long chat (see attention.ts); a plugin has one module, so both are here.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Memory, Shown, Touched, Use } from '../types'
+import { Counter } from './attention'
+import type { Settings } from './attention'
+import type { Attention, Memory, Shown, Touched, Use } from '../types'
 
 const PANE = 'memb-nodes'
 const NONE: Shown = { memories: [], problem: null }
@@ -11,6 +14,7 @@ const touched = atom({ plugin: 'memb', key: 'touched' } as const, [] as Touched[
 // What is unfolded: a memory's id, or LISTED.
 const unfolded = atom({ plugin: 'memb', key: 'unfolded' } as const, '', { shape: 'unfolded-1' })
 const LISTED = 'listed'
+const attention = atom({ plugin: 'memb', key: 'attention' } as const, { seen: 0, missed: 0 } as Attention, { shape: 'attention-1' })
 
 // The order of the groups; a form of another name comes after these.
 const FORMS = ['lesson', 'fact', 'claim', 'topic']
@@ -19,6 +23,7 @@ const USES: Record<string, Use> = {
 }
 // Far more different memories than a chat uses; the oldest go first.
 const MOST = 2000
+const SHELLS = ['Bash', 'PowerShell']
 
 type Row = {
   id: number; form: string; title: string; desc: string; active: boolean
@@ -108,12 +113,101 @@ async function refreshOpen($: EngineInterface): Promise<void> {
   }
 }
 
+async function askMemb($: EngineInterface, args: string[]): Promise<string> {
+  const root = (await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT ?? ''
+  const answer = await $.process.run([`${root}/server/memb.exe`, 'attention', ...args], { timeoutMs: 10_000 })
+  if (answer.exitCode !== 0) throw new Error(answer.stderr)
+  return answer.stdout
+}
+
+/** Keeps the numbers of the last turn for `memb attention report`. */
+async function record($: EngineInterface, counter: Counter, tokens: number, event?: 'compacted' | 'failed'): Promise<void> {
+  const seen = { ...counter.take(), model: counter.model, tokens, event }
+  try {
+    await askMemb($, ['record', JSON.stringify({ ...seen, session: await $.session.id() })])
+  } catch {
+    // Only the owner's statistics miss it.
+  }
+}
+
+async function judge($: EngineInterface, counter: Counter): Promise<void> {
+  if (!counter.hasNews()) return
+  try {
+    const tokens = (await $.session.usage()).context.tokens ?? 0
+    counter.judge(tokens)
+    await update($, attention, () => counter.last())
+    void record($, counter, tokens)
+  } catch {
+    // The next turn looks again.
+  }
+}
+
+/** The lessons are given again after a compaction, so the count starts again too. */
+async function startOver($: EngineInterface, counter: Counter): Promise<void> {
+  counter.startOver()
+  await update($, attention, () => ({ seen: 0, missed: 0 }))
+}
+
+async function compactFor($: EngineInterface, counter: Counter, tokens: number): Promise<void> {
+  const { seen, missed } = counter.last()
+  counter.due = null
+  try {
+    const result = await $.session.compact()
+    if ('skip' in result) throw new Error(String(result.skip))
+    await startOver($, counter)
+    await record($, counter, tokens, 'compacted')
+    await $.ui.toast(`memb compacted the chat: ${missed} of the last ${seen} replies with commands did not follow the first instructions`)
+  } catch (error) {
+    $.ui.log(`compaction refused: ${error instanceof Error ? error.message : String(error)}`)
+    await record($, counter, tokens, 'failed')
+  }
+}
+
 export const register: Register = on => {
+  let counter: Counter | null = null
   let isDrawn = false
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: PANE, description: 'Show the memories used in this chat in a pane' })
+    try {
+      const settings = JSON.parse(await askMemb($, ['settings'])) as Settings
+      // Without a person at the prompt Claude Code compacts only by itself: then memb only counts.
+      counter = settings.enabled ? new Counter(settings, e.isInteractive) : null
+    } catch {
+      counter = null
+    }
     return next(e)
+  })
+
+  // The reply streams through untouched.
+  on('turn.step', async function* ($, e, next) {
+    const reply = yield* next(e)
+    if (counter && !e.agentId) {
+      counter.model = e.model
+      counter.reply(reply.toolUses.filter(use => SHELLS.includes(use.name)).map(use => (use.input as { description?: unknown }).description))
+    }
+    return reply
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    const done = await next(e)
+    if (counter && !e.agentId) await judge($, counter)
+    return done
+  })
+
+  // Only an idle chat can be compacted.
+  on('session.state', ($, e, next) => {
+    if (counter && counter.due !== null && e.status === 'idle') void compactFor($, counter, counter.due)
+    return next(e)
+  })
+
+  // Also when the person or Claude Code itself compacts.
+  on('session.compact', async ($, e, next) => {
+    const result = await next(e)
+    if (counter && !('skip' in result) && !e.agentId && e.trigger !== 'precompute') {
+      await startOver($, counter)
+    }
+    return result
   })
 
   on('command.run', { command: 'memb-nodes' }, async $ => {
@@ -160,6 +254,7 @@ export const register: Register = on => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const { memories, problem } = await read($, shown)
     const open = await read($, unfolded)
+    const { seen, missed } = await read($, attention)
     const used = memories.filter(m => m.uses.length > 0)
     const listed = memories.filter(m => m.uses.length === 0 && m.isListed)
     const toggle = (what: string) => () => update($, unfolded, was => (was === what ? '' : what))
@@ -171,6 +266,11 @@ export const register: Register = on => {
         {used.length > 0 && (
           <Text dimColor>
             {used.length} {used.length === 1 ? 'memory' : 'memories'}, newest first in each group
+          </Text>
+        )}
+        {seen > 0 && (
+          <Text dimColor>
+            First instructions followed in {seen - missed} of the last {seen} replies with commands
           </Text>
         )}
         {groups(used).map(([form, list]) => (

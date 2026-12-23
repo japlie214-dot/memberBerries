@@ -255,6 +255,21 @@ Off unless you set it up. It needs a **private** repository of yours and the Git
 
 **Limits.** GitHub sees the names (with the time), the sizes and that they are memb backups, not what is in them. Setup checks a key you type against the newest backups there. If the key may have been seen by someone, delete `backup.key` and the releases, and run `setup` again. `off` stops the uploads and leaves what is there.
 
+## Does a long chat still follow? (0.64.0)
+
+```
+memb config set attention.enabled true
+memb attention report [<days>]
+```
+
+Claude Code only; off by default. Restart Claude Code after changing it.
+
+A chat then starts with one more request: end the description of every shell command with `·`. The mark is of no other use, so its absence says something about the early instructions as a whole. The mod in the plugin looks at each finished reply of the main agent (subagents do not count): one that ran a described shell command and left the mark out in any of them is a strike. With `attention.strikes` of them among the last `attention.window` such replies, memb compacts the chat once it is idle, a message says so, and the lessons and the request are given again.
+
+It does not compact a chat shorter than `attention.min_tokens`, one that used the mark fewer than five times since its start or last compaction, or one without a person at the prompt (`claude -p`).
+
+`memb attention report` sums up the last 30 days: replies with shell commands and strikes by the length of the chat, and the compactions. If long chats leave the mark out no more often than short ones, length is not the problem, and you can switch it off. The numbers are in `logs/attention.jsonl`: time, chat id, model, length, counts; no text.
+
 ## Revision history and rollback
 
 Every `remember`, `update`, `supersede` (two revisions: the old and the new node) and `retract` records numbered revisions with before and after images.

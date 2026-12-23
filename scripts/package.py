@@ -29,7 +29,7 @@ MARKETPLACE_FILE = ROOT / ".claude-plugin" / "marketplace.json"
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 LAYOUTS = {
-    "memb.plugin": ("cowork", (".claude-plugin/plugin.json", ".mcp.json", "hooks/hooks.json", "hooks/memories.tsx", "types/index.d.ts", "skills/memb/SKILL.md", "skills/pockets/SKILL.md", "skills/remember/SKILL.md")),
+    "memb.plugin": ("cowork", (".claude-plugin/plugin.json", ".mcp.json", "hooks/hooks.json", "hooks/memories.tsx", "hooks/attention.ts", "types/index.d.ts", "skills/memb/SKILL.md", "skills/pockets/SKILL.md", "skills/remember/SKILL.md")),
     "memb-agy.zip": ("agy", ("plugin.json", "mcp_config.json", "hooks.json")),
     "memb-codex.zip": ("codex", (".codex-plugin/plugin.json", ".mcp.json", "hooks/hooks.json")),
 }
