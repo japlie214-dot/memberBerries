@@ -5,6 +5,15 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.61.0 (2026-12-23)
+
+See which memories a chat uses, while you chat.
+
+- **A pane beside the chat in Claude Code.** `/memb-nodes` opens it. It lists the memories used in this chat by type (lesson, fact, claim, topic), newest first: those memb recalled, and those an agent found, opened, saved or changed. Select one to read it. It keeps up with the chat while it is open, and costs nothing while it was not opened. The titles memb lists about the project at the start are in a group of their own.
+- It needs a Claude Code that loads mods (written for 2.1.354) and the memb plugin; other hosts are unchanged. After a restart of Claude Code the memories memb recalled are still listed; what an agent looked up by itself may not be.
+- **`memb inspect memories <session id> [<node id>,...]`** prints the same list as JSON, with the text of the memories.
+- When memb refuses a change of the curator, the hint about removing a property comes only when a property was the problem.
+
 ## 0.60.0 (2026-12-22)
 
 The curator can look after lessons without you, merges included.

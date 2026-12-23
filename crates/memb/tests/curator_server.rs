@@ -485,6 +485,10 @@ fn a_new_lesson_is_held_against_those_it_may_repeat_and_two_can_become_one() {
         err && msg.contains("unless") && msg.contains("null"),
         "{msg}"
     );
+    let mut long = update(json!(null));
+    long["patch"]["desc"] = json!("x".repeat(600));
+    let (msg, err) = a.tool("propose", long);
+    assert!(err && !msg.contains("null in patch"), "{msg}");
     let (ok, err) = a.tool("propose", update(json!(null)));
     assert!(!err, "{ok}");
     let mut wrong = merge(json!({}));

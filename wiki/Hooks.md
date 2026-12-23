@@ -97,3 +97,7 @@ Verified live (T013, see evidence/t013-hosts.md): Claude Desktop (Code tab) fire
 ## Manual route
 
 To enable hooks without the plugin files, copy the entries from the package's hook file into the host's own configuration (`~/.codex/hooks.json`, `.agents/hooks.json` or `~/.gemini/config/hooks.json`, or Claude Code settings) and replace the plugin-root variable with the absolute path of `memb.exe`.
+
+## The memories pane in Claude Code
+
+`/memb-nodes` (0.61.0) opens a pane beside the chat with the memories this chat used, grouped by type. It is a mod: a hooks module in the memb plugin (`hooks/memories.tsx`), drawn by Claude Code itself. It reads `memb inspect memories` when you send a message and when an agent uses a memb tool, and only once you have opened it. It writes nothing to memb. What an agent looked up by itself is noted by Claude Code for the session and not by memb, so it may be gone after a restart. A Claude Code that does not load mods ignores the file.

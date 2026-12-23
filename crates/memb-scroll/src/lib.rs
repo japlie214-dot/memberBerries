@@ -1350,6 +1350,46 @@ pub fn new_lines(
     Ok((new, before))
 }
 
+/// The session was shown the titles of these memories, in the list about its project.
+pub fn record_listed(db: &Database, session_id: &str, ids: &[u64]) -> Result<(), String> {
+    let prefix = listed_prefix(session_id);
+    let w = db.begin_write().map_err(|e| e.to_string())?;
+    {
+        let mut table = w.open_table(INJECTIONS_TABLE).map_err(|e| e.to_string())?;
+        for id in ids {
+            table
+                .insert(format!("{prefix}{id}").as_str(), [].as_slice())
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    w.commit().map_err(|e| e.to_string())
+}
+
+/// The memories whose titles are in the session's context, by id.
+pub fn listed(db: &Database, session_id: &str) -> Result<Vec<u64>, String> {
+    let r = db.begin_read().map_err(|e| e.to_string())?;
+    let mut ids = Vec::new();
+    let table = match r.open_table(INJECTIONS_TABLE) {
+        Ok(t) => t,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(ids),
+        Err(e) => return Err(e.to_string()),
+    };
+    let prefix = listed_prefix(session_id);
+    for entry in table.range(prefix.as_str()..).map_err(|e| e.to_string())? {
+        let (key, _) = entry.map_err(|e| e.to_string())?;
+        let Some(id) = key.value().strip_prefix(prefix.as_str()) else {
+            break;
+        };
+        ids.extend(id.parse::<u64>());
+    }
+    ids.sort_unstable();
+    Ok(ids)
+}
+
+fn listed_prefix(session_id: &str) -> String {
+    format!("{}listed:", shown_prefix(session_id))
+}
+
 fn remove_prefix(
     table: &mut redb::Table<'_, &'static str, &'static [u8]>,
     prefix: &str,
@@ -1455,7 +1495,12 @@ mod tests {
         record_recall(&db, "cc_a", 999, &[(8, 1)], 7).unwrap();
         assert_eq!(prune_recalls(&db, 1000).unwrap(), 1);
         assert_eq!(shown_nodes(&db, "cc_a", 7).unwrap().len(), 4);
+        record_listed(&db, "cc_a", &[11, 2]).unwrap();
+        assert_eq!(listed(&db, "cc_a").unwrap(), [2, 11]);
+        assert_eq!(shown_nodes(&db, "cc_a", 7).unwrap().len(), 4);
+        assert!(listed(&db, "cc_b").unwrap().is_empty());
         forget_shown(&db, "cc_a").unwrap();
+        assert!(listed(&db, "cc_a").unwrap().is_empty());
         assert!(shown_nodes(&db, "cc_a", 7).unwrap().is_empty());
         assert_eq!(recalls(&db, "cc_a").unwrap(), kept, "the record stays");
         assert_eq!(shown_nodes(&db, "cc_ab", 7).unwrap().len(), 1);

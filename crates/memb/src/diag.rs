@@ -6,29 +6,12 @@
 use crate::config::Config;
 use memb_store::Store;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Session keys are stored as `<cli>_<id>`; accept either form.
 pub fn inspect_session(store: &Store, cfg: &Config, wanted: &str) -> Result<Vec<Value>, String> {
-    if wanted.is_empty()
-        || wanted.len() > 160
-        || !wanted
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-    {
-        return Err("invalid session id".into());
-    }
-    let keys: Vec<String> = if ["cc_", "codex_", "agy_"]
-        .iter()
-        .any(|p| wanted.starts_with(p))
-    {
-        vec![wanted.to_owned()]
-    } else {
-        ["cc", "codex", "agy"]
-            .iter()
-            .map(|cli| format!("{cli}_{wanted}"))
-            .collect()
-    };
+    let keys = session_keys(wanted)?;
     let reset = cfg.scroll.dedup_reset_every_n_chunks;
     let mut found = Vec::new();
     for key in keys {
@@ -54,6 +37,62 @@ pub fn inspect_session(store: &Store, cfg: &Config, wanted: &str) -> Result<Vec<
         }
     }
     Ok(found)
+}
+
+/// The memories a session used, with their text: those recall showed it (how often, and when last),
+/// those whose title it was shown in the list about its project, and the ones asked for in `also`.
+pub fn session_memories(store: &Store, wanted: &str, also: &[u64]) -> Result<Value, String> {
+    let mut used: BTreeMap<u64, (u64, u64, bool)> =
+        also.iter().map(|id| (*id, (0, 0, false))).collect();
+    for key in session_keys(wanted)? {
+        for (at, ids) in store.with_db(|db| memb_scroll::recalls(db, &key))? {
+            for id in ids {
+                let entry = used.entry(id).or_default();
+                (entry.0, entry.1) = (entry.0 + 1, at);
+            }
+        }
+        for id in store.with_db(|db| memb_scroll::listed(db, &key))? {
+            used.entry(id).or_default().2 = true;
+        }
+    }
+    let nodes = store.load_all_nodes()?;
+    let memories: Vec<Value> = used
+        .iter()
+        .filter_map(|(id, (recalled, last_ms, listed))| {
+            let n = nodes.get(id)?;
+            Some(json!({
+                "id": id, "form": n.form.name(), "title": n.title, "desc": n.desc,
+                "active": n.status == memb_core::NodeStatus::Active,
+                "recalled": recalled, "last_ms": last_ms, "listed": listed,
+            }))
+        })
+        .collect();
+    Ok(json!({ "memories": memories }))
+}
+
+/// The names a session may be stored under.
+fn session_keys(wanted: &str) -> Result<Vec<String>, String> {
+    if wanted.is_empty()
+        || wanted.len() > 160
+        || !wanted
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    {
+        return Err("invalid session id".into());
+    }
+    Ok(
+        if ["cc_", "codex_", "agy_"]
+            .iter()
+            .any(|p| wanted.starts_with(p))
+        {
+            vec![wanted.to_owned()]
+        } else {
+            ["cc", "codex", "agy"]
+                .iter()
+                .map(|cli| format!("{cli}_{wanted}"))
+                .collect()
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

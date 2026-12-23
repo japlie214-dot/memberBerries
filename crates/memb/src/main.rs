@@ -152,6 +152,9 @@ fn main() {
         if args.get(1).is_some_and(|a| a == "node") {
             std::process::exit(run_inspect_node(&args[2..]));
         }
+        if args.get(1).is_some_and(|a| a == "memories") {
+            std::process::exit(run_inspect_memories(&args[2..]));
+        }
         let [_, what, id] = args.as_slice() else {
             eprintln!("{INSPECT_USAGE}");
             std::process::exit(2);
@@ -1093,7 +1096,35 @@ fn curation_program_found(cfg: &config::Config) -> bool {
 }
 
 const INSPECT_USAGE: &str =
-    "Usage: memb inspect session <session id> | memb inspect node <node id> [--pocket <pocket id>]";
+    "Usage: memb inspect session <session id> | memb inspect memories <session id> [<node id>,...] | memb inspect node <node id> [--pocket <pocket id>]";
+
+/// `memb inspect memories <session> [<id>,...]`: what the pane beside a chat lists.
+fn run_inspect_memories(args: &[String]) -> i32 {
+    let ids = match args {
+        [_] => Ok(Vec::new()),
+        [_, ids] => ids.split(',').map(str::parse::<u64>).collect(),
+        _ => {
+            eprintln!("{INSPECT_USAGE}");
+            return 2;
+        }
+    };
+    let Ok(ids) = ids else {
+        eprintln!("{INSPECT_USAGE}");
+        return 2;
+    };
+    match settings_with_config()
+        .and_then(|(store, _)| diag::session_memories(&store, &args[0], &ids))
+    {
+        Ok(found) => {
+            println!("{found}");
+            0
+        }
+        Err(reason) => {
+            eprintln!("memb: inspect failed: {reason}");
+            1
+        }
+    }
+}
 
 /// `memb inspect node <id> [--pocket <id>]` (T062 P5): the node-level `inspect` for its owner, the
 /// same reply as the tool (`{"node": ...}`, with the form, the edges and the pocket). It reads one
@@ -1827,6 +1858,11 @@ fn project_lines(
     let new: Vec<&memb_core::Node> = known.into_iter().filter(|n| new.contains(&n.id)).collect();
     let (text, shown) = memb_rag::project::list(&heading, &new, budget);
     activity.lines = shown;
+    let ids: Vec<u64> = new[..shown].iter().map(|n| n.id).collect();
+    if !ids.is_empty() {
+        // For the owner's list of what a chat used; without it the lines are shown all the same.
+        let _ = store.with_db(|db| memb_scroll::record_listed(db, session, &ids));
+    }
     Ok(text)
 }
 

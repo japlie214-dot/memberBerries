@@ -1,4 +1,7 @@
 {
+  "modules": [
+    "./memories.tsx"
+  ],
   "hooks": {
     "SessionStart": [
       {

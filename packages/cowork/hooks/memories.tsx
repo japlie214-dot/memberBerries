@@ -1,0 +1,216 @@
+// The pane of /memb-nodes: the memories this chat used, by type, kept up to date while it is open.
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { Memory, Shown, Touched, Use } from '../types'
+
+const PANE = 'memb-nodes'
+const NONE: Shown = { memories: [], problem: null }
+const shown = atom({ plugin: 'memb', key: 'shown' } as const, NONE, { shape: 'shown-1' })
+const touched = atom({ plugin: 'memb', key: 'touched' } as const, [] as Touched[], { shape: 'touched-1' })
+// What is unfolded: a memory's id, or LISTED.
+const unfolded = atom({ plugin: 'memb', key: 'unfolded' } as const, '', { shape: 'unfolded-1' })
+const LISTED = 'listed'
+
+// The order of the groups; a form of another name comes after these.
+const FORMS = ['lesson', 'fact', 'claim', 'topic']
+const USES: Record<string, Use> = {
+  search: 'found', inspect: 'opened', remember: 'saved', update: 'changed', supersede: 'changed', retract: 'changed',
+}
+// Far more different memories than a chat uses; the oldest go first.
+const MOST = 2000
+
+type Row = {
+  id: number; form: string; title: string; desc: string; active: boolean
+  recalled: number; last_ms: number; listed: boolean
+}
+
+/** The memories a memb tool's answer is about: those a search lists, or the one that was read or written. */
+function idsIn(verb: string, text: string): number[] {
+  if (verb === 'search') return [...text.matchAll(/^#(\d+) [\w-]+ · /gm)].map(m => Number(m[1]))
+  const one = /^\s*\{(?:"node":\{"id"|"retracted_root"):(\d+)/.exec(text)
+  return one ? [Number(one[1])] : []
+}
+
+function groups(memories: Memory[]): [string, Memory[]][] {
+  const found = new Map<string, Memory[]>(FORMS.map(form => [form, []]))
+  for (const m of memories) found.set(m.form, [...(found.get(m.form) ?? []), m])
+  return [...found].filter(([, list]) => list.length > 0)
+}
+
+/** What went wrong, in memb's own words where it gave any. */
+function trouble(what: string, detail: string): string {
+  const line = detail.trim().split('\n')[0]?.trim() ?? ''
+  return `${what}${line ? ` (${line.slice(0, 200)})` : ''}. Run "memb doctor".`
+}
+
+async function collect($: EngineInterface): Promise<Shown> {
+  const mine = new Map<number, { uses: Set<Use>; atMs: number }>()
+  for (const { id, use, atMs } of await read($, touched)) {
+    const have = mine.get(id) ?? { uses: new Set<Use>(), atMs: 0 }
+    have.uses.add(use)
+    have.atMs = Math.max(have.atMs, atMs)
+    mine.set(id, have)
+  }
+  const root = (await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT ?? ''
+  const ids = mine.size > 0 ? [[...mine.keys()].join(',')] : []
+  const answer = await $.process.run(
+    [`${root}/server/memb.exe`, 'inspect', 'memories', `cc_${await $.session.id()}`, ...ids],
+    { timeoutMs: 10_000 },
+  )
+  if (answer.exitCode !== 0) return { memories: [], problem: trouble('memb did not answer', answer.stderr) }
+
+  const rows = (JSON.parse(answer.stdout) as { memories: Row[] }).memories
+  const memories = rows.map((row): Memory => {
+    const own = mine.get(row.id)
+    return {
+      id: row.id, form: row.form, title: row.title, desc: row.desc, isActive: row.active,
+      uses: [...(row.recalled > 0 ? (['recalled'] as const) : []), ...(own?.uses ?? [])],
+      recalled: row.recalled, isListed: row.listed, atMs: Math.max(row.last_ms, own?.atMs ?? 0),
+    }
+  })
+  return { memories: memories.sort((a, b) => b.atMs - a.atMs || b.id - a.id), problem: null }
+}
+
+let running: Promise<void> | null = null
+let isStale = false
+
+async function readAgain($: EngineInterface): Promise<void> {
+  try {
+    while (isStale) {
+      isStale = false
+      let now: Shown
+      try {
+        now = await collect($)
+      } catch (error) {
+        now = { memories: [], problem: trouble('memb could not be read', error instanceof Error ? error.message : String(error)) }
+      }
+      await update($, shown, before => (now.problem ? { ...before, problem: now.problem } : now))
+    }
+  } finally {
+    running = null
+  }
+}
+
+/** Reads again; a call while one runs makes it run once more, so the last state is never missed. */
+function refresh($: EngineInterface): Promise<void> {
+  isStale = true
+  running ??= readAgain($)
+  return running
+}
+
+/** Nobody pays for a pane that is not open: only the tool calls are noted then. */
+async function refreshOpen($: EngineInterface): Promise<void> {
+  try {
+    if ((await $.ui.panes()).some(pane => pane.id === PANE)) await refresh($)
+  } catch {
+    // The next turn or tool call tries again.
+  }
+}
+
+export const register: Register = on => {
+  let isDrawn = false
+
+  on('session.start', async ($, e, next) => {
+    await $.command.register({ name: PANE, description: 'Show the memories used in this chat in a pane' })
+    return next(e)
+  })
+
+  on('command.run', { command: 'memb-nodes' }, async $ => {
+    isDrawn = true
+    await $.ui.open({ id: PANE, title: 'Memories in this chat' })
+    void refresh($)
+    return { text: 'Memories pane opened.' }
+  })
+
+  // memb's prompt hook has recorded its recall when the turn starts. Nothing waits for the reading.
+  on('turn.start', ($, e, next) => {
+    if (!e.agentId) void refreshOpen($)
+    return next(e)
+  })
+
+  on('tool.call', async ($, e, next) => {
+    const ran = await next(e)
+    const verb = /^mcp__(?:plugin_memb_)?memb__(\w+)$/.exec(e.tool)?.[1] ?? ''
+    const use = USES[verb]
+    const { pocket } = e as unknown as { pocket?: unknown }
+    if (!use || ran.deny !== undefined || (pocket !== undefined && pocket !== 'memory')) return ran
+    try {
+      const ids = idsIn(verb, ran.text ?? '')
+      if (ids.length > 0) {
+        const atMs = await $.clock.now()
+        await update($, touched, list => [
+          ...list.filter(t => t.use !== use || !ids.includes(t.id)),
+          ...ids.map(id => ({ id, use, atMs })),
+        ].slice(-MOST))
+        void refreshOpen($)
+      }
+    } catch {
+      // The pane may miss one; the tool's answer must not.
+    }
+    return ran
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    // A pane that outlived a reload has not read yet.
+    if (!isDrawn) {
+      isDrawn = true
+      void refresh($)
+    }
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const { memories, problem } = await read($, shown)
+    const open = await read($, unfolded)
+    const used = memories.filter(m => m.uses.length > 0)
+    const listed = memories.filter(m => m.uses.length === 0 && m.isListed)
+    const toggle = (what: string) => () => update($, unfolded, was => (was === what ? '' : what))
+
+    return (
+      <Box flexDirection="column">
+        {problem && <Text color="warning">{problem}</Text>}
+        {!problem && memories.length === 0 && <Text dimColor>No memories used in this chat yet.</Text>}
+        {used.length > 0 && (
+          <Text dimColor>
+            {used.length} {used.length === 1 ? 'memory' : 'memories'}, newest first in each group
+          </Text>
+        )}
+        {groups(used).map(([form, list]) => (
+          <Box key={`form-${form}`} flexDirection="column" marginTop={1}>
+            <Text bold>
+              {form.toUpperCase()} ({list.length})
+            </Text>
+            {list.map(m => (
+              <Box key={`row-${m.id}`} flexDirection="column">
+                <Button
+                  key={`node-${m.id}`}
+                  plain
+                  label={`${open === String(m.id) ? '-' : '+'} ${m.form} #${m.id} ${m.title}`}
+                  onPress={toggle(String(m.id))}
+                />
+                {open === String(m.id) && (
+                  <Box flexDirection="column" paddingLeft={2}>
+                    <Text>{m.desc}</Text>
+                    <Text dimColor>
+                      {m.uses.map(use => (use === 'recalled' && m.recalled > 1 ? `recalled ${m.recalled}x` : use)).join(', ')}
+                      {m.isActive ? '' : ', no longer active'}
+                    </Text>
+                  </Box>
+                )}
+              </Box>
+            ))}
+          </Box>
+        ))}
+        {listed.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            <Button
+              key={LISTED}
+              plain
+              label={`${open === LISTED ? '-' : '+'} ABOUT THIS PROJECT, title only (${listed.length})`}
+              onPress={toggle(LISTED)}
+            />
+            {open === LISTED && listed.map(m => <Text key={`listed-${m.id}`}>  {m.form} #{m.id} {m.title}</Text>)}
+          </Box>
+        )}
+      </Box>
+    )
+  })
+}

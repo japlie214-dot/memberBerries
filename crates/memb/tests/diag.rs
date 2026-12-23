@@ -157,6 +157,61 @@ fn inspect_session_shows_counts_epoch_and_injected_nodes_but_no_text() {
 }
 
 #[test]
+fn inspect_memories_lists_what_a_chat_used_once_each() {
+    let e = Env::new("memories");
+    e.seed();
+    let store = e.store();
+    let mut ids = Vec::new();
+    for title in ["Shown", "Listed", "Opened", "Unused"] {
+        let draft = Draft {
+            title: title.into(),
+            desc: format!("{title} text"),
+            form: Form::Topic,
+            edges: vec![],
+            properties: BTreeMap::new(),
+        };
+        ids.push(store.remember(draft).unwrap().id);
+    }
+    store
+        .with_db(|db| {
+            memb_scroll::record_recall(db, "cc_sess1", 2000, &[(ids[0], 0)], 7)?;
+            memb_scroll::record_recall(db, "cc_sess1", 3000, &[(ids[0], 0)], 7)?;
+            memb_scroll::record_listed(db, "cc_sess1", &[ids[0], ids[1]])
+        })
+        .unwrap();
+    drop(store);
+    let list = |args: &[&str]| -> Vec<Value> {
+        let o = e.run(&[&["inspect", "memories"], args].concat(), &[]);
+        assert!(o.status.success(), "{}", err(&o));
+        let v: Value = serde_json::from_str(out(&o).trim()).unwrap();
+        v["memories"].as_array().unwrap().clone()
+    };
+    // Node 5 of the seed's recall is the last one here; a number without a node is left out.
+    let found = list(&["sess1", &format!("{},999", ids[2])]);
+    let get = |id: u64| found.iter().find(|m| m["id"] == id).unwrap();
+    assert_eq!(found.len(), 4, "{found:?}");
+    let shown = get(ids[0]);
+    assert_eq!(shown["desc"], "Shown text");
+    assert_eq!(shown["form"], "topic");
+    assert_eq!(
+        (&shown["recalled"], &shown["last_ms"], &shown["listed"]),
+        (&2.into(), &3000.into(), &true.into())
+    );
+    assert_eq!(get(ids[1])["recalled"], 0);
+    assert_eq!(get(ids[2])["listed"], false);
+    // A chat memb has not seen yet is an empty list, not a failure.
+    assert!(list(&["cc_new"]).is_empty());
+    for bad in [
+        &["inspect", "memories"][..],
+        &["inspect", "memories", "sess1", "a,b"],
+    ] {
+        assert_eq!(e.run(bad, &[]).status.code(), Some(2));
+    }
+    let bad = e.run(&["inspect", "memories", "../x"], &[]);
+    assert_eq!(bad.status.code(), Some(1));
+}
+
+#[test]
 fn chunk_read_is_gated_like_the_scroll_tool() {
     let e = Env::new("chunk");
     e.seed();
