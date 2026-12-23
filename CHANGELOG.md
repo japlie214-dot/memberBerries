@@ -5,6 +5,17 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.63.0 (2026-12-23)
+
+Your weekly backup can also go to a private GitHub repository of yours, encrypted.
+
+- **`memb backup github setup <owner/repository>`** sets it up, once, in a terminal window of your own. It shows a recovery key; write it down where you find it without this PC. Everything is encrypted on your PC before it leaves (AES-256-GCM), so neither GitHub nor anyone who gets into the account can read it. Without the key nobody can, you included.
+- From then on the daemon uploads each automatic backup, checks that it arrived whole, and keeps the newest 24 there too (`backup.keep`). They are files of a release, not commits, so an old one really goes. Offline, it tries again every hour.
+- memb refuses to upload to a repository that is not private, and looks each time.
+- **`memb backup github list | get <name> | upload | off`.** On a new PC: `setup` with your key, `get`, then `memb import`. Each machine has its own release, so none removes the backups of another.
+- `memb doctor` says whether the newest backup is on GitHub.
+- It needs the GitHub program `gh`, signed in. memb never sees your sign-in. Nothing goes to GitHub unless you set it up. A memb from before 0.63.0 refuses a config.toml that names `backup.github`.
+
 ## 0.62.0 (2026-12-23)
 
 Take your memories along, bring two copies together, and have a backup without thinking of it.

@@ -65,6 +65,7 @@ memb runs without any configuration. To change a limit, put a `config.toml` next
 | `backup.every_days` | 7 | 1 to 365 | 0.62.0. Days between two automatic backups. |
 | `backup.keep` | 24 | 1 to 1000 | 0.62.0. Automatic backups kept; the oldest goes first. Backups you made yourself are never removed. |
 | `backup.dir` | not set | absolute directory | 0.62.0. Where backups go. Unset: a `backups` folder beside the data folder, which is the same disk. A memb from before 0.62.0 refuses a config.toml that names any `backup` key. |
+| `backup.github` | not set | `owner/repository`, private | 0.63.0. Where the daemon also puts each automatic backup, encrypted ([Operations](Operations.md#backups-on-github-0630)). Set it with `memb backup github setup`, which also makes the recovery key. A memb from before 0.63.0 refuses a config.toml that names it. |
 
 ### The `[pockets]` table and older programs
 

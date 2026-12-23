@@ -1,0 +1,67 @@
+{
+ "releases": [
+  [
+   {
+    "url": "https://api.github.com/repos/japlie214-dot/memberBerries/releases/494070761",
+    "assets_url": "https://api.github.com/repos/japlie214-dot/memberBerries/releases/494070761/assets",
+    "upload_url": "https://uploads.github.com/repos/japlie214-dot/memberBerries/releases/494070761/assets{?name,label}",
+    "html_url": "https://github.com/japlie214-dot/memberBerries/releases/tag/v0.62.0",
+    "id": 494070761,
+    "node_id": "RE_kwDOV4P_S84dcuvp",
+    "tag_name": "v0.62.0",
+    "target_commitish": "build/memb",
+    "name": "memb 0.62.0",
+    "draft": false,
+    "immutable": false,
+    "prerelease": false,
+    "created_at": "2026-12-23T05:26:57Z",
+    "updated_at": "2026-12-23T05:40:14Z",
+    "published_at": "2026-12-23T05:40:14Z",
+    "assets": [
+     {
+      "url": "https://api.github.com/repos/japlie214-dot/memberBerries/releases/assets/926037339",
+      "id": 926037339,
+      "node_id": "RA_kwDOV4P_S843MjVb",
+      "name": "memb-0.62.0.zip",
+      "label": "",
+      "content_type": "application/zip",
+      "state": "uploaded",
+      "size": 23703394,
+      "digest": "sha256:d12b060f4a12b41bafd1e5c1a52cb4f2b01ae102b2201bdcd405d45bb8ff6664",
+      "download_count": 2,
+      "created_at": "2026-12-23T05:40:11Z",
+      "updated_at": "2026-12-23T05:40:13Z",
+      "browser_download_url": "https://github.com/japlie214-dot/memberBerries/releases/download/v0.62.0/memb-0.62.0.zip"
+     },
+     {
+      "url": "https://api.github.com/repos/japlie214-dot/memberBerries/releases/assets/926037337",
+      "id": 926037337,
+      "node_id": "RA_kwDOV4P_S843MjVZ",
+      "name": "memb-agy.zip",
+      "label": "",
+      "content_type": "application/zip",
+      "state": "uploaded",
+      "size": 23692995,
+      "digest": "sha256:754454048ac23d78c7a40e81202b618bd825c43f68f3a55c9e8c1a9858c01457",
+      "download_count": 1,
+      "created_at": "2026-12-23T05:40:11Z",
+      "updated_at": "2026-12-23T05:40:12Z",
+      "browser_download_url": "https://github.com/japlie214-dot/memberBerries/releases/download/v0.62.0/memb-agy.zip"
+     }
+    ],
+    "tarball_url": "https://api.github.com/repos/japlie214-dot/memberBerries/tarball/v0.62.0",
+    "zipball_url": "https://api.github.com/repos/japlie214-dot/memberBerries/zipball/v0.62.0",
+    "body": "Release text."
+   }
+  ]
+ ],
+ "repository": {
+  "name": "memberBerries",
+  "full_name": "japlie214-dot/memberBerries",
+  "private": false,
+  "size": 3076,
+  "archived": false,
+  "visibility": "public",
+  "default_branch": "build/memb"
+ }
+}

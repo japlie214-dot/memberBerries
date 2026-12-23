@@ -122,3 +122,4 @@ idle_sweep_min_messages = 45 # must exceed scroll.retain_tail
 # every_days = 7             # 1..=365
 # keep = 24                  # 1..=1000: automatic backups kept, the oldest goes first; others are never removed
 # dir = "%USERPROFILE%\\OneDrive\\memb"   # absolute; unset: a `backups` folder beside the data folder
+# github = "you/your-private-repository"   # 0.63.0: a copy of each automatic backup, encrypted; set it with `memb backup github setup`

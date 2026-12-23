@@ -36,6 +36,8 @@ pub struct Backup {
     pub keep: u32,
     /// Where backups go. Unset: a `backups` folder beside the data folder.
     pub dir: Option<String>,
+    /// `owner/repository` on GitHub that gets a copy of each automatic backup, encrypted (0.63.0).
+    pub github: Option<String>,
 }
 
 impl Default for Backup {
@@ -45,6 +47,7 @@ impl Default for Backup {
             every_days: 7,
             keep: 24,
             dir: None,
+            github: None,
         }
     }
 }
@@ -596,6 +599,9 @@ impl Config {
         if let Some(dir) = &b.dir {
             expand_path(dir, "backup.dir")?;
         }
+        if let Some(repo) = &b.github {
+            crate::cloud::check_repo(repo).map_err(|e| format!("backup.github: {e}"))?;
+        }
         Ok(())
     }
 
@@ -851,8 +857,12 @@ model = \"m;DROP\"
         let backup = format!("[backup]{}", backup.replace("\n# ", "\n"));
         let backup = backup.replace("%USERPROFILE%", "C:");
         let shown = Config::parse(&backup).unwrap().backup;
-        assert!(shown.dir.is_some());
-        let shown = Backup { dir: None, ..shown };
+        assert!(shown.dir.is_some() && shown.github.is_some());
+        let shown = Backup {
+            dir: None,
+            github: None,
+            ..shown
+        };
         assert_eq!(shown, Backup::default());
         // Every commented-out optional line must also be valid once uncommented.
         const OPTIONAL: [&str; 6] = [

@@ -708,6 +708,10 @@ pub fn doctor(
         let (late, line) = crate::backup::state(root, cfg, now_ms);
         let status = if late { Status::Warn } else { Status::Info };
         checks.push(Check::new("backups", status, line));
+        if let Some((late, line)) = crate::cloud::state(root, cfg, now_ms) {
+            let status = if late { Status::Warn } else { Status::Info };
+            checks.push(Check::new("backups on GitHub", status, line));
+        }
     }
     checks.push(resource_check());
     checks.push(hook_files_check(

@@ -1,4 +1,5 @@
 mod backup;
+mod cloud;
 mod config;
 mod curate;
 mod curator_mcp;
@@ -1591,6 +1592,7 @@ fn daemon_run(cli_mirror_root: Option<&Path>) -> Result<(), String> {
     std::thread::sleep(std::time::Duration::from_secs(30));
     let mut off_logged = false;
     let mut backup_retry: Option<std::time::Instant> = None;
+    let mut upload_retry: Option<std::time::Instant> = None;
     loop {
         // MEMB_OFF=1 (read here, in this process's environment): the routine and curation do
         // nothing. Said once in the log, not every minute.
@@ -1623,6 +1625,22 @@ fn daemon_run(cli_mirror_root: Option<&Path>) -> Result<(), String> {
                         "memb: backup failed; trying again in an hour",
                     );
                     backup_retry =
+                        Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+                }
+                None => {}
+            }
+        }
+        if upload_retry.is_none_or(|at| at <= std::time::Instant::now()) {
+            upload_retry = None;
+            match cloud::auto(store.root(), &cfg) {
+                Some(Ok(line)) => daemon_maintenance_log(log_root, &format!("memb: {line}")),
+                Some(Err(reason)) => {
+                    daemon_log(&format!("memb: backup upload failed: {reason}"));
+                    daemon_maintenance_log(
+                        log_root,
+                        "memb: backup upload failed; trying again in an hour",
+                    );
+                    upload_retry =
                         Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
                 }
                 None => {}

@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const EXPORT_USAGE: &str = "Usage: memb export [<pocket id>] --out <new file.json>";
 pub const IMPORT_USAGE: &str = "Usage: memb import <export.json, backup.tar.gz or the name of a backup> [--pocket <id in the backup>] [--into <pocket id here>] [--replace] [--dry-run] [--yes]";
-pub const BACKUP_USAGE: &str = "Usage: memb backup now | list";
+pub const BACKUP_USAGE: &str = "Usage: memb backup now | list | github setup <owner/repository> | github upload [<backup name>] | github list | github get <backup name> | github off";
 
 const EXT: &str = ".tar.gz";
 const FORMAT: &str = "memb-backup";
@@ -86,6 +86,15 @@ pub fn folder(root: &Path, cfg: &Config) -> Out<PathBuf> {
     })
 }
 
+/// Why and when the backup of this name was made; `None` for any other file.
+pub fn read_name(name: &str) -> Option<(Reason, u64)> {
+    let rest = name.strip_prefix("memb-")?.strip_suffix(EXT)?;
+    Reason::ALL.into_iter().find_map(|r| {
+        let stamp = rest.strip_prefix(r.word())?.strip_prefix('-')?;
+        Some((r, parse_stamp(stamp)?))
+    })
+}
+
 /// The backups in `dir`, newest first. Other files are not memb's business and are left out.
 pub fn entries(dir: &Path) -> Out<Vec<Entry>> {
     let read = match fs::read_dir(dir) {
@@ -96,14 +105,7 @@ pub fn entries(dir: &Path) -> Out<Vec<Entry>> {
     let mut found = Vec::new();
     for file in read.flatten() {
         let name = file.file_name().to_string_lossy().into_owned();
-        let Some(rest) = name.strip_prefix("memb-").and_then(|n| n.strip_suffix(EXT)) else {
-            continue;
-        };
-        let made = Reason::ALL.into_iter().find_map(|r| {
-            let stamp = rest.strip_prefix(r.word())?.strip_prefix('-')?;
-            Some((r, parse_stamp(stamp)?))
-        });
-        let Some((reason, made_ms)) = made else {
+        let Some((reason, made_ms)) = read_name(&name) else {
             continue;
         };
         if let Ok(meta) = fs::symlink_metadata(file.path()).map(|m| (m.is_file(), m.len())) {
@@ -150,12 +152,16 @@ struct Manifest {
 
 /// A folder inside the data folder for the time of one command. The store files in it hold private
 /// text, so it goes when the command ends, and one that a crash left goes the next time.
-struct Work(PathBuf);
+pub struct Work(PathBuf);
 
 const WORK: &str = ".transfer-";
 
 impl Work {
-    fn new(root: &Path) -> Out<Work> {
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub fn new(root: &Path) -> Out<Work> {
         for old in fs::read_dir(root).into_iter().flatten().flatten() {
             let name = old.file_name().to_string_lossy().into_owned();
             let age = old
@@ -1067,6 +1073,13 @@ pub fn run_backup(root: &Path, cfg: &Config, args: &[String]) -> i32 {
             }
             Ok(())
         })),
+        ["github", rest @ ..] => match crate::cloud::run(root, cfg, rest) {
+            Some(done) => finish(done),
+            None => {
+                eprintln!("{}", crate::cloud::USAGE);
+                2
+            }
+        },
         ["list"] => finish(folder(root, cfg).and_then(|dir| {
             let all = entries(&dir)?;
             for e in &all {

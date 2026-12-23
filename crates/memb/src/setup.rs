@@ -327,6 +327,7 @@ const KEYS: &[(&str, Getter)] = &[
     }),
     ("backup.keep", |c: &Config| c.backup.keep.to_string()),
     ("backup.dir", |c: &Config| opt(&c.backup.dir)),
+    ("backup.github", |c: &Config| opt(&c.backup.github)),
     ("web.enabled", |c: &Config| c.web.enabled.to_string()),
     ("web.port", |c: &Config| c.web.port.to_string()),
     ("web.require_key", |c: &Config| {
@@ -766,7 +767,8 @@ pub fn config_set(
     let cfg = Config::parse(&edited)?;
     let (_, get) = KEYS.iter().find(|(k, _)| *k == key).expect("checked");
     let older = (has_table(&edited, "pockets") && key.starts_with("pockets."))
-        || (has_table(&edited, "web") && key.starts_with("web."));
+        || (has_table(&edited, "web") && key.starts_with("web."))
+        || (has_table(&edited, "backup") && key.starts_with("backup."));
     Ok((key.to_string(), get(&cfg), older))
 }
 
@@ -788,7 +790,7 @@ pub fn config_unset(root: &Path, key: &str, write: bool) -> Result<(String, bool
             edited = unset_key(&edited, old)?;
         }
     }
-    for table in ["pockets", "web"] {
+    for table in ["pockets", "web", "backup"] {
         if key.starts_with(&format!("{table}.")) {
             // The last key gone takes the table with it: an older memb reads the file again.
             edited = drop_empty_table(&edited, table);

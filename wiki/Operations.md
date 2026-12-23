@@ -222,7 +222,7 @@ memb backup now | list
 
 **An export** is one pocket (the Memory Pocket if you name none) as readable JSON: its nodes, withdrawn ones included, their kept history, and the custom forms it uses. It holds no conversations. Keep it as private as your memories.
 
-**A backup** is one `.tar.gz` with every pocket, the forms, `config.toml` and the recorded conversations. It is read back and checked before it gets its name. The daemon makes one every 7 days and keeps the newest 24 (`memb-auto-...`); it goes by the files that are there, so a week in which the PC was off is made up for at the next start. If the backup folder is not there, it tries again every hour. If a pocket cannot be read, the rest is saved and no old backup is removed. `memb backup now` makes one of your own (`memb-manual-...`), which memb never removes. Pockets in the trash are not in a backup. By default backups are on the same disk as the data: set `backup.dir` to another drive or a synced folder to be safe from a broken disk. `memb uninstall` removes the default folder with everything else.
+**A backup** is one `.tar.gz` with every pocket, the forms, `config.toml` and the recorded conversations. It is read back and checked before it gets its name. The daemon makes one every 7 days and keeps the newest 24 (`memb-auto-...`); it goes by the files that are there, so a week in which the PC was off is made up for at the next start. If the backup folder is not there, it tries again every hour. If a pocket cannot be read, the rest is saved and no old backup is removed. `memb backup now` makes one of your own (`memb-manual-...`), which memb never removes. Pockets in the trash are not in a backup. By default backups are on the same disk as the data: set `backup.dir` to another drive or a synced folder, or use [GitHub](#backups-on-github-0630), to be safe from a broken disk. `memb uninstall` removes the default folder with everything else.
 
 **Import, delta (the default).** Nodes are matched by their permanent id, not by their number:
 
@@ -237,6 +237,23 @@ memb backup now | list
 **Which pocket is which.** Every pocket has a permanent id that travels with it. A pocket with the same id is merged even under another name; a pocket of the same name with another id arrives as a new one (`recipes-2`). `--into <pocket id>` merges two different pockets on purpose, and memb remembers that. Another Memory Pocket is refused without `--into memory`, unless the one here is empty. Two machines that shared a copy made before 0.62.0 have different ids: use `--into memory` once; nodes they already shared are then double, so start from a fresh export where you can.
 
 Before every import memb saves the present state (`memb-before-import-...`, the newest 5 are kept). If an import was wrong: `memb import <that name> --replace`.
+
+## Backups on GitHub (0.63.0)
+
+```
+memb backup github setup <owner/repository>
+memb backup github upload [<backup name>] | list | get <backup name> | off
+```
+
+Off unless you set it up. It needs a **private** repository of yours and the GitHub program [`gh`](https://cli.github.com), signed in (`gh auth login`).
+
+**Setup** runs only in a terminal window of your own, not through an assistant: it shows your **recovery key**, and a chat is recorded. Write the key down where you find it without this PC, such as a password manager. Nobody can open the backups without it. This machine keeps a copy in `backup.key` in the data folder, which is in no backup. Restart the daemon afterwards.
+
+**What happens.** After each automatic backup the daemon encrypts it (AES-256-GCM, a new key for each file, derived from the recovery key), opens the result again to check it, uploads it, and compares the server's size and SHA-256. Only then the oldest automatic ones of this machine go, so that `backup.keep` are left. The files belong to a release named `memb-<machine>`: they are not commits, so what is removed takes no space any more, and no machine touches the backups of another. If it fails (offline, signed out), it tries again every hour; `memb doctor` warns after two days and `memb backup github upload` says why. The repository is checked before each upload: one that is not private is refused. A backup you made yourself goes up only with `upload <name>` and is never removed.
+
+**Getting it back**, on this or a new PC: sign in to `gh`, run `setup` and type your recovery key, then `memb backup github list`, `get <name>` and `memb import <name>` (with `--replace` to go back to it).
+
+**Limits.** GitHub sees the names (with the time), the sizes and that they are memb backups, not what is in them. Setup checks a key you type against the newest backups there. If the key may have been seen by someone, delete `backup.key` and the releases, and run `setup` again. `off` stops the uploads and leaves what is there.
 
 ## Revision history and rollback
 
