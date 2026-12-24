@@ -5,7 +5,7 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
-## 0.67.0 (unreleased)
+## 0.67.0 (2026-12-24)
 
 - **Claude Code curates as an agent.** `claude -p --model claude-haiku-5-5 --effort medium` can take any place in the chain. It searches and reads the graph through memb's curator tools like opencode does, instead of answering one prompt. memb allows it nothing else: no shell, files, web, plugins or settings of yours; if it reports any other tool, memb stops it and tries the next model.
 - **Fewer repeated memories.** A model that works from one prompt (agy, codex) was shown the 200 oldest nodes, so in a larger graph it proposed again what had been learned lately. It now gets up to 400: those near the conversation, the topics, then the newest, and it is told how many are missing.
