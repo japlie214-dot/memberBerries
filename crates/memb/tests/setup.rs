@@ -115,12 +115,12 @@ impl Profile {
             command.current_dir(dir);
         }
         let mut child = command.spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(stdin.as_bytes())
-            .unwrap();
+        // A refusal can end memb before it reads its input, and then the pipe is gone: that is no
+        // failure here, the caller checks what memb said and its exit code.
+        match child.stdin.take().unwrap().write_all(stdin.as_bytes()) {
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            written => written.unwrap(),
+        }
         child.wait_with_output().unwrap()
     }
 }
@@ -134,6 +134,13 @@ impl Drop for Profile {
                 .status();
             if let Some(unit) = unit_file(&self.task) {
                 let _ = std::fs::remove_file(unit);
+            }
+            for args in [&["daemon-reload"][..], &["reset-failed", &self.task]] {
+                let _ = Command::new("systemctl")
+                    .arg("--user")
+                    .args(args)
+                    .stderr(Stdio::null())
+                    .status();
             }
         }
         if self.scheduler && cfg!(windows) {
@@ -1395,9 +1402,15 @@ fn first_run_registers_the_task_and_uninstall_removes_it() {
         "doctor sees it: {stdout}"
     );
     // A second bootstrap would re-point rather than fail; `memb setup task --no-start` is that path.
+    // The Linux service is compared first and is the same here.
     let again = p.run(&["setup", "task", "--no-start"], "");
     assert_eq!(again.status.code(), Some(0), "{:?}", text(&again));
-    assert!(text(&again).0.contains("re-pointed"), "{}", text(&again).0);
+    let done = if cfg!(windows) {
+        "re-pointed"
+    } else {
+        "already registered"
+    };
+    assert!(text(&again).0.contains(done), "{}", text(&again).0);
     let gone = p.run(&["uninstall", "--yes"], "DELETE\n");
     assert_eq!(gone.status.code(), Some(0), "{:?}", text(&gone));
     assert!(
@@ -1405,6 +1418,247 @@ fn first_run_registers_the_task_and_uninstall_removes_it() {
         "uninstall removed the throwaway task"
     );
     assert!(!p.home().exists());
+}
+
+/// The real service of a throwaway name, started: it works in the test's own home folder, is
+/// started again for another program, serves `MEMB_DATA_DIR` when that is set, and uninstall ends
+/// it and any other memb that runs from the program folder. Run with `--ignored`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "starts a throwaway systemd user service"]
+fn the_real_service_runs_in_this_home_and_uninstall_ends_everything() {
+    let p = Profile::new("service", true);
+    let unit = unit_file(&p.task).unwrap();
+    // No model download, no curation, no inspector page, and no first run.
+    let quiet = "[embeddings]\nenabled = false\nauto_download = false\n[curator]\ndaemon_enabled = false\n[web]\nenabled = false\n";
+    let other = p.root.join("other data");
+    for data in [p.data(), other.clone()] {
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("config.toml"), quiet).unwrap();
+        std::fs::write(data.join(".first-run-done"), "1").unwrap();
+    }
+    let show = |what: &str| {
+        let out = Command::new("systemctl")
+            .args(["--user", "show", "--value", "-p", what, &p.task])
+            .output()
+            .unwrap();
+        text(&out).0.trim().to_owned()
+    };
+    let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+        for _ in 0..100 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("{what}: {} {}", show("ActiveState"), show("Result"));
+    };
+    let start = |envs: &[(&str, &str)], program: Option<&Path>| {
+        let mut all = vec![("MEMB_NO_TASK_START", "0")];
+        all.extend(envs);
+        let out = p.run_with(&["setup", "task"], "", &all, Some(&p.root), program);
+        assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
+        text(&out).0
+    };
+
+    // Looked at before anything is started: a service without this HOME would use the real one.
+    let out = p.run_with(&["setup", "task", "--no-start"], "", &[], None, None);
+    assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
+    let written = std::fs::read_to_string(&unit).unwrap();
+    let home = format!("Environment=\"HOME={}\"\n", p.profile().display());
+    assert!(written.contains(&home), "{written}");
+
+    let said = start(&[], None);
+    assert!(said.contains(&p.data().display().to_string()), "{said}");
+    wait_for("the daemon opens its store", &|| {
+        p.data().join("memory.redb").is_file()
+    });
+    assert_eq!(show("ActiveState"), "active");
+    assert_eq!(show("MemoryMax"), (2u64 << 30).to_string());
+    let first = show("MainPID");
+    assert!(start(&[], None).contains("already registered"));
+    assert_eq!(show("MainPID"), first, "nothing changed: it keeps running");
+
+    // Another program, more often than systemd would start a service within the hour.
+    let newer = p.root.join("newer-memb");
+    std::fs::copy(env!("CARGO_BIN_EXE_memb"), &newer).unwrap();
+    let mut before = first;
+    for _ in 0..5 {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&newer)
+            .unwrap()
+            .write_all(b"\0")
+            .unwrap();
+        start(&[], Some(&newer));
+        let now = show("MainPID");
+        assert!(now != before && now != "0", "{before} -> {now}");
+        before = now;
+    }
+
+    let envs = [("MEMB_DATA_DIR", other.to_str().unwrap())];
+    let said = start(&envs, Some(&newer));
+    assert!(said.contains(&other.display().to_string()), "{said}");
+    wait_for("the daemon opens the other store", &|| {
+        other.join("memory.redb").is_file()
+    });
+    let doctor = text(&p.run(&["doctor"], "")).0;
+    assert!(
+        doctor.contains(&format!("on the data folder {}", other.display())),
+        "{doctor}"
+    );
+
+    // A memb of its own from the program folder is ended too; a program of another name is not.
+    let bin = p.home().join("bin");
+    let sleep = bin.join("sleep");
+    std::fs::copy("/bin/sleep", &sleep).unwrap();
+    let third = p.root.join("third");
+    std::fs::create_dir_all(&third).unwrap();
+    std::fs::write(third.join("config.toml"), quiet).unwrap();
+    let mut memb = Command::new(bin.join(EXE))
+        .arg("daemon")
+        .env("MEMB_DATA_DIR", &third)
+        .env(PROFILE_VAR, p.profile())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut foreign = Command::new(&sleep).arg("60").spawn().unwrap();
+    wait_for("the second memb runs", &|| {
+        third.join("memory.redb").is_file()
+    });
+    let gone = p.run_with(
+        &["uninstall", "--yes"],
+        "DELETE\n",
+        &[],
+        Some(&p.root),
+        None,
+    );
+    let foreign_lives = foreign.try_wait().unwrap().is_none();
+    let _ = foreign.kill();
+    let _ = foreign.wait();
+    let ended = memb.try_wait().unwrap().is_some();
+    let _ = memb.kill();
+    let _ = memb.wait();
+    assert_eq!(gone.status.code(), Some(0), "{:?}", text(&gone));
+    assert!(
+        ended && foreign_lives,
+        "memb ended: {ended}, sleep lives: {foreign_lives}"
+    );
+    assert!(
+        text(&gone).0.contains(&other.display().to_string()),
+        "{:?}",
+        text(&gone)
+    );
+    assert!(!unit.exists() && !task_exists(&p.task) && !p.home().exists());
+    assert_eq!(show("LoadState"), "not-found");
+    assert_eq!(show("MainPID"), "0");
+    assert!(other.join("memory.redb").is_file());
+}
+
+/// A folder mounted inside memb's folder is somebody's data: nothing at all is removed. The mount
+/// is made in a namespace of its own; a machine that does not allow that skips the test.
+#[cfg(target_os = "linux")]
+#[test]
+fn uninstall_refuses_while_something_is_mounted_inside_memb_s_folder() {
+    let p = Profile::new("mounted", false);
+    assert_eq!(p.run(&["doctor"], "").status.code(), Some(0));
+    let v = victim(&p);
+    let custom = p.root.join("custom");
+    data_folder(&custom);
+    let (inside, models) = (p.data().join("my notes"), custom.join("models/deep"));
+    for dir in [&inside, &models] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let run = |at: &Path, args: &str, data_dir: Option<&Path>| {
+        let mut command = Command::new("unshare");
+        command
+            .args(["-Urm", "sh", "-c"])
+            .arg(format!(
+                "mount --bind \"$1\" \"$2\" || exit 77; echo DELETE | \"$3\" {args}"
+            ))
+            .arg("sh")
+            .args([&v, at, Path::new(env!("CARGO_BIN_EXE_memb"))])
+            .current_dir(&p.root)
+            .env_remove("MEMB_DATA_DIR")
+            .env(PROFILE_VAR, p.profile())
+            .env("MEMB_NO_TASK_SETUP", "1")
+            .env("MEMB_FAKE_USER_ENV", p.fake_env());
+        if let Some(dir) = data_dir {
+            command.env("MEMB_DATA_DIR", dir);
+        }
+        command.output().ok()
+    };
+    let calls = [
+        (&inside, "uninstall", None),
+        (&inside, "uninstall --yes", None),
+        (
+            &models,
+            "uninstall --yes --data-dir-too",
+            Some(custom.as_path()),
+        ),
+    ];
+    for (at, args, data_dir) in calls {
+        let Some(out) = run(at, args, data_dir)
+            .filter(|o| o.status.code() != Some(77) && !text(o).1.starts_with("unshare:"))
+        else {
+            eprintln!("skipped: this machine allows no mount in a namespace of its own");
+            return;
+        };
+        let (_, err) = text(&out);
+        assert_eq!(out.status.code(), Some(1), "{args}: {err}");
+        assert!(
+            err.contains("refused: something is mounted at") && err.contains(at.to_str().unwrap()),
+            "{args}: {err}"
+        );
+        assert!(v.join("other.txt").is_file() && v.join("secrets/k.p8").is_file());
+        assert!(p.data().join("config.toml").is_file() && intact(&custom));
+    }
+}
+
+/// `umask` covers new files only: memb's own folder is closed to others also when it was there
+/// before, the program copy is not writable by others, and a folder the user chose is only spoken of.
+#[cfg(unix)]
+#[test]
+fn others_cannot_look_into_memb_s_folder_or_change_its_program() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |f: &Path| std::fs::metadata(f).unwrap().permissions().mode() & 0o7777;
+    let set =
+        |f: &Path, m: u32| std::fs::set_permissions(f, std::fs::Permissions::from_mode(m)).unwrap();
+    let p = Profile::new("private", false);
+    std::fs::create_dir_all(p.data()).unwrap();
+    set(&p.home(), 0o775);
+    let out = p.run(&["doctor"], "");
+    assert_eq!(mode(&p.home()), 0o700);
+    assert!(
+        !text(&out).0.contains("data dir access"),
+        "{:?}",
+        text(&out)
+    );
+
+    let open = p.root.join("memb-open");
+    std::fs::copy(env!("CARGO_BIN_EXE_memb"), &open).unwrap();
+    set(&open, 0o777);
+    let program = p.home().join("bin").join(EXE);
+    for _ in 0..2 {
+        let out = p.run_with(&["daemon", "install-exe"], "", &[], None, Some(&open));
+        assert_eq!(out.status.code(), Some(0), "{:?}", text(&out));
+        assert_eq!(mode(&program), 0o755);
+        set(&program, 0o777); // as an older memb left it
+    }
+
+    // The way to a temp folder may be closed to others, and then nothing in it is readable.
+    let chosen = p.root.join("chosen");
+    std::fs::create_dir_all(&chosen).unwrap();
+    set(&chosen, 0o755);
+    let way_open = chosen.ancestors().all(|a| mode(a) & 0o001 != 0);
+    let envs = [("MEMB_DATA_DIR", chosen.to_str().unwrap())];
+    let said = || text(&p.run_with(&["doctor"], "", &envs, None, None)).0;
+    if way_open {
+        assert!(said().contains("can be read by every user"), "{}", said());
+    }
+    assert_eq!(mode(&chosen), 0o755, "a chosen folder stays as it is");
+    set(&chosen, 0o700);
+    assert!(!said().contains("data dir access"), "{}", said());
 }
 
 /// Every file under `dir` as (relative path, bytes), sorted: a snapshot to compare before and after.

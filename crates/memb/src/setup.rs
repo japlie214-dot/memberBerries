@@ -974,8 +974,24 @@ pub fn ensure_task(start: bool) -> Result<String, String> {
     let (exe, changed) = crate::install_stable_exe(&bin)?;
     let start = start && env::var("MEMB_NO_TASK_START").ok().as_deref() != Some("1");
     if !cfg!(windows) {
-        let done = crate::systemd::install(&name, &exe, changed, start)?;
-        return Ok(format!("{name} {done}, runs {}", exe.display()));
+        let home = absolute_env(PROFILE_VAR)
+            .ok_or_else(|| format!("{PROFILE_VAR} is not set to an absolute folder"))?;
+        let data_dir = env::var_os("MEMB_DATA_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        if let Some(dir) = data_dir.as_ref().filter(|d| !d.is_absolute()) {
+            return Err(format!(
+                "MEMB_DATA_DIR={} is not an absolute folder, so the daemon could not find it",
+                dir.display()
+            ));
+        }
+        let done =
+            crate::systemd::install(&name, &exe, changed, start, &home, data_dir.as_deref())?;
+        return Ok(format!(
+            "{name} {done}, runs {} on the data folder {}",
+            exe.display(),
+            daemon_folder(&name)?.display()
+        ));
     }
     let script = env::temp_dir().join(format!("memb-install-task-{}.ps1", std::process::id()));
     std::fs::write(&script, TASK_SCRIPT)
@@ -1036,18 +1052,29 @@ pub fn ensure_task(start: bool) -> Result<String, String> {
     ))
 }
 
-/// Whether the daemon task serves `root`: the task runs memb with no data folder setting, so it
-/// serves the user's default folder. A page that reads another folder must not restart it.
+/// The data folder the daemon task serves: the one its service names (Linux), and otherwise the
+/// user's default folder, because the task then runs memb with no data folder setting.
+pub fn daemon_folder(name: &str) -> Result<PathBuf, String> {
+    let (home, data_dir) = if !cfg!(windows) && task_exists(name) {
+        crate::systemd::folders(name)
+    } else {
+        (None, None)
+    };
+    let home = home.map(|h| h.canonicalize().unwrap_or(h));
+    resolve(data_dir, home.or_else(profile_folder), local_folder()).map(|r| r.root)
+}
+
+/// Whether the daemon task serves `root`. A page that reads another folder must not restart it.
 pub fn daemon_serves(root: &Path) -> Result<(), String> {
-    let default = resolve(None, profile_folder(), local_folder())?;
+    let served = daemon_folder(&task_name()?)?;
     let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
     };
-    if same(root, &default.root) {
+    if same(root, &served) {
         Ok(())
     } else {
-        Err("this inspector reads another data folder than the daemon's; open the inspector of the default folder to restart the daemon".into())
+        Err("this inspector reads another data folder than the daemon's; open the inspector of that folder to restart the daemon".into())
     }
 }
 
@@ -1204,7 +1231,27 @@ fn user_env_remove(name: &str) -> Result<(), String> {
 /// notice to print once. Never fails the command that triggered it: a step that did not work is
 /// named in the notice and `memb setup` repairs it.
 pub fn first_run_if_needed(r: &Resolved) -> Option<String> {
+    keep_home_private(r);
     first_run_with(r, &LOCK_TIMING)
+}
+
+/// Nobody else may look into memb's own per-user folder. New files are private anyway (`umask`);
+/// this is for a folder that was there before. One the user chose (`MEMB_DATA_DIR`) is left as it
+/// is, `memb doctor` speaks up about it.
+fn keep_home_private(r: &Resolved) {
+    #[cfg(unix)]
+    if r.source == Source::UserDefault {
+        use std::os::unix::fs::PermissionsExt;
+        let ours = |h: &&Path| h.ends_with(".memberBerries") && !is_link(h);
+        let Some(home) = r.root.parent().filter(ours) else {
+            return;
+        };
+        if std::fs::metadata(home).is_ok_and(|m| m.permissions().mode() & 0o777 != 0o700) {
+            let _ = std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = r;
 }
 
 /// How long a lock may sit before it counts as left behind by a run that died, and how long a
@@ -1460,6 +1507,7 @@ fn model_installed(root: &Path) -> bool {
 }
 
 pub fn run_setup(r: &Resolved, args: &[String]) -> i32 {
+    keep_home_private(r);
     let root = &r.root;
     let result: Result<(), String> = (|| match args.first().map(String::as_str) {
         None | Some("status") if args.len() <= 1 => {
@@ -1739,6 +1787,8 @@ pub fn count_pockets(root: &Path) -> PocketCounts {
 #[derive(Debug, Default, PartialEq)]
 pub struct Plan {
     pub task: Option<String>,
+    /// The data folder the daemon serves when it is none of those this plan speaks about.
+    pub task_folder: Option<PathBuf>,
     /// User variables that will be removed.
     pub vars: Vec<(String, String)>,
     /// Variables that exist but memb did not set or that point elsewhere: listed, not removed.
@@ -1818,6 +1868,31 @@ fn lexnorm(p: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
+/// The path as text to compare. Off Windows a name need not be valid UTF-8, and `display` would
+/// show any two such names alike: each invalid byte is written out behind a NUL, which no path can
+/// contain. Never shown to the user as it is (see `shown`).
+fn path_text(p: &Path) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let mut text = String::new();
+        for chunk in p.as_os_str().as_bytes().utf8_chunks() {
+            text.push_str(chunk.valid());
+            for byte in chunk.invalid() {
+                text.push_str(&format!("\0{byte:02x}"));
+            }
+        }
+        text
+    }
+    #[cfg(not(unix))]
+    p.display().to_string()
+}
+
+/// A comparison key as the user may see it.
+fn shown(key: &str) -> String {
+    key.replace('\0', "\\x")
+}
+
 /// Windows folder names differ only by more than case; elsewhere `Data` and `data` are two folders.
 fn fold(s: &str) -> String {
     if cfg!(windows) {
@@ -1829,14 +1904,14 @@ fn fold(s: &str) -> String {
 
 /// The comparison key of the normalised path: no trailing separator, lower case on Windows.
 fn lexkey(p: &Path) -> Option<String> {
-    lexnorm(p).map(|n| fold(&n.display().to_string()))
+    lexnorm(p).map(|n| fold(&path_text(&n)))
 }
 
 /// The comparison key of the canonical (real) form, when the path exists.
 fn canon_key(p: &Path) -> Option<String> {
     std::fs::canonicalize(p)
         .ok()
-        .map(|c| fold(&strip_verbatim(&c.display().to_string())))
+        .map(|c| fold(&strip_verbatim(&path_text(&c))))
 }
 
 fn key_inside(path: &str, parent: &str) -> bool {
@@ -1849,7 +1924,7 @@ fn key_inside(path: &str, parent: &str) -> bool {
 /// Every form of this path used by the "refuse" checks: normalised, and canonical if different.
 /// A path that cannot be normalised contributes its folded text, so it is still compared.
 fn forms(p: &Path) -> Vec<String> {
-    let mut v = vec![lexkey(p).unwrap_or_else(|| fold(&strip_verbatim(&p.display().to_string())))];
+    let mut v = vec![lexkey(p).unwrap_or_else(|| fold(&strip_verbatim(&path_text(p))))];
     if let Some(c) = canon_key(p) {
         if !v.contains(&c) {
             v.push(c);
@@ -1931,8 +2006,9 @@ fn check_plain_folder(p: &Path) -> Result<(), String> {
     if let (Some(real), Some(lex)) = (canon_key(p), lexkey(p)) {
         if real != lex {
             return Err(format!(
-                "{} is reached through a link or alias (it really is {real}); refused",
-                p.display()
+                "{} is reached through a link or alias (it really is {}); refused",
+                p.display(),
+                shown(&real)
             ));
         }
     }
@@ -2055,6 +2131,61 @@ fn check_target(target: &Path, profile: &Path, cwd: &Path) -> Result<(), String>
             "{shown} is, or contains, the current folder; change to another folder first"
         ));
     }
+    Ok(())
+}
+
+/// The mount points in the text of `/proc/self/mountinfo`: the fifth word of each line, in which a
+/// space, tab, line break or backslash is written as its octal number.
+#[cfg(target_os = "linux")]
+fn mount_points(mountinfo: &[u8]) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    mountinfo
+        .split(|b| *b == b'\n')
+        .filter_map(|line| line.split(|b| *b == b' ').nth(4))
+        .map(|word| {
+            let mut path = Vec::new();
+            let mut rest = word;
+            while let Some((first, after)) = rest.split_first() {
+                let octal = after
+                    .get(..3)
+                    .filter(|_| *first == b'\\')
+                    .and_then(|d| u8::from_str_radix(std::str::from_utf8(d).ok()?, 8).ok());
+                path.push(octal.unwrap_or(*first));
+                rest = if octal.is_some() { &after[3..] } else { after };
+            }
+            PathBuf::from(std::ffi::OsString::from_vec(path))
+        })
+        .collect()
+}
+
+/// Refuses a folder that another folder or disk is mounted on or in: emptying it would empty that
+/// one too. A folder of the same disk can be mounted (a bind mount), so the device numbers do not
+/// tell; the list of mounts does.
+fn check_no_mount(folder: &Path) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        if is_link(folder) || std::fs::symlink_metadata(folder).is_err() {
+            return Ok(()); // a link goes as a link
+        }
+        let real = folder
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", folder.display()))?;
+        let mounts = std::fs::read("/proc/self/mountinfo").map_err(|e| {
+            format!(
+                "cannot read /proc/self/mountinfo ({e}) to see whether something is mounted in {}",
+                folder.display()
+            )
+        })?;
+        if let Some(mount) = mount_points(&mounts).iter().find(|m| m.starts_with(&real)) {
+            return Err(format!(
+                "something is mounted at {}, and deleting {} would delete what is in it; unmount it first",
+                mount.display(),
+                folder.display()
+            ));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = folder;
     Ok(())
 }
 
@@ -2181,6 +2312,7 @@ fn walk(path: &Path, keep: &[PathBuf]) -> Result<(), String> {
 /// after `guard` has accepted it as part of `boundary`.
 pub(crate) fn safe_remove(boundary: &Path, path: &Path, keep: &[PathBuf]) -> Result<(), String> {
     guard(boundary, path)?;
+    check_no_mount(path)?;
     walk(path, keep)
 }
 
@@ -2249,7 +2381,8 @@ fn custom_refusal(folder: &Path) -> Option<String> {
     if let Some(real) = canon_key(&norm) {
         if Some(&real) != lexkey(&norm).as_ref() {
             return Some(format!(
-                "is reached through a link or alias (it really is {real})"
+                "is reached through a link or alias (it really is {})",
+                shown(&real)
             ));
         }
     }
@@ -2273,6 +2406,7 @@ pub fn plan_uninstall(resolved: &Resolved, also_env: bool) -> Plan {
     match task_name() {
         Ok(name) => {
             if task_exists(&name) {
+                plan.task_folder = daemon_folder(&name).ok();
                 plan.task = Some(name);
             }
         }
@@ -2318,6 +2452,9 @@ pub fn plan_uninstall(resolved: &Resolved, also_env: bool) -> Plan {
         }
     }
     let root = &resolved.root;
+    plan.task_folder = plan
+        .task_folder
+        .filter(|f| !covered(f) && !same_lex(f, root) && std::fs::symlink_metadata(f).is_ok());
     if !covered(root) && std::fs::symlink_metadata(root).is_ok() {
         let shown = lexnorm(root).unwrap_or_else(|| root.clone());
         if resolved.source == Source::Env {
@@ -2396,6 +2533,9 @@ fn print_plan(plan: &Plan, header: &str, data_dir_too: bool) {
     for (name, value) in &plan.foreign_vars {
         println!("Found, not set by memb, not removed: {name}={value}; remove it yourself or pass --also-env (that removes MEMB_SCROLL_CAPTURE, MEMB_NO_MEMORY, MEMB_OFF, MEMB_POCKETS and MEMB_POCKET_OFF only){}", if name == "MEMB_DATA_DIR" { "; this one points outside memb's folders" } else { "" });
     }
+    if let Some(folder) = &plan.task_folder {
+        println!("Not removed: the data folder {} that the daemon task uses; to remove memb's own files there, first run `memb uninstall --yes --data-dir-too` with MEMB_DATA_DIR set to it.", folder.display());
+    }
     match &plan.custom {
         Some((folder, true)) if !data_dir_too => println!("Not removed: the data folder {} is outside memb's folders{} but holds memb's own files; pass --data-dir-too to remove those files (only them).", folder.display(), plan.custom_label),
         Some((folder, false)) => match &plan.custom_node {
@@ -2468,12 +2608,20 @@ fn spawn_deferred_removal(_folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Stops the user's processes whose program lies in `folder`, except this one. `/proc` shows only
-/// the program of a process this user may stop anyway.
-fn stop_programs_in(folder: &Path) {
+/// Is this the file name of a memb program, as `/proc` shows it? An update moves the running one
+/// aside (`memb.old.<pid>`), and one whose file is gone has ` (deleted)` behind its name.
+fn is_memb_program(file: &str) -> bool {
+    let file = file.strip_suffix(" (deleted)").unwrap_or(file);
+    file == "memb" || exe_leftover("memb", file) == Some(false)
+}
+
+/// Stops the user's memb processes whose program lies in `folder`, except this one, and says which
+/// could not be stopped. `/proc` shows only the program of a process this user may stop anyway.
+fn stop_programs_in(folder: &Path) -> Vec<String> {
     let Ok(processes) = std::fs::read_dir("/proc") else {
-        return;
+        return vec!["cannot read /proc to find running memb processes".into()];
     };
+    let mut problems = Vec::new();
     for process in processes.flatten() {
         let Some(pid) = process
             .file_name()
@@ -2484,13 +2632,32 @@ fn stop_programs_in(folder: &Path) {
             continue;
         };
         // Compared by whole folder names, so a sibling such as `.memberBerries-old` never matches.
-        if std::fs::read_link(process.path().join("exe")).is_ok_and(|exe| exe.starts_with(folder)) {
-            let _ = Command::new("kill")
-                .args(["-KILL", &pid.to_string()])
-                .stderr(Stdio::null())
-                .status();
+        let is_ours = || {
+            std::fs::read_link(process.path().join("exe")).is_ok_and(|exe| {
+                exe.starts_with(folder)
+                    && exe
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(is_memb_program)
+            })
+        };
+        if !is_ours() {
+            continue;
+        }
+        let stopped = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status();
+        match stopped {
+            Err(e) => problems.push(format!("cannot run `kill` to stop memb process {pid}: {e}")),
+            // One that ended by itself meanwhile is fine.
+            Ok(s) if !s.success() && is_ours() => {
+                problems.push(format!("memb process {pid} could not be stopped"))
+            }
+            Ok(_) => {}
         }
     }
+    problems
 }
 
 /// `memb uninstall [--yes] [--also-env] [--data-dir-too]`. A dry run unless `--yes`, which then
@@ -2545,6 +2712,15 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
     }
     for target in targets {
         if let Err(e) = check_target(target, &profile, &cwd) {
+            return refuse(&e);
+        }
+    }
+    let mut emptied: Vec<PathBuf> = plan.home.iter().chain(&plan.legacy).cloned().collect();
+    if let (true, Some((folder, true))) = (data_dir_too, &plan.custom) {
+        emptied.extend(OWN_ENTRIES.iter().map(|name| folder.join(name)));
+    }
+    for folder in &emptied {
+        if let Err(e) = check_no_mount(folder) {
             return refuse(&e);
         }
     }
@@ -2607,7 +2783,7 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
         .flatten()
     {
         if !cfg!(windows) && !scheduler_off() && !is_link(folder) {
-            stop_programs_in(folder);
+            problems.extend(stop_programs_in(folder));
         }
         if cfg!(windows) && !scheduler_off() && !is_link(folder) {
             let pid = std::process::id().to_string();
@@ -3476,6 +3652,55 @@ x = 1
         );
         assert!(!r.root.join(MARKER).exists());
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_names_that_are_not_valid_text_are_two_paths() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = |b: &'static [u8]| Path::new(std::ffi::OsStr::from_bytes(b));
+        let (a, b) = (path(b"/x/\xff"), path(b"/x/\xfe"));
+        assert_eq!(a.display().to_string(), b.display().to_string());
+        assert!(!same_lex(a, b) && same_lex(a, a));
+        assert!(!inside_any(path(b"/x/\xff/y"), b) && inside_lex(path(b"/x/\xff/y"), a));
+        assert!(!same_lex(a, Path::new("/x/\u{fffd}")));
+        assert_eq!(shown(&lexkey(a).unwrap()), "/x/\\xff");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mount_points_are_read_with_their_escaped_letters() {
+        let text = b"22 1 8:1 / / rw - ext4 /dev/a rw\n\
+            90 22 8:1 /srv/x /home/a\\040b/\\134040/\xff rw,relatime shared:1 - ext4 /dev/a rw\n\
+            91 22 0:5 / /odd\\9 rw - tmpfs t rw\n";
+        use std::os::unix::ffi::OsStrExt;
+        let expected: Vec<&[u8]> = vec![b"/", b"/home/a b/\\040/\xff", b"/odd\\9"];
+        let found = mount_points(text);
+        let found: Vec<&[u8]> = found.iter().map(|p| p.as_os_str().as_bytes()).collect();
+        assert_eq!(found, expected);
+        assert!(check_no_mount(Path::new("/")).is_err());
+    }
+
+    #[test]
+    fn only_programs_named_memb_are_stopped() {
+        for yes in [
+            "memb",
+            "memb (deleted)",
+            "memb.old.12",
+            "memb.old.12 (deleted)",
+        ] {
+            assert!(is_memb_program(yes), "{yes}");
+        }
+        for no in [
+            "sh",
+            "memb2",
+            "memb.sh",
+            "memb.old.",
+            "memb.new.12",
+            "(deleted)",
+        ] {
+            assert!(!is_memb_program(no), "{no}");
+        }
     }
 
     #[test]
