@@ -343,6 +343,7 @@ const KEYS: &[(&str, Getter)] = &[
     ("backup.keep", |c: &Config| c.backup.keep.to_string()),
     ("backup.dir", |c: &Config| opt(&c.backup.dir)),
     ("backup.github", |c: &Config| opt(&c.backup.github)),
+    ("backup.device", |c: &Config| opt(&c.backup.device)),
     ("attention.enabled", |c: &Config| {
         c.attention.enabled.to_string()
     }),
@@ -594,6 +595,9 @@ fn newer_table(key: &str) -> Option<(&'static str, &'static str)> {
 
 /// What `config set` and `config unset` say about the table of a setting that is still in the file.
 fn older_memb(key: &str) -> String {
+    if canonical_key(key) == "backup.device" {
+        return "A memb from before 0.66.1 refuses a config.toml that names backup.device; `memb config unset backup.device` before you go back to one.".into();
+    }
     match newer_table(key) {
         None | Some(("pockets", _)) => OLDER_MEMB_CONFIG.to_owned(),
         Some((t, since)) => format!("A memb from before {since} refuses a config.toml that has a [{t}] table; remove the table (memb config unset {t}.<key> for each key in it) before you go back to one."),
