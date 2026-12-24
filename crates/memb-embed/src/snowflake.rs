@@ -504,6 +504,47 @@ fn parse_vector(cell: &serde_json::Value) -> Result<Vec<f32>, String> {
     Ok(v)
 }
 
+fn random_name() -> Result<String, String> {
+    use ring::rand::SecureRandom;
+    let mut bytes = [0u8; 8];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "the system gave no random numbers")?;
+    Ok(format!("memb-sf-{:016x}", u64::from_le_bytes(bytes)))
+}
+
+/// A new folder in `parent` that only this user can enter: the token goes in here, and the temp
+/// folder may be shared. A name that somebody else already made is never used; another is tried.
+fn private_temp_dir(
+    parent: &std::path::Path,
+    mut name: impl FnMut() -> Result<String, String>,
+) -> Result<PathBuf, String> {
+    let builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        let mut builder = builder;
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+    };
+    let mut tries = 0;
+    loop {
+        let dir = parent.join(name()?);
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 8 => tries += 1,
+            Err(e) => return Err(format!("cannot create a temporary folder: {e}")),
+        }
+    }
+}
+
+/// `-q` has to come first: without it the user's own `.curlrc` applies too, and a line such as
+/// `trace-ascii` there would write the token to a file.
+fn curl_command(curl_exe: &std::path::Path, config: &std::path::Path) -> Command {
+    let mut command = Command::new(curl_exe);
+    command.arg("-q").arg("--config").arg(config);
+    command
+}
+
 /// Runs the system's curl with a one-off config file (so the token never appears on a
 /// command line) and returns the HTTP status and body.
 fn curl(
@@ -513,21 +554,8 @@ fn curl(
     body: Option<&str>,
     loopback: bool,
 ) -> Result<(u16, String), String> {
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let curl_exe = memb_win::system_curl()?;
-    let dir = std::env::temp_dir().join(format!(
-        "memb-sf-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    // The token goes in here. The temp folder may be shared, so a folder that somebody else already
-    // made under this name is refused, and nobody else can enter ours.
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder
-        .create(&dir)
-        .map_err(|e| format!("cannot create a temporary folder: {e}"))?;
+    let dir = private_temp_dir(&std::env::temp_dir(), random_name)?;
     let result = (|| {
         let escape = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
         let mut config = format!(
@@ -548,9 +576,7 @@ fn curl(
         let config_path = dir.join("curl.cfg");
         std::fs::write(&config_path, config)
             .map_err(|e| format!("cannot write the request: {e}"))?;
-        let out = Command::new(&curl_exe)
-            .arg("--config")
-            .arg(&config_path)
+        let out = curl_command(&curl_exe, &config_path)
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
             .output()
@@ -608,6 +634,57 @@ mod tests {
             key_path: key,
             base_url,
         }
+    }
+
+    #[test]
+    fn the_token_folder_is_new_and_private_even_when_a_name_is_taken() {
+        let parent = std::env::temp_dir().join(random_name().unwrap());
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::create_dir(parent.join("taken")).unwrap();
+        let mut names = ["free", "taken"].map(String::from).to_vec();
+        let dir = private_temp_dir(&parent, || Ok(names.pop().unwrap())).unwrap();
+        assert_eq!(dir, parent.join("free"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        assert!(private_temp_dir(&parent, || Ok("taken".into())).is_err());
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn the_users_curlrc_cannot_make_curl_log_the_token() {
+        let home = private_temp_dir(&std::env::temp_dir(), random_name).unwrap();
+        let log = home.join("trace.txt");
+        let config = home.join("curl.cfg");
+        let shown = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
+        let trace = format!("trace-ascii = \"{}\"\n", shown(&log));
+        for name in [".curlrc", "_curlrc"] {
+            std::fs::write(home.join(name), &trace).unwrap();
+        }
+        // Port 9 of this machine: nothing answers, and a trace file would be made all the same.
+        std::fs::write(&config, "url = \"http://127.0.0.1:9/\"\nsilent\n").unwrap();
+        let curl = memb_win::system_curl().unwrap();
+        let run = |mut command: Command| {
+            for var in [
+                "HOME",
+                "CURL_HOME",
+                "XDG_CONFIG_HOME",
+                "USERPROFILE",
+                "APPDATA",
+            ] {
+                command.env(var, &home);
+            }
+            command.output().unwrap();
+            log.exists()
+        };
+        assert!(!run(curl_command(&curl, &config)));
+        let mut plain = Command::new(&curl);
+        plain.arg("--config").arg(&config);
+        assert!(run(plain), "the test would notice a .curlrc that is read");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
