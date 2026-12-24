@@ -921,9 +921,18 @@ impl Curator {
 
     /// In a second look: a proposal that may say what the first look queued is asked about once.
     fn check_earlier(&mut self, p: &Proposed) -> Result<(), String> {
-        let Some(earlier) = self.spec.earlier.as_ref().filter(|e| !e.is_empty()) else {
+        use memb_curator::CuratorAction as A;
+        let Some(earlier) = self.spec.earlier.as_ref() else {
             return Ok(());
         };
+        // Sent to find more, an agent finds lessons nobody asked for, and a lesson changes how
+        // every assistant works.
+        if matches!(p.action, A::LessonAdd { .. } | A::LessonMerge { .. }) {
+            return Err("a second look proposes no lessons; leave it out".into());
+        }
+        if earlier.is_empty() {
+            return Ok(());
+        }
         let text = |k: &str| p.action_json.get(k).and_then(Value::as_str).unwrap_or("");
         let node = p.action_json.get("id").and_then(Value::as_u64);
         let key = format!("{}|{node:?}|{}", text("action"), text("title"));

@@ -112,8 +112,8 @@ auto_apply = false           # true: valid proposals are applied without a typed
 max_auto_edits = 0           # 0..=50: most proposals one run applies by itself, the rest wait for review; 0 (the default since 0.37.0) is no limit
 auto_apply_lessons = true    # auto_apply covers lessons too, merges included (default true since 0.60.0); false: they wait for you in `memb proposals`
 
-# second_look = true         # 0.67.0: when an agent has gone over the evidence, a second one looks for what it missed; about
-                             # twice the model use. Commented out: an older memb refuses a file that has it
+# second_look = true         # 0.67.0: when an agent has gone over the evidence, a second one looks for what it missed; 60 to
+                             # 80% more model use. Commented out: an older memb refuses a file that has it
 
 [scheduler]                  # used by `memb daemon`
 routine_wib_hour = 15        # 0..=23, Western Indonesia Time (UTC+7)

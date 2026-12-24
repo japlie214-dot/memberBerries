@@ -313,7 +313,7 @@ pub const MAX_PACKETS_PER_RUN: usize = 12;
 pub const SECOND_LOOK_DEADLINE_SECS: u64 = 300;
 
 /// What the agent of a second look is told on top of [`build_agent_prompt`].
-pub const SECOND_LOOK: &str = "\n\nThis is a second look. Another curator has just been through this evidence; review shows what it queued. Its proposals stand: do not repeat, reword or judge them. Read the original words of every chunk yourself (scroll_chunk_read to the end) and look only for what is durable and still missing: a fact said in passing, a changed value, a reason or an exception, a second subject in the same conversation, a correction of how the agent works. A claim can hang under one of its facts by naming that proposal in after_proposals. The durable test is as strict as before, and finding nothing is a good result: then call finish at once. You need not defer anything.";
+pub const SECOND_LOOK: &str = "\n\nThis is a second look. Another curator has just been through this evidence; review shows what it queued. Its proposals stand: do not repeat, reword or judge them. Read the original words of every chunk yourself (scroll_chunk_read to the end) and look only for what is durable and still missing: a fact said in passing, a changed value, a reason or an exception or a second subject in the same conversation. Lessons are the first look's: propose none. A claim can hang under one of its facts by naming that proposal in after_proposals. The durable test is as strict as before, and finding nothing is a good result: then call finish at once. You need not defer anything.";
 
 /// The reasons a `defer` may give.
 pub const DEFER_REASONS: [&str; 6] = [
