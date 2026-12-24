@@ -8,11 +8,21 @@
     {
       "name": "memb",
       "description": "Unified local memory graph with a read-only web inspector. Requires access to the Windows runtime.",
-      "version": "0.65.0",
+      "version": "0.66.0",
       "source": {
         "source": "archive",
-        "url": "https://github.com/japlie214-dot/memberBerries/releases/download/v0.65.0/memb-0.65.0.zip",
-        "sha256": "618fc4cc335df937655774f2a2cdea47f6354d935432986d2b49e6ceb42ee468"
+        "url": "https://github.com/japlie214-dot/memberBerries/releases/download/v0.66.0/memb-0.66.0.zip",
+        "sha256": "580f9787f6a1e9fe2c9ca972ddd7d299871f947dd14a75d0a95cbc8656304e49"
+      }
+    },
+    {
+      "name": "memb-linux",
+      "description": "Unified local memory graph with a read-only web inspector. For Linux on x86-64.",
+      "version": "0.66.0",
+      "source": {
+        "source": "archive",
+        "url": "https://github.com/japlie214-dot/memberBerries/releases/download/v0.66.0/memb-0.66.0-linux-x64.zip",
+        "sha256": "087b0ea179cb717088fdab81f171fdd7678eb54b4464ff5c99d4988b60b2f799"
       }
     }
   ]
