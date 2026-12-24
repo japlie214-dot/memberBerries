@@ -1,6 +1,6 @@
 # Configuration (`config.toml`)
 
-memb runs without any configuration. To change a limit, put a `config.toml` next to the database: `%USERPROFILE%\.memberBerries\data\config.toml` (memb's own per-user folder, the default; the first run writes this file with every setting and its default), or inside the absolute directory named by `MEMB_DATA_DIR`. `memb config list|get|set|unset` reads and writes it with the same validation (a typo or an out-of-range value is refused and the file is left as it was) and keeps your comments. [config.example.toml](../config.example.toml) lists every supported setting with its default.
+memb runs without any configuration. To change a limit, put a `config.toml` next to the database: `%USERPROFILE%\.memberBerries\data\config.toml` (memb's own per-user folder, the default; the first run writes this file with every setting and its default), or inside the absolute directory named by `MEMB_DATA_DIR`. `memb config list|get|set|unset` reads and writes it with the same validation (a typo or an out-of-range value is refused and the file is left as it was) and keeps your comments. [config.example.toml](../config.example.toml) lists every supported setting with its default. On Linux the file is `~/.memberBerries/data/config.toml` ([what else differs](Install.md#linux)).
 
 ## Rules
 

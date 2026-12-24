@@ -73,7 +73,7 @@ Rehearsed with real older builds (`scripts/pocket-compat-rehearsal.py`, and the 
 
 ## Linux
 
-For x86-64 with glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40), and `curl`. The plugin `memb-linux` in the marketplace is the Claude Code plugin with the Linux program; inside Claude Code its name is `memb`. There is no Linux package for Codex or Antigravity yet; both can start `~/.memberBerries/bin/memb mcp` as a stdio server.
+For x86-64 with glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40), and `curl`. The plugin `memb-linux`, in the marketplace from the first release built with it, is the Claude Code plugin with the Linux program; inside Claude Code its name is `memb`. There is no Linux package for Codex or Antigravity yet; both can start `~/.memberBerries/bin/memb mcp` as a stdio server.
 
 To build and install it from a checkout:
 
@@ -84,18 +84,23 @@ claude plugin marketplace add ./dist/linux-marketplace
 claude plugin install memb-linux@memberberries-local
 ```
 
-`python3 scripts/smoke-packages.py` checks the package. What this wiki says about Windows holds with these differences:
+`python3 scripts/smoke-packages.py` checks the package. What this wiki says about Windows holds with these differences (where a page writes `memb.exe` and `\`, read `memb` and `/`):
 
 | Windows | Linux |
 |---|---|
 | `%USERPROFILE%\.memberBerries\data` and `\bin` | `~/.memberBerries/data` and `/bin`; new files are readable by you only |
 | the old `%LOCALAPPDATA%\memberBerries` folder, `memb setup migrate` | none |
 | the `MemberBerriesDaemon` scheduled task and its console window | the systemd user service of that name; `systemctl --user status MemberBerriesDaemon`, log: `journalctl --user -u MemberBerriesDaemon` |
-| 2 GiB cap on the daemon and the MCP server | 2 GiB cap on the daemon service; the MCP server has only its memory governor |
+| 2 GiB cap on the daemon and the MCP server | 2 GiB cap on the daemon service with all it starts; the MCP server has only its memory governor |
 | named pipe of the embedding service | a socket in `/run/user/<uid>`, else in `/tmp/memb-<uid>` |
 | `%VAR%` in `config.toml` | the same spelling, for example `%HOME%/vault` |
+| Windows' own `curl.exe` | the system's `curl` |
+| `memb uninstall` needs `USERPROFILE` and `LOCALAPPDATA`, and removes the user variable `MEMB_DATA_DIR` | it needs `HOME`; take variables out of your shell's files yourself |
+| `icacls` for the `secrets` folder | `chmod 700 ~/.memberBerries/secrets` |
 
-The service keeps the `PATH` that memb was set up with, so that the daemon finds `agy`, `codex` or `opencode`. After installing one of them somewhere new, run `memb setup task` again.
+The service keeps the `PATH` that memb was set up with, so that the daemon finds `agy`, `codex` or `opencode`. After installing one of them somewhere new, run `memb setup task` again. It sees no other variable of your shell: a `MEMB_DATA_DIR` or a proxy set in `~/.bashrc` does not reach it, and without `MEMB_DATA_DIR` the daemon works on `~/.memberBerries/data`. Put such a variable in `~/.config/environment.d/memb.conf` as well (`MEMB_DATA_DIR=/absolute/folder`) and sign in again.
+
+**On a machine that other people use too**, run `memb config set web.require_key true`. Without it every account on the machine can read your memories and conversations through the [Inspector](Inspector.md) at `127.0.0.1:7741`, whatever the permissions of your files say. `memb config set web.enabled false` and a restart of the daemon switch the page off.
 
 ## Cloud embeddings (Snowflake AI_EMBED)
 
@@ -111,7 +116,7 @@ warehouse = "YOUR_WAREHOUSE"
 key_file  = '%LOCALAPPDATA%\memberBerries\secrets\snowflake_private_key.p8'   # single quotes: a TOML literal string, backslashes stay as they are
 ```
 
-The key is an unencrypted PKCS#8 private key (`-----BEGIN PRIVATE KEY-----`) registered on your Snowflake user (`ALTER USER ... SET RSA_PUBLIC_KEY=...`). It stays in that file: memb reads it, signs a short-lived token with it and never copies, prints or sends it. Keep it somewhere only your user can read, for example:
+The key is an unencrypted PKCS#8 private key (`-----BEGIN PRIVATE KEY-----`) registered on your Snowflake user (`ALTER USER ... SET RSA_PUBLIC_KEY=...`). It stays in that file: memb reads it, signs a short-lived token with it and never copies, prints or sends it. Keep it somewhere only your user can read, for example (on Linux: `chmod 700` on its folder, and `key_file = '%HOME%/.memberBerries/secrets/snowflake_private_key.p8'`):
 
 ```powershell
 icacls "%LOCALAPPDATA%\memberBerries\secrets" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"
@@ -136,4 +141,4 @@ memb reads your machine (CPU features, physical cores, RAM) and picks the build 
 - To let memb do this on its own, set `embeddings.auto_download = true`: the daily routine then downloads the model once if none is installed and no other backend is chosen.
 - An explicit choice always wins: `embeddings.gemma_model_dir`, `embeddings.port` or `embeddings.enabled = false`.
 - A search never waits for the vector index. After the model appears (or after nodes change) a search answers at once from lexical search plus the vectors that are already saved, and the MCP server embeds the missing nodes in the background (about 0.3 s per node: 100 nodes took 33 s), saving its progress every 16 nodes so an interrupted build resumes where it stopped. Hooks and `memb search` never start a build. `memb doctor` shows whether the index is up to date.
-- It needs Windows' own `curl.exe` (present on Windows 10 and later).
+- It needs Windows' own `curl.exe` (present on Windows 10 and later), or on Linux the system's `curl`.

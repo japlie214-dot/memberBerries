@@ -4,7 +4,7 @@ The v0.4 inspector displays the **unified** local memory graph in a browser. Pro
 
 ## Local web app
 
-Run the Windows executable from a directory you control:
+Run the Windows executable from a directory you control (on [Linux](Install.md#linux): `memb web`):
 
 ```powershell
 .\memb.exe web
@@ -42,7 +42,7 @@ When `memb daemon` runs, the inspector runs with it: on `http://127.0.0.1:7741/`
 
 **Since 0.52.4:** the sections are tabs (Graph, Forms, Pulse, Activity, Curator, Scrolls, History, Checks, Settings, Health), the last one is remembered in this browser. The private address is needed once: opening it stores the key in this browser, and the plain address connects after that; without a key the page says so. **Scrolls** is a table of every captured session (up to 100): what it is about, client, first captured, last active, open messages, chunks and Read scroll, in two groups, waiting for the curator and consumed. The opening lines come from `/api/scrolltitles` (key, capture on). The key is kept in this browser's local storage for this address only; a refused key is forgotten.
 
-**Since 0.52.5 the page needs no key to read** (`web.require_key`, default false; `memb config set web.require_key true` brings the key back for reads). Changes, which are the settings, the switches and the daemon restart, still need the private address from `memb web url`, opened once in a browser. Anyone who can reach the port on this machine can read the page while the key is off.
+**Since 0.52.5 the page needs no key to read** (`web.require_key`, default false; `memb config set web.require_key true` brings the key back for reads). Changes, which are the settings, the switches and the daemon restart, still need the private address from `memb web url`, opened once in a browser. Anyone who can reach the port on this machine can read the page while the key is off; that includes every other account on it, so turn the key on where others sign in too.
 
 ## The rebuilt page
 

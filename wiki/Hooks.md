@@ -2,6 +2,8 @@
 
 Hooks let memb record short rolling "scrolls" of your conversations and, on supported hosts, offer relevant nodes back to the model. **Capture is on by default** (changed in 0.21.0: that is what memb is for). The packages ship the hook files and `memb.exe hook` records your user and assistant messages in the data folder unless you turn it off: `scroll.capture = false` in config.toml (`memb config set scroll.capture false`), `MEMB_SCROLL_CAPTURE=0` in the environment of the host, `MEMB_NO_MEMORY=1` for one session, or an ignored directory. A disabled hook reads no input and creates no database.
 
+On Linux the hooks run `sh ${CLAUDE_PLUGIN_ROOT}/server/memb.sh hook ...`, which starts the `memb` beside it, and only the Claude Code package exists; see [Linux](Install.md#linux).
+
 ## Switches
 
 | Variable | Effect |
