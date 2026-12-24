@@ -115,12 +115,12 @@ impl Profile {
             command.current_dir(dir);
         }
         let mut child = command.spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(stdin.as_bytes())
-            .unwrap();
+        // A refusal can end memb before it reads its input, and then the pipe is gone: that is no
+        // failure here, the caller checks what memb said and its exit code.
+        match child.stdin.take().unwrap().write_all(stdin.as_bytes()) {
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            written => written.unwrap(),
+        }
         child.wait_with_output().unwrap()
     }
 }
