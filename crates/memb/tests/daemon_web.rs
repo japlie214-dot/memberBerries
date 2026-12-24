@@ -81,7 +81,18 @@ fn the_daemon_serves_the_inspector_with_a_key_that_survives_a_restart() {
         .trim()
         .to_string();
     assert!(key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()));
-    // Reads are keyless by default. Enabling the guard applies without a restart.
+    // Reads are keyless by default on Windows only. A change of the setting applies without a restart.
+    let without = get(port, "/api/pockets", None).unwrap();
+    assert_eq!(
+        without.starts_with("HTTP/1.1 200 OK"),
+        cfg!(windows),
+        "{without}"
+    );
+    std::fs::write(
+        dir.join("config.toml"),
+        format!("[web]\nport = {port}\nrequire_key = false\n"),
+    )
+    .unwrap();
     let without = get(port, "/api/pockets", None).unwrap();
     assert!(without.starts_with("HTTP/1.1 200 OK"), "{without}");
     std::fs::write(
