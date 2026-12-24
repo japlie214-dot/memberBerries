@@ -324,16 +324,16 @@ pub const AGY_COMMAND: &str = "agy --model gemini-4-hydrogen-medium --disable-sl
 /// Codex plugins, skills, hooks, memories and AGENTS.md.
 pub const CODEX_COMMAND: &str = "codex exec -m gpt-6-luna -c model_reasoning_effort=high -s read-only --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -c project_doc_max_bytes=0 --disable apps --disable plugins --disable hooks --disable goals --disable multi_agent --disable in_app_browser --disable browser_use --disable computer_use --disable tool_suggest --disable skill_search --disable skill_mcp_dependency_install --disable view_image --disable sleep_tool --disable remote_plugin --disable plugin_sharing --disable memories";
 
-/// opencode, `opencode/deepseek-v4.1-flash-free` at medium variant, for `curator.cli_command`.
+/// opencode, `opencode/deepseek-v4.1-flash-free`, for `curator.cli_command`.
 /// memb adds the isolation (an empty config directory, permissions denied, no plugins) itself.
 /// Only documented (config.example.toml, wiki/Operations.md); a test keeps the text in step.
 #[cfg(test)]
 pub const OPENCODE_DEEPSEEK_COMMAND: &str =
-    "opencode run --pure --print-logs --format json --variant medium -m opencode/deepseek-v4.1-flash-free";
+    "opencode run --standalone --print-logs --format json -m opencode/deepseek-v4.1-flash-free";
 /// opencode, `azure/gpt-6-luna` at high variant.
 #[cfg(test)]
 pub const OPENCODE_LUNA_COMMAND: &str =
-    "opencode run --pure --print-logs --format json --variant high -m azure/gpt-6-luna";
+    "opencode run --standalone --print-logs --format json -m azure/gpt-6-luna#high";
 
 impl Curator {
     /// Every model after `cli_command`, in the order they are tried: the first fallback

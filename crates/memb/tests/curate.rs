@@ -1186,7 +1186,7 @@ fn real_opencode(tag: &str, model: &str, variant: &str, may_hit_quota: bool) {
     std::fs::write(
         dir.0.join("config.toml"),
         format!(
-            "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"opencode run --pure --print-logs --format json --variant {variant} -m {model}\"\nfallback_command = \"\"\n"
+            "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"opencode run --standalone --print-logs --format json -m {model}{variant}\"\nfallback_command = \"\"\n"
         ),
     )
     .unwrap();
@@ -1230,18 +1230,13 @@ fn real_opencode(tag: &str, model: &str, variant: &str, may_hit_quota: bool) {
 #[test]
 #[ignore]
 fn real_opencode_azure_gpt_6_luna_summarizes_through_memb_curate() {
-    real_opencode("realocluna", "azure/gpt-6-luna", "high", false);
+    real_opencode("realocluna", "azure/gpt-6-luna", "#high", false);
 }
 
 #[test]
 #[ignore]
 fn real_opencode_deepseek_free_summarizes_or_reports_its_quota() {
-    real_opencode(
-        "realocds",
-        "opencode/deepseek-v4.1-flash-free",
-        "medium",
-        true,
-    );
+    real_opencode("realocds", "opencode/deepseek-v4.1-flash-free", "", true);
 }
 
 /// The durability gate on a real model: two sessions that both open with a standing-sounding
@@ -1397,4 +1392,73 @@ fn real_agy_summarizes_and_proposes_through_memb_curate() {
         "curation changed no node"
     );
     let _ = topic;
+}
+
+/// An embedding service for which every text means the same.
+fn same_meaning_service() -> u16 {
+    use std::io::{Read, Write as _};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&request).into_owned();
+                if let Some(split) = text.find("\r\n\r\n") {
+                    let length = text[..split]
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Content-Length: "))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if request.len() >= split + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let body = r#"{"embedding":[0.5,-0.25,0.125,1.0]}"#;
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    port
+}
+
+/// A model that works from one prompt cannot be asked again, so what may repeat a memory waits for
+/// the person, also with auto-apply on.
+#[test]
+fn a_possible_repeat_from_a_text_model_is_not_applied_by_itself() {
+    let port = same_meaning_service();
+    let dir = Dir::new(
+        "repeat",
+        &format!("auto_apply = true\n\n[embeddings]\nport = {port}\nmodel_id = \"synthetic-v1\"\n"),
+    );
+    let topic = dir.seed();
+    let known = dir
+        .store()
+        .remember(Draft {
+            title: "Release gate".into(),
+            desc: "The gate runs before tagging".into(),
+            form: Form::Fact,
+            edges: memb_core::edges_to(&[topic]),
+            properties: Default::default(),
+        })
+        .unwrap()
+        .id;
+    dir.reply(&json!([
+        {"action":"KNOWLEDGE_UPSERT","title":"Nothing ships unchecked","desc":"Every version passes the checks","parents":[topic],"source_chunks":[CHUNK]},
+        {"action":"UPDATE","id":known,"patch":{"desc":"The gate runs before every tag"},"source_chunks":[CHUNK]}
+    ]));
+    let out = dir.run(&["curate"], "");
+    let err = text(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let summary = json_line(&out.stdout);
+    assert_eq!(summary["auto_applied"], json!([2]), "{err}");
+    assert_eq!(summary["held_for_review"], 1, "{err}");
+    assert!(err.contains("may repeat a memory"), "{err}");
 }

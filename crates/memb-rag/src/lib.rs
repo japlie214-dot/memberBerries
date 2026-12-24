@@ -965,6 +965,45 @@ pub fn lessons_near(
     Ok(Some(near.into_iter().map(|n| n.1).collect()))
 }
 
+/// A fact or claim this close to one of the graph may say it again. Measured with EmbeddingGemma
+/// on made-up memories of nine kinds and three languages (the example `repeat_probe`): it asks for
+/// 12 of 12 repeats, 4 of 5 changed values and 1 of 14 neighbours; at 0.84 it missed four repeats.
+/// Four repeats a real graph had saved scored 0.856 to 0.879. It only asks for a second look, so
+/// it is lower than `NEARLY_SAME`.
+const MEMORY_NEAR: f32 = 0.80;
+
+/// The active facts and claims whose meaning is near that of one not saved yet, closest first;
+/// `None` without an embedding backend.
+pub fn memories_near(
+    store: &Store,
+    nodes: &std::collections::BTreeMap<u64, Node>,
+    title: &str,
+    desc: &str,
+) -> Result<Option<Vec<u64>>, String> {
+    let Some((tag, own)) = embed_node(title, desc)? else {
+        return Ok(None);
+    };
+    let Some((theirs, vectors)) = node_vectors(store)? else {
+        return Ok(None);
+    };
+    if theirs != tag {
+        return Ok(None);
+    }
+    let mut near: Vec<(f32, u64)> = vectors
+        .iter()
+        .filter(|(id, v)| {
+            v.data.len() == own.data.len()
+                && nodes.get(id).is_some_and(|n| {
+                    matches!(n.form, memb_core::Form::Fact | memb_core::Form::Claim)
+                })
+        })
+        .map(|(id, v)| (own.cosine(v), *id))
+        .filter(|(s, _)| *s >= MEMORY_NEAR)
+        .collect();
+    near.sort_by(|a, b| b.0.total_cmp(&a.0));
+    Ok(Some(near.into_iter().map(|n| n.1).collect()))
+}
+
 /// What a node is embedded as by the active backend, with the tag of the vector.
 /// `Ok(None)` when no embedding backend is configured.
 pub fn embed_node(title: &str, desc: &str) -> Result<Option<(String, QuantizedVec)>, String> {

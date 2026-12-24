@@ -729,12 +729,30 @@ fn facts_of_one_project_are_not_details_of_each_other_and_a_refusal_names_every_
 #[test]
 #[ignore = "calls a real model (opencode, azure gpt-6-luna)"]
 fn real_opencode_luna_curates_as_a_subagent() {
-    let root = std::env::temp_dir().join(format!("memb-cursrv-real-{}", std::process::id()));
+    real_curation(
+        "luna",
+        "opencode run --standalone --print-logs --format json -m azure/gpt-6-luna#high",
+    );
+}
+
+/// The same with Claude Haiku, which only gets memb's curator tools.
+#[test]
+#[ignore = "calls a real model (claude, haiku)"]
+fn real_claude_curates_as_a_subagent() {
+    let log = real_curation(
+        "claude",
+        "claude -p --model claude-haiku-5-5 --effort medium",
+    );
+    assert!(log.contains("claude-agentic"), "{log}");
+}
+
+fn real_curation(name: &str, command: &str) -> String {
+    let root = std::env::temp_dir().join(format!("memb-cursrv-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(
         root.join("config.toml"),
-        "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"opencode run --pure --print-logs --format json --variant high -m azure/gpt-6-luna\"\nfallback_command = \"\"\nprotocol = \"agentic\"\n",
+        format!("[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"{command}\"\nfallback_command = \"\"\nprotocol = \"agentic\"\n"),
     )
     .unwrap();
     let store = Store::open(&root).unwrap();
@@ -834,6 +852,7 @@ fn real_opencode_luna_curates_as_a_subagent() {
         claim: 0,
     });
     assert!(out.status.success(), "memb curate failed");
+    String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
 #[test]
@@ -1078,5 +1097,78 @@ fn a_run_tags_its_proposals_lists_them_and_can_be_rolled_back_as_one() {
         String::from_utf8_lossy(&out.stderr).contains("refusing to decide a proposal"),
         "{}",
         String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// An embedding service for which every text means the same.
+fn same_meaning_service() -> u16 {
+    use std::io::{Read, Write as _};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&request).into_owned();
+                if let Some(split) = text.find("\r\n\r\n") {
+                    let length = text[..split]
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Content-Length: "))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if request.len() >= split + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let body = r#"{"embedding":[0.5,-0.25,0.125,1.0]}"#;
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    port
+}
+
+/// A repeat in other words: no word check sees it, so memb compares the meaning and shows the agent
+/// what the graph holds, once. The agent's answer settles it.
+#[test]
+fn a_memory_said_in_other_words_is_shown_to_the_agent_before_it_is_queued() {
+    let run = Run::new("repeat", 8, 600_000);
+    let port = same_meaning_service().to_string();
+    let env = [
+        ("MEMB_EMBED_PORT", port.as_str()),
+        ("MEMB_EMBED_MODEL_ID", "synthetic-v1"),
+    ];
+    let mut a = run.agent_env(&env);
+    let fact = json!({"action": "KNOWLEDGE_UPSERT", "title": "Nothing ships unchecked",
+        "desc": "Every version passes the checks", "parents": [run.topic], "source_chunks": [CHUNK]});
+    let (told, err) = a.tool("propose", fact.clone());
+    assert!(err, "{told}");
+    assert!(
+        told.contains("may hold this already") && told.contains("Release gate description"),
+        "{told}"
+    );
+    assert!(
+        told.contains("UPDATE") && told.contains("already_known"),
+        "{told}"
+    );
+    let mut sure = fact;
+    sure["acknowledge_similar"] = json!([run.fact, run.claim]);
+    let (ok, err) = a.tool("propose", sure);
+    assert!(!err, "{ok}");
+    // A claim is near the fact it is about; only the other claim is named.
+    let claim = json!({"action": "CLAIM_ADD", "title": "Checks come before everything",
+        "desc": "Nothing is done before them", "parents": [run.fact], "source_chunks": [CHUNK]});
+    let (told, err) = a.tool("propose", claim);
+    assert!(err, "{told}");
+    assert!(
+        told.contains(&format!("acknowledge_similar:[{}]", run.claim)),
+        "{told}"
     );
 }

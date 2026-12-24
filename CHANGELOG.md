@@ -5,6 +5,16 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.67.0 (unreleased)
+
+- **Claude Code curates as an agent.** `claude -p --model claude-haiku-5-5 --effort medium` can take any place in the chain. It searches and reads the graph through memb's curator tools like opencode does, instead of answering one prompt. memb allows it nothing else: no shell, files, web, plugins or settings of yours; if it reports any other tool, memb stops it and tries the next model.
+- **Fewer repeated memories.** A model that works from one prompt (agy, codex) was shown the 200 oldest nodes, so in a larger graph it proposed again what had been learned lately. It now gets up to 400: those near the conversation, the topics, then the newest, and it is told how many are missing.
+- **memb catches repeats itself.** A new fact or claim is compared by meaning with those of the graph (lessons already were). An agent is shown the memories that may say it already and has to update one, set the evidence aside, or say that its own is different. A model that works from one prompt cannot be asked, so there a possible repeat waits for you, also with automatic saving on. The limit was checked on made-up memories of unrelated subjects in three languages (`repeat_probe`): it asked about all 12 repeats and about 1 of 14 different memories.
+- **The chain keeps its order.** The models that work as agents used to go first whatever their place; now each model takes its turn where you put it.
+- **opencode 2:** the documented commands are for it now (`--standalone`, and the effort after the model as `#high`). memb adds `--standalone` when a command has neither it nor `--pure`, because opencode 2 otherwise answers through a shared service that memb's isolation does not reach. With opencode 1 your command stays as it is.
+- A model that sets something aside and says why is no longer reported as a skipped proposal.
+- agy still works from one prompt: whether it can be held to memb's tools has not been verified.
+
 ## 0.66.1 (2026-12-24)
 
 - **Backups on GitHub work with the `gh` that Ubuntu ships.** memb asked `gh` for an option that came with version 2.48, so with an older one (Ubuntu 24.04 and 26.04) `memb backup github` stopped with "unknown flag: --slurp". It no longer needs the option.

@@ -166,6 +166,13 @@ fn build_backend(command: &str, data_root: &std::path::Path) -> Result<Backend, 
             .map_err(|_| "could not create the curator opencode home directory")?;
         return Ok(backend.with_opencode(home));
     }
+    let is_claude = std::path::Path::new(backend.program())
+        .file_stem()
+        .is_some_and(|s| s.eq_ignore_ascii_case("claude"));
+    if is_claude {
+        // Claude Code gets memb's own confinement flags: no built-in tools, no user settings.
+        return Ok(backend.with_claude());
+    }
     Ok(backend)
 }
 
@@ -280,7 +287,7 @@ impl Models {
         prompt: &str,
         notice: &mut impl Write,
     ) -> Result<String, String> {
-        self.run_slots(store, now, purpose, prompt, notice, false)
+        self.run_slots(store, now, purpose, prompt, notice, 0..self.list.len())
     }
 
     /// True when `slot` runs as a subagent (agentic protocol on a model that supports it).
@@ -292,21 +299,30 @@ impl Models {
         (0..self.list.len()).any(|s| self.is_agentic_slot(s))
     }
 
-    /// True when some model is left for the text protocol after the agents had their turn.
-    pub fn any_text(&self) -> bool {
-        (0..self.list.len()).any(|s| !self.is_agentic_slot(s))
+    /// The chain cut where the way of working changes, in the order the models are tried: each
+    /// part's slots, and whether they run as agents.
+    pub fn parts(&self) -> Vec<(std::ops::Range<usize>, bool)> {
+        let mut parts: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
+        for slot in 0..self.list.len() {
+            let agentic = self.is_agentic_slot(slot);
+            match parts.last_mut() {
+                Some((slots, same)) if *same == agentic => slots.end = slot + 1,
+                _ => parts.push((slot..slot + 1, agentic)),
+            }
+        }
+        parts
     }
 
-    /// One call with the text protocol, on the models that did not run as agents.
+    /// One call with the text protocol, on the models in `slots`.
     pub fn run_text(
         &self,
         store: &Store,
         now: u64,
-        purpose: &str,
         prompt: &str,
+        slots: std::ops::Range<usize>,
         notice: &mut impl Write,
     ) -> Result<String, String> {
-        self.run_slots(store, now, purpose, prompt, notice, true)
+        self.run_slots(store, now, "curate", prompt, notice, slots)
     }
 
     fn run_slots(
@@ -316,14 +332,12 @@ impl Models {
         purpose: &str,
         prompt: &str,
         notice: &mut impl Write,
-        skip_agentic: bool,
+        slots: std::ops::Range<usize>,
     ) -> Result<String, String> {
         let mut resume_at: Option<u64> = None;
         let mut failure: Option<String> = None;
-        for (slot, model) in self.list.iter().enumerate() {
-            if skip_agentic && self.is_agentic_slot(slot) {
-                continue;
-            }
+        for slot in slots {
+            let model = &self.list[slot];
             let (until, strikes) = store.with_db(|db| links::quota_backoff(db, slot))?;
             if until > now {
                 resume_at = Some(resume_at.map_or(until, |r| r.min(until)));
@@ -412,8 +426,8 @@ impl Models {
         }
     }
 
-    /// Runs the agentic models (the ones that act as subagents) over `packets`, in chain
-    /// order. Each gets a run that holds only the packets nobody settled yet; a packet is
+    /// Runs the agentic models in `slots` (the ones that act as subagents) over `packets`, in
+    /// chain order. Each gets a run that holds only the packets nobody settled yet; a packet is
     /// settled when the agent proposed from it or deferred it (or said it was finished). A
     /// model that ends without settling everything, fails or is out of quota hands what is
     /// left to the next one. Proposals already queued stay queued.
@@ -422,6 +436,7 @@ impl Models {
         store: &Store,
         now: u64,
         packets: &[&packets::LinkedPacket],
+        slots: std::ops::Range<usize>,
         notice: &mut impl Write,
     ) -> Result<AgenticPass, String> {
         use memb_curator::agentic as ag;
@@ -432,7 +447,7 @@ impl Models {
             unsettled: (0..packets.len()).collect(),
             ..AgenticPass::default()
         };
-        for slot in 0..self.list.len() {
+        for slot in slots {
             if !self.is_agentic_slot(slot) || pass.unsettled.is_empty() {
                 continue;
             }
@@ -931,9 +946,26 @@ pub fn run_curate(
             fresh.push(packet);
         }
     }
-    let catalog: Vec<PromptNode> = all_nodes
+    // The text protocol lists the nodes a model may refer to, and a large graph does not fit:
+    // the nodes near this evidence come first, then the topics, then the newest nodes.
+    let near: std::collections::BTreeSet<u64> = fresh
+        .iter()
+        .flat_map(|p| p.related_nodes.iter().map(|r| r.id))
+        .collect();
+    let mut active: Vec<&memb_core::Node> = all_nodes
         .values()
         .filter(|n| n.status == memb_core::NodeStatus::Active)
+        .collect();
+    active.sort_by_key(|n| {
+        let rank = match (near.contains(&n.id), n.form == memb_core::Form::Topic) {
+            (true, _) => 0,
+            (_, true) => 1,
+            _ => 2,
+        };
+        (rank, std::cmp::Reverse(n.id))
+    });
+    let catalog: Vec<PromptNode> = active
+        .into_iter()
         .map(|n| PromptNode {
             id: n.id,
             form: format!("{:?}", n.form).to_lowercase(),
@@ -992,58 +1024,63 @@ pub fn run_curate(
     .map_err(|_| "output failed")?;
     let mut cited: Vec<String> = Vec::new();
     let mut judged: Vec<String> = Vec::new();
-    // Packets still to be judged with the text protocol.
-    let mut text_packets: Vec<&packets::LinkedPacket> = sent.clone();
+    // Indexes (into `sent`) of the packets nobody has judged yet. Each part of the chain gets
+    // what the parts before it left, so the models are tried in the order they are configured
+    // whether they work as agents or not.
+    let mut left: Vec<usize> = (0..sent.len()).collect();
     let mut progress = false;
-    if agentic {
-        let pass = models.run_agentic(store, now, &sent, notice)?;
-        progress = !pass.proposals.is_empty() || !pass.settled.is_empty();
-        summary.proposals.extend(pass.proposals.iter().copied());
-        cited.extend(pass.cited.iter().cloned());
-        judged.extend(pass.settled.iter().cloned());
-        // The text protocol knows no merge: two lessons wait for an agent.
-        text_packets = pass
-            .unsettled
-            .iter()
-            .map(|&i| sent[i])
-            .filter(|p| p.pair.is_none())
-            .collect();
-        if !pass.deferred.is_empty() {
-            let _ = writeln!(
-                notice,
-                "memb: agents deferred chunks: {}",
-                pass.deferred
-                    .iter()
-                    .map(|(r, n)| format!("{r} ({n})"))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            );
-        }
-        if !text_packets.is_empty() && !models.any_text() {
-            if !progress {
-                return Err(pass.failure.unwrap_or_else(|| match pass.resume_at {
-                    Some(at) => format!(
-                        "the model quota is used up; curation can resume in about {} (`memb curate --retry-now` tries anyway)",
-                        in_words(at.saturating_sub(now))
-                    ),
-                    None => "no model command is configured".into(),
-                }));
-            }
-            let _ = writeln!(
-                notice,
-                "memb: {} packet(s) were not settled and stay for the next run",
-                text_packets.len()
-            );
-            text_packets.clear();
-        }
-    }
+    let mut failure: Option<String> = None;
     let mut proposals = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
-    if !text_packets.is_empty() {
-        let owned: Vec<packets::LinkedPacket> = text_packets.iter().map(|p| (*p).clone()).collect();
+    for (slots, as_agents) in models.parts() {
+        if left.is_empty() {
+            break;
+        }
+        if as_agents {
+            let todo: Vec<&packets::LinkedPacket> = left.iter().map(|&i| sent[i]).collect();
+            let pass = models.run_agentic(store, now, &todo, slots, notice)?;
+            progress |= !pass.proposals.is_empty() || !pass.settled.is_empty();
+            summary.proposals.extend(pass.proposals.iter().copied());
+            cited.extend(pass.cited.iter().cloned());
+            judged.extend(pass.settled.iter().cloned());
+            left = pass.unsettled.iter().map(|&i| left[i]).collect();
+            if !pass.deferred.is_empty() {
+                let _ = writeln!(
+                    notice,
+                    "memb: agents deferred chunks: {}",
+                    pass.deferred
+                        .iter()
+                        .map(|(r, n)| format!("{r} ({n})"))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                );
+            }
+            failure = pass
+                .failure
+                .or_else(|| {
+                    pass.resume_at.map(|at| {
+                        format!(
+                            "the model quota is used up; curation can resume in about {} (`memb curate --retry-now` tries anyway)",
+                            in_words(at.saturating_sub(now))
+                        )
+                    })
+                })
+                .or(failure);
+            continue;
+        }
+        // The text protocol knows no merge: two lessons wait for an agent.
+        let for_text: Vec<usize> = left
+            .iter()
+            .copied()
+            .filter(|&i| sent[i].pair.is_none())
+            .collect();
+        if for_text.is_empty() {
+            continue;
+        }
+        let owned: Vec<packets::LinkedPacket> =
+            for_text.iter().map(|&i| (*sent[i]).clone()).collect();
         let (text_prompt, text_included) = backend::build_packet_prompt(&owned, &catalog);
-        let text_sent: Vec<&packets::LinkedPacket> =
-            text_included.iter().map(|&i| text_packets[i]).collect();
+        let text_sent: Vec<usize> = text_included.iter().map(|&i| for_text[i]).collect();
         if agentic {
             let _ = writeln!(
                 notice,
@@ -1052,29 +1089,39 @@ pub fn run_curate(
                 text_prompt.len()
             );
         }
-        match models.run_text(store, now, "curate", &text_prompt, notice) {
-            Ok(reply) => {
-                let allowed: BTreeMap<String, String> = text_sent
+        let allowed: BTreeMap<String, String> = text_sent
+            .iter()
+            .flat_map(|&i| {
+                sent[i]
+                    .chunks
                     .iter()
-                    .flat_map(|p| {
-                        p.chunks
-                            .iter()
-                            .map(|c| (c.chunk_id.clone(), c.session_id.clone()))
-                    })
-                    .collect();
-                let (found, reasons) = backend::parse_response_with_reasons(&reply, &allowed)?;
-                proposals = found;
-                skipped = reasons;
-                judged.extend(text_sent.iter().map(|p| p.hash.clone()));
+                    .map(|c| (c.chunk_id.clone(), c.session_id.clone()))
+            })
+            .collect();
+        match models
+            .run_text(store, now, &text_prompt, slots, notice)
+            .and_then(|reply| backend::parse_response_with_reasons(&reply, &allowed))
+        {
+            Ok((found, reasons)) => {
+                proposals.extend(found);
+                skipped.extend(reasons);
+                judged.extend(text_sent.iter().map(|&i| sent[i].hash.clone()));
+                left.retain(|i| !text_sent.contains(i));
+                progress = true;
             }
-            Err(e) if progress => {
-                let _ = writeln!(
-                    notice,
-                    "memb: the text models could not judge the rest ({e}); those packets stay for the next run"
-                );
-            }
-            Err(e) => return Err(e),
+            Err(e) => failure = Some(e),
         }
+    }
+    if !left.is_empty() {
+        let why = failure.unwrap_or_else(|| "no model command could judge them".into());
+        if !progress && left.iter().any(|&i| sent[i].pair.is_none()) {
+            return Err(why);
+        }
+        let _ = writeln!(
+            notice,
+            "memb: {} packet(s) were not settled and stay for the next run ({why})",
+            left.len()
+        );
     }
     for p in proposals {
         // The proposal is validated now and again when applied.
@@ -1259,6 +1306,24 @@ fn is_cascade(store: &Store, action: &CuratorAction) -> Result<bool, String> {
     })
 }
 
+/// True when the action adds a fact or claim that means nearly what the graph holds already. The
+/// fact a claim is about does not count: they are naturally near.
+fn may_repeat(store: &Store, action: &CuratorAction) -> Result<bool, String> {
+    let (title, desc, under): (_, _, &[u64]) = match action {
+        CuratorAction::KnowledgeUpsert { title, desc, .. } => (title, desc, &[]),
+        CuratorAction::ClaimAdd {
+            title,
+            desc,
+            parents,
+            ..
+        } => (title, desc, parents),
+        _ => return Ok(false),
+    };
+    let nodes = store.load_all_nodes()?;
+    Ok(memb_rag::memories_near(store, &nodes, title, desc)?
+        .is_some_and(|near| near.iter().any(|id| !under.contains(id))))
+}
+
 /// True when the action adds, changes or removes a lesson.
 fn is_about_a_lesson(store: &Store, action: &CuratorAction) -> Result<bool, String> {
     let id = match action {
@@ -1297,11 +1362,12 @@ fn auto_apply(
         n => n as usize,
     };
     let (mut applied, mut held) = (Vec::new(), 0);
+    let mut repeats = 0usize;
     for &id in ids {
         let Some(p) = store.with_db(|db| ledger::get(db, id))? else {
             continue;
         };
-        let ready = (|| -> Result<Option<Proposal>, String> {
+        let mut decide = || -> Result<Option<Proposal>, String> {
             // A proposal that hangs under another waits until that one is applied.
             let Ok(resolved) = resolve_after(store, &p) else {
                 return Ok(None);
@@ -1312,9 +1378,16 @@ fn auto_apply(
             if applied.len() >= limit || waits || is_cascade(store, &action)? {
                 return Ok(None);
             }
+            // An agent was shown what is near its proposal and answered. A text model gets no
+            // answer from memb, so what it may repeat waits for the person.
+            let by_text = p.run.as_ref().is_some_and(|r| r.starts_with('t'));
+            if by_text && may_repeat(store, &action)? {
+                repeats += 1;
+                return Ok(None);
+            }
             Ok(Some(Proposal::prepare(action, &p.sources)?))
-        })();
-        match ready {
+        };
+        match decide() {
             Ok(Some(prepared)) => match apply_recorded(store, id, prepared, now, true) {
                 Ok(_) => applied.push(id),
                 Err(reason) => {
@@ -1327,6 +1400,12 @@ fn auto_apply(
             },
             _ => held += 1,
         }
+    }
+    if repeats > 0 {
+        let _ = writeln!(
+            notice,
+            "memb: {repeats} of the proposals left for review may repeat a memory"
+        );
     }
     writeln!(
         notice,
@@ -2024,6 +2103,32 @@ mod tests {
         };
         let reply = models.run(&store, 1, "test", "p", &mut Vec::new()).unwrap();
         assert!(reply.contains("[]") && !reply.contains("SECOND"), "{reply}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn agents_and_text_models_take_their_turns_in_the_configured_order() {
+        let root = std::env::temp_dir().join(format!("memb-parts-{}", std::process::id()));
+        let chain = [
+            "opencode run -m a/b",
+            "agy --model g",
+            "codex exec",
+            "claude --model c",
+        ];
+        let mut models = Models {
+            list: chain
+                .iter()
+                .map(|c| build_backend(c, &root).unwrap())
+                .collect(),
+            log_dir: None,
+            agentic_root: Some(root.clone()),
+        };
+        assert_eq!(
+            models.parts(),
+            vec![(0..1, true), (1..3, false), (3..4, true)]
+        );
+        models.agentic_root = None;
+        assert_eq!(models.parts(), vec![(0..4, false)]);
         let _ = std::fs::remove_dir_all(root);
     }
 
