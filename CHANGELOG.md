@@ -9,6 +9,7 @@ adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the 
 
 - **Backups on GitHub work with the `gh` that Ubuntu ships.** memb asked `gh` for an option that came with version 2.48, so with an older one (Ubuntu 24.04 and 26.04) `memb backup github` stopped with "unknown flag: --slurp". It no longer needs the option.
 - **Backups on GitHub say which machine they are from.** The release of a machine has its name as the title, each file shows it beside its own name, and `memb backup github list` shows it. It is the name of the computer; `memb config set backup.device <name>` chooses another. The files keep their names, so an older memb still finds them, and a release from before gets its title with the next upload.
+- **A `#` in the path of the data folder** no longer stops the upload to GitHub.
 
 ## 0.66.0 (2026-12-24)
 

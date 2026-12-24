@@ -301,7 +301,15 @@ pub fn check_repo(repo: &str) -> Out<()> {
 
 /// Runs `gh` without a window and without questions, and stops it when it takes too long.
 fn gh(args: &[&str], limit: Duration) -> Out<String> {
+    gh_in(None, args, limit)
+}
+
+/// The same, started in `folder`.
+fn gh_in(folder: Option<&Path>, args: &[&str], limit: Duration) -> Out<String> {
     let mut command = Command::new("gh");
+    if let Some(folder) = folder {
+        command.current_dir(folder);
+    }
     command
         .args(args)
         .env("GH_PROMPT_DISABLED", "1")
@@ -389,6 +397,9 @@ fn read_assets(raw: &str) -> Out<Vec<Asset>> {
         .into_iter()
         .collect::<Result<_, _>>()
         .map_err(say("GitHub"))?;
+    if pages.is_empty() {
+        return Err("GitHub gave no answer".into());
+    }
     let mut out = Vec::new();
     for release in pages.into_iter().flatten() {
         let tag = release["tag_name"].as_str().unwrap_or_default();
@@ -412,6 +423,14 @@ fn read_assets(raw: &str) -> Out<Vec<Asset>> {
     Ok(out)
 }
 
+/// The folder to start `gh` in and the file as it wants it: `<file>#<what people see>`. The file
+/// keeps its name, by which every memb finds it. `gh` ends the path at the first `#`, and a folder
+/// may have one in its name, so the path is not part of it.
+fn to_upload<'a>(file: &'a Path, device: &str) -> (Option<&'a Path>, String) {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    (file.parent(), format!("{name}#{name} ({device})"))
+}
+
 impl Remote for GitHub {
     fn is_private(&self) -> Out<bool> {
         let raw = self.api("", &[])?;
@@ -428,10 +447,11 @@ impl Remote for GitHub {
         if let Ok(raw) = self.api(&format!("/releases/tags/{tag}"), &[]) {
             let release: Value = serde_json::from_str(&raw).map_err(say("GitHub"))?;
             if release["name"].as_str() != Some(device) {
-                gh(
+                // Only for the eye: a title that cannot be changed now must not cost the backup.
+                let _ = gh(
                     &["release", "edit", tag, "--repo", repo, "--title", device],
                     SHORT,
-                )?;
+                );
             }
         } else {
             // A release needs a commit to stand on, and a new repository has none.
@@ -451,12 +471,11 @@ impl Remote for GitHub {
                 SHORT,
             )?;
         }
-        // The file keeps its name, by which every memb finds it. What follows `#` is only shown.
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
-        let file = format!("{}#{name} ({device})", file.to_string_lossy());
         // An unfinished file of the same name, from an upload that was cut off, is written over.
-        gh(
-            &["release", "upload", tag, &file, "--repo", repo, "--clobber"],
+        let (folder, what) = to_upload(file, device);
+        gh_in(
+            folder,
+            &["release", "upload", tag, &what, "--repo", repo, "--clobber"],
             LONG,
         )
         .map(|_| ())
@@ -1318,6 +1337,11 @@ mod tests {
             "an upload that was cut off"
         );
         assert!(read_assets("[]").unwrap().is_empty());
+        assert!(read_assets("").is_err(), "nothing said is not no backups");
+        let file = Path::new("data#2").join("memb-auto-1.tar.gz.enc");
+        let (folder, what) = to_upload(&file, "desk");
+        assert_eq!(folder, Some(Path::new("data#2")));
+        assert_eq!(what, "memb-auto-1.tar.gz.enc#memb-auto-1.tar.gz.enc (desk)");
         // Two pages: one list after the other, as an older `gh` writes them.
         for between in ["", "\n"] {
             let both = read_assets(&format!("{list}{between}{list}")).unwrap();
