@@ -8,6 +8,7 @@ mod curator_report;
 mod diag;
 mod embed_service;
 mod errlog;
+mod handbook;
 mod inspector;
 mod mask;
 mod models;
@@ -1165,13 +1166,34 @@ fn run_inspect_node(args: &[String]) -> i32 {
         eprintln!("{INSPECT_USAGE}");
         return 2;
     };
-    let (memory, _cfg) = match settings_with_config() {
+    let (memory, cfg) = match settings_with_config() {
         Ok(opened) => opened,
         Err(reason) => {
             eprintln!("memb: inspect failed: {reason}");
             return 1;
         }
     };
+    if pocket == Some(memb_core::handbook::POCKET)
+        || (pocket.is_none() && memb_core::handbook::is_ours(id))
+    {
+        return match memb_core::handbook::nodes(cfg.attention.enabled).get(&id) {
+            Some(node) => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({"node": node})).unwrap_or_default()
+                );
+                0
+            }
+            None if id == memb_core::handbook::LONG_CHAT => {
+                eprintln!("memb: that lesson belongs to the watch over long chats, which is switched off; `memb config set attention.enabled true` brings both back");
+                1
+            }
+            None => {
+                eprintln!("memb: no such node in this pocket");
+                1
+            }
+        };
+    }
     let store = match pocket {
         None | Some(memb_store::MEMORY_POCKET) => memory,
         Some(pocket) => match Store::open_pocket(memory.root(), pocket) {
@@ -1945,6 +1967,22 @@ fn lessons_for(
     Ok((lessons.into_iter().cloned().collect(), hits))
 }
 
+/// The lessons of the Handbook a chat is given now (see `handbook::for_chat`), as text and as shown.
+fn from_handbook(
+    message: &str,
+    seen: &std::collections::BTreeMap<u64, u64>,
+    long_chat: bool,
+    most: usize,
+) -> (String, Vec<(u64, u64)>) {
+    let given = handbook::for_chat(message, seen, long_chat, most);
+    let (text, shown) = memb_rag::lesson::list_under(
+        memb_rag::lesson::HANDBOOK_HEADING,
+        &given.iter().collect::<Vec<_>>(),
+    );
+    let shown = shown.iter().map(|n| (n.id, n.updated_at_ms)).collect();
+    (text, shown)
+}
+
 /// Counts these memories as shown, after they were. A failure only means that they come again.
 fn keep_shown(
     store: &Store,
@@ -2115,16 +2153,22 @@ fn run_hook(
         let seen = store.with_db(|db| memb_scroll::shown_nodes(db, &session_key, reset))?;
         let (lessons, _) = lessons_for(&store, cwd.unwrap_or(""), "", &seen)?;
         let (lessons, shown) = memb_rag::lesson::list(&lessons.iter().collect::<Vec<_>>());
-        let shown: Vec<(u64, u64)> = shown.iter().map(|n| (n.id, n.updated_at_ms)).collect();
+        let mut shown: Vec<(u64, u64)> = shown.iter().map(|n| (n.id, n.updated_at_ms)).collect();
+        // The watch works in Claude Code only. Its lesson is said at the start and after a compaction,
+        // never again in between: that is the test.
+        let long_chat = cfg.attention.enabled && cli == "cc" && empty;
+        let (mut book, given) = from_handbook("", &seen, long_chat, 0);
+        if empty {
+            let more = handbook::more(given.len(), long_chat);
+            if !more.is_empty() {
+                book += if book.is_empty() { "" } else { "\n" };
+                book += &more;
+            }
+        }
+        shown.extend(given);
         activity.lessons = shown.len();
         let lines = project_lines(&store, &session_key, cwd.unwrap_or(""), budget, activity)?;
-        // Said once at the start and after a compaction, never again in between: that is the test.
-        let mark = if cfg.attention.enabled && cli == "cc" && empty {
-            attention::LESSON.to_owned()
-        } else {
-            String::new()
-        };
-        add_context(event, cli, &[lessons, mark, lines]);
+        add_context(event, cli, &[lessons, book, lines]);
         keep_shown(&store, &session_key, now_ms()?, &shown, reset, activity);
         return Ok(if activity.lines + activity.lessons > 0 {
             "project-shown"
@@ -2238,12 +2282,23 @@ fn run_hook(
     // Where no session start was reported, the first message brings those of the start. A trigger
     // counts in the shortest message too: "why not you?"
     let (mut lessons, named) = lessons_for(&store, cwd.unwrap_or(""), content, &seen)?;
+    let room = memb_rag::lesson::MOST_PER_MESSAGE - named;
+    // Beside the person's own, not in what they leave over.
+    let most = memb_rag::lesson::MOST_PER_MESSAGE;
+    // The request of the watch is never made twice in one context, however long it is, or its being
+    // forgotten would not show.
+    let long_chat = cfg.attention.enabled
+        && cli == "cc"
+        && !store
+            .with_db(|db| memb_scroll::was_shown(db, &session, memb_core::handbook::LONG_CHAT))?;
+    let (book, given) = from_handbook(content, &seen, long_chat, most);
     if !memb_scroll::should_retrieve_for_prompt_with(content, &limits) {
         activity.why = "short";
         let (text, shown) = memb_rag::lesson::list(&lessons.iter().collect::<Vec<_>>());
-        let shown: Vec<(u64, u64)> = shown.iter().map(|n| (n.id, n.updated_at_ms)).collect();
+        let mut shown: Vec<(u64, u64)> = shown.iter().map(|n| (n.id, n.updated_at_ms)).collect();
+        shown.extend(given);
         activity.lessons = shown.len();
-        add_context(event, cli, &[text, lines, nudge]);
+        add_context(event, cli, &[text, book, lines, nudge]);
         keep_shown(&store, &session, now, &shown, reset, activity);
         return Ok("recall-skipped");
     }
@@ -2279,13 +2334,10 @@ fn run_hook(
         .nodes
         .into_iter()
         .partition(|n| n.form == memb_core::Form::Lesson);
-    lessons.extend(
-        fitting
-            .into_iter()
-            .take(memb_rag::lesson::MOST_PER_MESSAGE - named),
-    );
+    lessons.extend(fitting.into_iter().take(room));
     let (lesson_text, listed) = memb_rag::lesson::list(&lessons.iter().collect::<Vec<_>>());
     let mut shown: Vec<(u64, u64)> = listed.iter().map(|n| (n.id, n.updated_at_ms)).collect();
+    shown.extend(given);
     activity.lessons = shown.len();
     for node in nodes {
         let text = serde_json::to_string(&node).map_err(|_| "serialization")?;
@@ -2300,7 +2352,13 @@ fn run_hook(
         add_context(
             event,
             cli,
-            &[lesson_text, lines, format!("{INJECT_PREFIX}{found}"), nudge],
+            &[
+                lesson_text,
+                book,
+                lines,
+                format!("{INJECT_PREFIX}{found}"),
+                nudge,
+            ],
         );
         activity.injected = selected.len();
         // After the answer went out: a hook that is ended before this only shows them again.
@@ -2308,7 +2366,7 @@ fn run_hook(
         keep_shown(&store, &session, now, &shown, reset, activity);
         return Ok("recall-injected");
     }
-    add_context(event, cli, &[lesson_text, lines, nudge]);
+    add_context(event, cli, &[lesson_text, book, lines, nudge]);
     keep_shown(&store, &session, now, &shown, reset, activity);
     Ok(if activity.lessons > 0 {
         "recall-injected"
@@ -3040,6 +3098,37 @@ impl Server {
         }
     }
 
+    /// `search` and `inspect` in the Handbook; anything else would change it.
+    fn handbook_tool(
+        &self,
+        name: &str,
+        mut args: serde_json::Map<String, Value>,
+    ) -> Result<Value, &'static str> {
+        let long_chat = self.switches.long_chat();
+        match name {
+            "search" => {
+                let filter = search_filter(&mut args)?;
+                let query = args
+                    .get("query")
+                    .filter(|_| args.len() == 1)
+                    .ok_or("invalid or extra arguments")?
+                    .as_str()
+                    .ok_or("query must be text")?;
+                let query = memb_core::validate_query(query)
+                    .map_err(|e| report(name, self.store.root(), e.to_string()))?;
+                Ok(Value::String(
+                    handbook::search(&query, &filter, long_chat).text(),
+                ))
+            }
+            "inspect" if args.len() == 1 => {
+                let id = positive_id(args.get("id"))?;
+                Ok(json!({"node": memb_core::handbook::nodes(long_chat).get(&id)}))
+            }
+            "inspect" => Err("invalid or extra arguments"),
+            _ => Err(memb_core::handbook::FIXED),
+        }
+    }
+
     fn call_inner(&mut self, name: &str, args: &Value) -> Result<Value, &'static str> {
         let mut args = args
             .as_object()
@@ -3056,6 +3145,21 @@ impl Server {
             "remember" | "search" | "inspect" | "update" | "supersede" | "retract"
         );
         let mut pocket_store: Option<Store> = None;
+        // The Handbook is no store: it is searched and read from the program itself. A lesson a chat
+        // was shown is found by its id alone.
+        let asked = args.get("pocket");
+        let its_id = || {
+            args.get("id")
+                .and_then(Value::as_u64)
+                .is_some_and(memb_core::handbook::is_ours)
+        };
+        if node_tool
+            && (asked.and_then(Value::as_str) == Some(memb_core::handbook::POCKET)
+                || (asked.is_none() && name != "remember" && its_id()))
+        {
+            args.remove("pocket");
+            return self.handbook_tool(name, args);
+        }
         if node_tool {
             if let Some(pocket) = args.remove("pocket") {
                 let id = pocket.as_str().ok_or("invalid or extra arguments")?;
@@ -3529,7 +3633,7 @@ fn public_error_kind(error: &str) -> (&'static str, Option<memb_store::ErrorKind
         "cannot supersede non-active node" => Some("cannot supersede a non-active node"),
         "supersede is restricted to claim nodes" => Some("supersede is restricted to claim nodes"),
         "pocket id is not valid" => Some("pocket must be \"memory\" or the id of a pocket (a to z, 0 to 9 and -, starting with a letter, 32 characters at most)"),
-        "no such pocket" => Some("no such pocket: use \"memory\" or the id of an existing pocket"),
+        "no such pocket" => Some("no such pocket: use \"memory\", \"Handbook\" (with a capital) or the id of an existing pocket"),
         "pocket is switched off" => Some("that pocket is switched off"),
         "pocket is read-only" => Some("that pocket is read-only"),
         "form is not attached to this pocket" => Some("that form is not attached to this pocket"),
@@ -3773,7 +3877,7 @@ fn tool_list() -> Vec<Value> {
             properties.insert("id".into(), id.clone());
         }
         if matches!(name, "remember" | "search" | "inspect" | "update" | "supersede" | "retract") {
-            properties.insert("pocket".into(), json!({"type":"string","description":"The pocket to use; left out it is `memory`, the Memory Pocket. Pockets are siloed: a node, an edge and a search never cross from one pocket to another."}));
+            properties.insert("pocket".into(), json!({"type":"string","description":"The pocket to use; left out it is `memory`, the Memory Pocket. `Handbook` holds memb's own lessons for agents, to search and read only. Pockets are siloed: a node, an edge and a search never cross from one pocket to another."}));
         }
         tools.push(json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":readonly,"destructiveHint":destructive,"openWorldHint":false}}));
     }

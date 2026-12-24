@@ -5,6 +5,17 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.65.0 (2026-12-24)
+
+memb brings a few lessons of its own, in a pocket nobody can change: the Handbook.
+
+- **The Handbook** (pocket `Handbook`) holds lessons for agents that are the same for everyone. It is part of the program: no tool, no curator, no import and no command can write to it, and a lesson changes only with a new version of memb. Agents `search` and `inspect` it like any other pocket, `list_pockets` shows it, and so does the Inspector.
+- **Up to 7 of its lessons can open a session**, beside the up to 7 the curator picks from your Memory Pocket. The others come up when a message has one of their trigger words, or when an agent looks them up; one line at the start says how many there are. Your own lessons come first.
+- It starts with two lessons: how to write a commit message that a reviewer can check the change against, which comes up when you write "commit", and the one below.
+- **The watch over long chats is on by default** (0.64.0: off). Its request is now a lesson of the Handbook, and `attention.enabled` is the switch of both: when it is off, the lesson is gone too. It works in Claude Code only, compacts after three strikes and never a chat below 100,000 tokens. Off: `memb config set attention.enabled false`, then restart Claude Code. If you had set it to `false` yourself, it stays off.
+- `memb config set attention.window` below `attention.strikes` now says that and which of the two to change first.
+- The curator knows what the Handbook says and does not propose the same again. A pocket of your own named `handbook` is another one and stays as it is.
+
 ## 0.64.0 (2026-12-23)
 
 Notice when a long chat no longer follows what was said at its start, and bring it back. Claude Code only, and off until you switch it on.

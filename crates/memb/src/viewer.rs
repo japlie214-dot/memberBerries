@@ -1,4 +1,5 @@
 use crate::switches::Switches;
+use memb_core::handbook;
 use memb_store::{check_pocket_id, Store, MEMORY_POCKET};
 use serde_json::Value;
 
@@ -25,6 +26,8 @@ pub fn graph(store: &Store, sw: &Switches, args: &Value) -> Result<Value, String
     let read_err = || "Cannot read the local store.".to_string();
     let mut graph = if pocket == MEMORY_POCKET {
         store.graph(retired).map_err(|_| read_err())?
+    } else if pocket == handbook::POCKET {
+        memb_store::graph_json(&handbook::nodes(sw.long_chat()), retired)
     } else {
         check_pocket_id(pocket).map_err(|_| "no such pocket".to_string())?;
         if sw.pockets_off_reason().is_some() || sw.pocket_off_reason(pocket).is_some() {
@@ -125,6 +128,10 @@ pub fn search(store: &Store, sw: &Switches, args: &Value) -> Result<Value, Strin
         filter_args.insert("where".into(), parsed);
     }
     let filter = crate::search_filter(&mut filter_args).map_err(String::from)?;
+    if pocket == Some(handbook::POCKET) {
+        let view = crate::handbook::search(query, &filter, sw.long_chat());
+        return serde_json::from_str(&view.json()).map_err(|_| "search failed".to_string());
+    }
     let opened = open_pocket_of(store, sw, pocket)?;
     let target = opened.as_ref().unwrap_or(store);
     let view = crate::run_search_filtered(target, query, &filter)
@@ -285,7 +292,12 @@ pub fn versions(store: &Store, sw: &Switches, args: &Value) -> Result<Value, Str
         return Err("unexpected argument".into());
     }
     let id = id_arg(args)?;
-    let opened = open_pocket_of(store, sw, args.get("pocket").and_then(Value::as_str))?;
+    let pocket = args.get("pocket").and_then(Value::as_str);
+    if pocket == Some(handbook::POCKET) {
+        // It changes with memb itself, so there is nothing to compare.
+        return Ok(serde_json::json!({"node": id, "kept": 0, "versions": []}));
+    }
+    let opened = open_pocket_of(store, sw, pocket)?;
     let target = opened.as_ref().unwrap_or(store);
     let mut revs = target
         .list_revisions(Some(id), 200)

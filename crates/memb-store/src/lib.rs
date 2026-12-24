@@ -2225,46 +2225,50 @@ impl Store {
     }
 
     pub fn graph(&self, include_inactive: bool) -> Result<Value, String> {
-        let all = self.load_all_nodes()?;
-        let list: Vec<&Node> = all
-            .values()
-            .filter(|n| include_inactive || n.status == NodeStatus::Active)
-            .collect();
-        // The counts are of live nodes only: superseded and retracted nodes shown with
-        // `include_inactive` are listed apart in `retired`.
-        let active: Vec<&Node> = list
-            .iter()
-            .copied()
-            .filter(|n| n.status == NodeStatus::Active)
-            .collect();
-        let counts = count_nodes(&active);
-        let retired = list.len() - active.len();
-        let nodes: Vec<Value> = list
-            .into_iter()
-            .map(|n| {
-                json!({
-                    "id": n.id.to_string(),
-                    "title": n.title,
-                    "desc": n.desc,
-                    "form": n.form,
-                    "status": n.status,
-                    "parents": n.parent_ids().iter().map(u64::to_string).collect::<Vec<_>>(),
-                    "edges": n.edges.iter().map(|e| {
-                        let mut edge = json!({"to": e.to.to_string(), "label": e.label});
-                        if e.dir != EdgeDir::Out {
-                            edge["dir"] = json!(e.dir);
-                        }
-                        edge
-                    }).collect::<Vec<_>>(),
-                    "properties": n.properties,
-                    "supersedes": n.supersedes.map(|s| s.to_string()),
-                    "created_at_ms": n.created_at_ms,
-                    "updated_at_ms": n.updated_at_ms,
-                })
-            })
-            .collect();
-        Ok(json!({ "nodes": nodes, "counts": counts, "retired": retired }))
+        Ok(graph_json(&self.load_all_nodes()?, include_inactive))
     }
+}
+
+/// The graph of these nodes as the Inspector draws it.
+pub fn graph_json(all: &BTreeMap<u64, Node>, include_inactive: bool) -> Value {
+    let list: Vec<&Node> = all
+        .values()
+        .filter(|n| include_inactive || n.status == NodeStatus::Active)
+        .collect();
+    // The counts are of live nodes only: superseded and retracted nodes shown with
+    // `include_inactive` are listed apart in `retired`.
+    let active: Vec<&Node> = list
+        .iter()
+        .copied()
+        .filter(|n| n.status == NodeStatus::Active)
+        .collect();
+    let counts = count_nodes(&active);
+    let retired = list.len() - active.len();
+    let nodes: Vec<Value> = list
+        .into_iter()
+        .map(|n| {
+            json!({
+                "id": n.id.to_string(),
+                "title": n.title,
+                "desc": n.desc,
+                "form": n.form,
+                "status": n.status,
+                "parents": n.parent_ids().iter().map(u64::to_string).collect::<Vec<_>>(),
+                "edges": n.edges.iter().map(|e| {
+                    let mut edge = json!({"to": e.to.to_string(), "label": e.label});
+                    if e.dir != EdgeDir::Out {
+                        edge["dir"] = json!(e.dir);
+                    }
+                    edge
+                }).collect::<Vec<_>>(),
+                "properties": n.properties,
+                "supersedes": n.supersedes.map(|s| s.to_string()),
+                "created_at_ms": n.created_at_ms,
+                "updated_at_ms": n.updated_at_ms,
+            })
+        })
+        .collect();
+    json!({ "nodes": nodes, "counts": counts, "retired": retired })
 }
 
 fn count_nodes(list: &[&Node]) -> Counts {

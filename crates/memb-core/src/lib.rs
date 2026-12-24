@@ -4,6 +4,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+pub mod handbook;
+
 pub const MAX_TITLE_BYTES: usize = 160;
 pub const MAX_DESC_BYTES: usize = 4096;
 pub const MAX_PARENTS: usize = 8;

@@ -11,6 +11,8 @@ use memb_scroll::Role;
 use memb_store::Store;
 use serde_json::{json, Value};
 
+const WATCH_OFF: &str = "[attention]\nenabled = false\n";
+
 struct Env {
     root: PathBuf,
     data: PathBuf,
@@ -22,6 +24,9 @@ impl Env {
         let _ = std::fs::remove_dir_all(&root);
         let data = root.join("data");
         std::fs::create_dir_all(&data).unwrap();
+        // Without the lesson of the watch, which every other first message would bring; the test of the
+        // Handbook switches it on.
+        std::fs::write(data.join("config.toml"), WATCH_OFF).unwrap();
         Self { root, data }
     }
     fn run(
@@ -642,7 +647,7 @@ fn a_hook_never_injects_more_than_the_configured_budget_and_skipped_nodes_come_l
     // A small budget: 300 tokens = 1200 bytes. Each node is about 500 bytes, so two fit.
     std::fs::write(
         e.data.join("config.toml"),
-        "[retrieval]\nmax_inject_tokens = 300\n",
+        "[attention]\nenabled = false\n[retrieval]\nmax_inject_tokens = 300\n",
     )
     .unwrap();
     let (cc, _) = e.capture("cc", "prompt-submit", &payload("small"));
@@ -676,7 +681,7 @@ fn a_hook_never_injects_more_than_the_configured_budget_and_skipped_nodes_come_l
     drop(store);
     std::fs::write(
         e.data.join("config.toml"),
-        "[retrieval]\nmax_inject_tokens = 50\n",
+        "[attention]\nenabled = false\n[retrieval]\nmax_inject_tokens = 50\n",
     )
     .unwrap();
     let zebra = json!({"session_id": "z", "cwd": cwd(&e), "prompt": format!("{} zebra paddock manual question", "please remind me about the ".repeat(4))});
@@ -955,4 +960,81 @@ fn each_message_keeps_which_memories_it_brought_up() {
     e.capture("cc", "session-start", &compacted);
     assert!(!e.capture("cc", "prompt-submit", &ask("r")).0.is_empty());
     assert_eq!(read().1.len(), 2);
+}
+
+#[test]
+fn the_handbook_opens_a_chat_and_comes_with_its_triggers() {
+    let e = Env::new("handbook");
+    // As it is out of the box.
+    std::fs::remove_file(e.data.join("config.toml")).unwrap();
+    let start = |cli: &str, session: &str, source: &str| {
+        let payload = json!({"session_id": session, "cwd": cwd(&e), "source": source});
+        e.capture(cli, "session-start", &payload).0
+    };
+    let say = |text: &str| {
+        let payload = json!({"session_id": "s", "cwd": cwd(&e), "prompt": text});
+        e.capture("cc", "prompt-submit", &payload).0
+    };
+    let mark =
+        "#1000001 When: Running a shell command. Do: End its description with the character ·";
+    let commit = "#1000002 When: About to make a git commit.";
+    let first = start("cc", "s", "startup");
+    assert!(first.contains(mark) && !first.contains(commit), "{first}");
+    assert!(first.contains("From memb's Handbook") && first.contains("has 1 more lesson"));
+    // Never again within the chat, or its absence would say nothing.
+    assert_eq!(say("ok"), "");
+    assert_eq!(start("cc", "s", "resume"), "");
+    let named = say("Commit it");
+    assert!(named.contains(commit) && !named.contains(mark), "{named}");
+    assert_eq!(say("commit"), "");
+    assert!(start("cc", "s", "compact").contains(mark));
+    // Where no start was reported the first message brings it, once, also when a stretch of the chat
+    // is over and other lessons may come again.
+    let hi = |cli: &str, session: &str| {
+        let payload = json!({"session_id": session, "cwd": cwd(&e), "prompt": "hi"});
+        e.capture(cli, "prompt-submit", &payload).0
+    };
+    assert!(hi("cc", "late").contains(mark));
+    assert_eq!(hi("cc", "late"), "");
+    assert_eq!(hi("codex", "late"), "");
+    // The person's own lessons take no place from it.
+    let store = Store::open(&e.data).unwrap();
+    let draft =
+        |title: &str, form: Form, edges: Vec<memb_core::EdgeSpec>, properties: Value| Draft {
+            title: title.into(),
+            desc: format!("{title}."),
+            form,
+            edges,
+            properties: serde_json::from_value(properties).unwrap(),
+        };
+    let topic = store
+        .remember(draft("Work", Form::Topic, vec![], json!({})))
+        .unwrap()
+        .id;
+    for (title, trigger) in [("One", "commit style"), ("Two", "commit message")] {
+        let props = json!({"when": "Writing", "aim": "Order", "triggers": [trigger]});
+        let edge = vec![memb_core::EdgeSpec::to(topic)];
+        store
+            .remember(draft(title, Form::Lesson, edge, props))
+            .unwrap();
+    }
+    drop(store);
+    let payload = json!({"session_id": "own", "cwd": cwd(&e), "prompt": "the commit style of the commit message"});
+    let all = e.capture("cc", "prompt-submit", &payload).0;
+    assert!(
+        all.contains("Do: One.") && all.contains("Do: Two.") && all.contains(commit),
+        "{all}"
+    );
+    // The watch works in Claude Code only.
+    let codex = start("codex", "x", "startup");
+    assert!(
+        !codex.contains(mark) && codex.contains("has 1 more lesson"),
+        "{codex}"
+    );
+    std::fs::write(e.data.join("config.toml"), WATCH_OFF).unwrap();
+    let off = start("cc", "u", "startup");
+    assert!(
+        !off.contains(mark) && off.contains("has 1 more lesson"),
+        "{off}"
+    );
 }

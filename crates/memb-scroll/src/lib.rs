@@ -1241,6 +1241,32 @@ pub fn shown_nodes(
     Ok(shown)
 }
 
+/// Whether the session was shown this since it began or was last compacted, however long ago:
+/// unlike `shown_nodes` a number of chunks changes nothing.
+pub fn was_shown(db: &Database, session_id: &str, id: u64) -> Result<bool, String> {
+    let r = db.begin_read().map_err(|e| e.to_string())?;
+    let table = match r.open_table(INJECTIONS_TABLE) {
+        Ok(t) => t,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(false),
+        Err(e) => return Err(e.to_string()),
+    };
+    let prefix = shown_prefix(session_id);
+    for entry in table.range(prefix.as_str()..).map_err(|e| e.to_string())? {
+        let (key, _) = entry.map_err(|e| e.to_string())?;
+        let Some(rest) = key.value().strip_prefix(prefix.as_str()) else {
+            break;
+        };
+        // `<epoch>:<id>`; the lines about a project have a word in place of the epoch.
+        if rest
+            .split_once(':')
+            .is_some_and(|(epoch, n)| epoch.parse::<u32>().is_ok() && n.parse() == Ok(id))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn total_chunks(
     metas: &impl redb::ReadableTable<&'static str, &'static [u8]>,
     session_id: &str,
@@ -1517,6 +1543,12 @@ mod tests {
         }
         w.commit().unwrap();
         assert!(shown_nodes(&db, "cc_ab", 7).unwrap().is_empty());
+        // What must be said once stays said, until a compaction.
+        assert!(was_shown(&db, "cc_ab", 1).unwrap() && !was_shown(&db, "cc_ab", 2).unwrap());
+        new_lines(&db, "cc_a", &[(77, 1)]).unwrap();
+        for forgotten in [4, 77] {
+            assert!(!was_shown(&db, "cc_a", forgotten).unwrap(), "{forgotten}");
+        }
         drop(db);
         let _ = std::fs::remove_file(path);
     }

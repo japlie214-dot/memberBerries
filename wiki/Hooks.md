@@ -49,6 +49,10 @@ A lesson ([Memory](Memory.md)) says how the person wants work done. Claude Code 
 
 Each is one line: `#12 When: ... Do: ... Aim: ... Not when: ...`. They are the one thing memb asks an agent to follow; the text says that what the person says now goes first. A lesson is shown once in a conversation and again after a compaction. A lesson that names other projects is not shown. The lines have a limit of their own (5,000 bytes), apart from `retrieval.max_inject_tokens`. `lessons=` in `hooks.log` counts them. Being shown changes nothing on a lesson: the curator looks at what the person had to correct, not at how often a lesson was seen.
 
+## Lessons of the Handbook (0.65.0)
+
+The [Handbook](Memory.md) holds lessons that come with memb. They are given in the same two moments, under a heading of their own after the person's lessons: at the start those marked for it, at most 7 beside the 7 of the Memory Pocket, and with a message up to 2 with a trigger in it, beside the person's own. One line at the start says how many more there are to look up. The lesson of [the watch over a long chat](Operations.md) is given in Claude Code only, at the start and after a compaction (with the first message where no start was reported), never twice in between, and only while `attention.enabled` is on.
+
 ## The memories of a project (0.55.0)
 
 `session-start` gives the agent one line per memory about the project it works in: `#125 <title>`, facts first, then claims, newest first, at most `retrieval.max_inject_tokens`; the last line counts what did not fit. What was left out does not come with later prompts; `search` finds it. Unlike recall this searches nothing and needs no model.

@@ -98,7 +98,7 @@ def check_hooks(name, archive, exe, tmp):
     want = {"memb-agy.zip": {"Stop"}, "memb-codex.zip": {"SessionStart", "UserPromptSubmit", "Stop"}}.get(name, {"SessionStart", "UserPromptSubmit", "Stop", "PostCompact"})
     assert events == want, (name, events)
     assert commands and all("server" in c and "memb.exe" in c and " hook " in f" {c} " and f"--cli" in c for c in commands), commands
-    # The packaged binary must treat a hook as a silent no-op unless capture is opted into.
+    # Every hook of the packaged binary runs, and without memories only the start of a chat says something.
     cwd = tmp / "hook-cwd"
     cwd.mkdir(exist_ok=True)
     payload = json.dumps({"session_id": "smoke", "cwd": str(cwd), "prompt": "hello", "last_assistant_message": "hi"})
@@ -108,7 +108,13 @@ def check_hooks(name, archive, exe, tmp):
         for event in ("session-start", "prompt-submit", "assistant-stop", "compacted"):
             run = subprocess.run([exe, "hook", event, "--cli", "cc"], input=payload, capture_output=True, text=True, encoding="utf-8", timeout=30,
                                  env={**env, "MEMB_DATA_DIR": str(data), **extra}, cwd=cwd)
-            assert run.returncode == 0 and run.stdout == "", (name, event, extra, run.returncode, run.stdout)
+            said = run.stdout
+            if event == "session-start":
+                # With no memories yet a chat still starts with what the Handbook has for it, and nothing else.
+                text = json.loads(said)["hookSpecificOutput"]["additionalContext"]
+                assert text.startswith("From memb's Handbook") and "#1000001 " in text and "\u00b7" in text, text
+                said = ""
+            assert run.returncode == 0 and said == "", (name, event, extra, run.returncode, run.stdout)
     return len(commands)
 
 

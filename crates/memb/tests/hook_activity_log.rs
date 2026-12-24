@@ -53,6 +53,9 @@ fn run(root: &Path, event: &str, capture: &str, body: &str) -> Output {
 #[test]
 fn outcomes_are_private_and_do_not_change_hook_output() {
     let root = Scratch::new("outcomes");
+    // The lesson of the watch over long chats would come with the first message.
+    let config = root.path().join("config.toml");
+    fs::write(config, "[attention]\nenabled = false\n").unwrap();
     let prompt = serde_json::json!({
         "session_id": "private-session-marker",
         "prompt": "A synthetic prompt about checking where the quarterly stationery ledger stores adjustments and how to reconcile them against the previous reporting period",

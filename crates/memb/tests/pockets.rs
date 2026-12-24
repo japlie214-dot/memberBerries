@@ -363,8 +363,8 @@ fn a_refused_pocket_gets_a_fixed_sentence_creates_nothing_and_names_no_path() {
     let mut c = Client::start(&root);
     let root_text = root.to_string_lossy().to_string();
     let cases: [(Value, &str); 4] = [
-        (json!("projct-x"), "no such pocket: use \"memory\" or the id of an existing pocket"),
-        (json!("default"), "no such pocket: use \"memory\" or the id of an existing pocket"),
+        (json!("projct-x"), "no such pocket: use \"memory\", \"Handbook\" (with a capital) or the id of an existing pocket"),
+        (json!("default"), "no such pocket: use \"memory\", \"Handbook\" (with a capital) or the id of an existing pocket"),
         (json!("Bad Id"), "pocket must be \"memory\" or the id of a pocket (a to z, 0 to 9 and -, starting with a letter, 32 characters at most)"),
         (json!("../x"), "pocket must be \"memory\" or the id of a pocket (a to z, 0 to 9 and -, starting with a letter, 32 characters at most)"),
     ];

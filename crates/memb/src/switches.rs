@@ -16,6 +16,7 @@
 
 use crate::config::Config;
 use crate::pockets::Gate;
+use memb_core::handbook;
 use std::path::Path;
 
 /// Every tool answers this while `MEMB_OFF=1`.
@@ -38,6 +39,8 @@ pub struct Switches {
     pockets_read_only_ids: Vec<String>,
     allow_create: bool,
     allow_delete: bool,
+    /// `attention.enabled`: whether the Handbook holds the lesson of the watch over long chats.
+    long_chat: bool,
 }
 
 fn env_is(name: &str, value: &str) -> bool {
@@ -71,7 +74,12 @@ impl Switches {
             pockets_read_only_ids: cfg.pockets.read_only.clone(),
             allow_create: cfg.pockets.allow_agent_create,
             allow_delete: cfg.pockets.allow_agent_delete,
+            long_chat: cfg.attention.enabled,
         }
+    }
+
+    pub fn long_chat(&self) -> bool {
+        self.long_chat
     }
 
     /// The same, read again: the environment always, the config file when it can be read and is
@@ -106,9 +114,9 @@ impl Switches {
     }
 
     /// The sentence for "this custom pocket is off by the owner" (the whole feature being off
-    /// counts), if it is. The Memory Pocket is never off here.
+    /// counts), if it is. The built-in pockets are never off here.
     pub fn pocket_off_reason(&self, id: &str) -> Option<&'static str> {
-        if id == memb_store::MEMORY_POCKET {
+        if id == memb_store::MEMORY_POCKET || id == handbook::POCKET {
             return None;
         }
         if let Some(why) = self.pockets_off_reason() {
@@ -132,6 +140,9 @@ impl Switches {
     /// Whether a node tool may touch the pocket `id`: not when the owner switched it off, and a
     /// write not when the owner made it read-only. The Memory Pocket always passes.
     pub fn check_node_tool(&self, id: &str, write: bool) -> Result<(), &'static str> {
+        if write && id == handbook::POCKET {
+            return Err(handbook::FIXED);
+        }
         if let Some(why) = self.pocket_off_reason(id) {
             return Err(why);
         }

@@ -711,6 +711,9 @@ struct Target {
 }
 
 fn open_here(root: &Path, id: &str) -> Out<Store> {
+    if id == memb_core::handbook::POCKET {
+        return Err(memb_core::handbook::FIXED.into());
+    }
     if id == MEMORY_POCKET {
         Store::open(root)
     } else {

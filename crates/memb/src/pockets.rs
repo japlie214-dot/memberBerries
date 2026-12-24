@@ -9,6 +9,7 @@
 //! untrusted text written by whoever defined the form.
 
 use crate::switches::Switches;
+use memb_core::handbook;
 use memb_core::{Draft, Edge, EdgeSpec, NodePatch, MAX_EDGES};
 use memb_forms::{
     validate_node, FormDef, FormNodeInput, Registry, StoredForm, TargetInfo, MAX_CUSTOM_FORMS,
@@ -298,16 +299,7 @@ fn add_usage(v: &mut Value, u: &PocketUsage, size: u64) {
 fn introspection(store: &Store) -> Map<String, Value> {
     let mut out = Map::new();
     if let Ok(shape) = store.shape() {
-        out.insert(
-            "shape".into(),
-            json!({
-                "labels": shape.labels.iter().map(|(label, count)| json!({"label": label, "count": count})).collect::<Vec<_>>(),
-                "arrows": shape.transitions.iter().map(|t| json!({"from": t.from, "label": t.label, "to": t.to, "count": t.count})).collect::<Vec<_>>(),
-                "properties": shape.properties.iter().map(|p| json!({"key": p.key, "nodes": p.nodes, "types": p.types})).collect::<Vec<_>>(),
-                "roots": shape.roots.iter().map(anchor_json).collect::<Vec<_>>(),
-                "hubs": shape.hubs.iter().map(anchor_json).collect::<Vec<_>>(),
-            }),
-        );
+        out.insert("shape".into(), shape_json(&shape));
     }
     if let Ok(h) = memb_rag::index_health(store) {
         let state = if h.rows.is_empty() && h.cached_vectors == 0 {
@@ -326,6 +318,16 @@ fn introspection(store: &Store) -> Map<String, Value> {
         out.insert("vectors".into(), v);
     }
     out
+}
+
+pub(crate) fn shape_json(shape: &memb_store::PocketShape) -> Value {
+    json!({
+        "labels": shape.labels.iter().map(|(label, count)| json!({"label": label, "count": count})).collect::<Vec<_>>(),
+        "arrows": shape.transitions.iter().map(|t| json!({"from": t.from, "label": t.label, "to": t.to, "count": t.count})).collect::<Vec<_>>(),
+        "properties": shape.properties.iter().map(|p| json!({"key": p.key, "nodes": p.nodes, "types": p.types})).collect::<Vec<_>>(),
+        "roots": shape.roots.iter().map(anchor_json).collect::<Vec<_>>(),
+        "hubs": shape.hubs.iter().map(anchor_json).collect::<Vec<_>>(),
+    })
 }
 
 /// A root or hub as the detail view shows it. The title is node text, so it is bounded: at most
@@ -468,9 +470,18 @@ fn memory_json(memory: &Store) -> Value {
     v
 }
 
+/// What a change of a built-in pocket is told.
+pub fn built_in(id: &str) -> Option<&'static str> {
+    match id {
+        MEMORY_POCKET => Some(BUILTIN_POCKET),
+        handbook::POCKET => Some(handbook::FIXED),
+        _ => None,
+    }
+}
+
 fn custom_id(tool: &str, root: &Path, id: &str) -> Result<(), Cow<'static, str>> {
-    if id == MEMORY_POCKET {
-        return Err(fixed(BUILTIN_POCKET));
+    if let Some(why) = built_in(id) {
+        return Err(fixed(why));
     }
     check_pocket_id(id).map_err(|e| store_err(tool, root, e))
 }
@@ -584,6 +595,7 @@ fn list_pockets(
     let Some(id) = id else {
         let mut pockets = vec![memory_json(memory)];
         pockets.extend(all.iter().map(row_json));
+        pockets.push(crate::handbook::row(sw.long_chat(), false));
         let mut reply = json!({"pockets": pockets, "trashed": trashed.len()});
         if let Some(why) = sw.pockets_off_reason() {
             reply["custom_pockets_off"] = json!(why);
@@ -604,6 +616,9 @@ fn list_pockets(
             .expect("an object")
             .extend(introspection(memory));
         return Ok(json!({"pocket": v}));
+    }
+    if id == handbook::POCKET {
+        return Ok(json!({"pocket": crate::handbook::row(sw.long_chat(), true)}));
     }
     check_pocket_id(&id).map_err(|e| store_err("list_pockets", root, e))?;
     let Some(row) = all.iter().find(|r| r.id == id) else {
@@ -641,8 +656,8 @@ fn update_pocket(root: &Path, args: &mut Map<String, Value>) -> Reply {
     let attach = take_names(args, "attach")?;
     let detach = take_names(args, "detach")?;
     no_more(args)?;
-    if id == MEMORY_POCKET {
-        return Err(fixed(BUILTIN_POCKET));
+    if let Some(why) = built_in(&id) {
+        return Err(fixed(why));
     }
     if title.is_none()
         && description.is_none()
@@ -714,8 +729,8 @@ fn delete_pocket(root: &Path, args: &mut Map<String, Value>) -> Reply {
         Some(v) => Some(v.as_u64().ok_or_else(shape)?),
     };
     no_more(args)?;
-    if id == MEMORY_POCKET {
-        return Err(fixed(BUILTIN_POCKET));
+    if let Some(why) = built_in(&id) {
+        return Err(fixed(why));
     }
     if confirm_id.is_some_and(|c| c != id) {
         return Err(fixed("confirm_id, when given, must be the same id as id"));

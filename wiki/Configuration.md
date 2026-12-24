@@ -66,9 +66,9 @@ memb runs without any configuration. To change a limit, put a `config.toml` next
 | `backup.keep` | 24 | 1 to 1000 | 0.62.0. Automatic backups kept; the oldest goes first. Backups you made yourself are never removed. |
 | `backup.dir` | not set | absolute directory | 0.62.0. Where backups go. Unset: a `backups` folder beside the data folder, which is the same disk. A memb from before 0.62.0 refuses a config.toml that names any `backup` key. |
 | `backup.github` | not set | `owner/repository`, private | 0.63.0. Where the daemon also puts each automatic backup, encrypted ([Operations](Operations.md#backups-on-github-0630)). Set it with `memb backup github setup`, which also makes the recovery key. A memb from before 0.63.0 refuses a config.toml that names it. |
-| `attention.enabled` | `false` | `true`, `false` | 0.64.0, Claude Code only. Watch whether a long chat still follows what was said at its start ([Operations](Operations.md#does-a-long-chat-still-follow-0640)) |
+| `attention.enabled` | `true` (0.64.0: `false`) | `true`, `false` | Claude Code only. Also the switch of the Handbook's lesson for it. Watch whether a long chat still follows what was said at its start ([Operations](Operations.md#does-a-long-chat-still-follow-0640)) |
 | `attention.strikes` | `3` | 1 to `attention.window` | So many replies without the mark among the last `attention.window` lead to a compaction |
-| `attention.window` | `20` | 1 to 200 | How many of the last replies with shell commands count |
+| `attention.window` | `20` | 1 to 200, not less than `attention.strikes` | How many of the last replies with shell commands count |
 | `attention.min_tokens` | `100000` | 0 to 10000000 | Shorter chats are never compacted |
 
 ### The `[pockets]` table and older programs

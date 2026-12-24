@@ -125,7 +125,7 @@ idle_sweep_min_messages = 45 # must exceed scroll.retain_tail
 # github = "you/your-private-repository"   # 0.63.0: a copy of each automatic backup, encrypted; set it with `memb backup github setup`
 
 # [attention]                # 0.64.0, Claude Code only: does a long chat still follow what was said at its start? Commented out: an older memb refuses a file that has it
-# enabled = false            # true: shell command descriptions end with a mark, and a chat that forgets it is compacted
+# enabled = true             # shell command descriptions end with a mark, and a chat that forgets it is compacted; false: neither, and the Handbook has no such lesson
 # strikes = 3                # 1..=window: replies without the mark among the last `window` that lead to a compaction
 # window = 20                # 1..=200: replies that ran a shell command
 # min_tokens = 100000        # shorter chats are never compacted

@@ -194,7 +194,7 @@ fn memb_off_answers_every_tool_with_one_sentence_and_the_server_keeps_speaking()
         .iter()
         .filter_map(|p| p["id"].as_str())
         .collect();
-    assert_eq!(ids, ["memory", "kit", "lab"], "{listed}");
+    assert_eq!(ids, ["memory", "kit", "lab", "Handbook"], "{listed}");
     assert_eq!(listed["pockets"][0]["nodes"], 1);
     assert_eq!(listed["pockets"][2]["nodes"], 1);
     // MEMB_OFF is exactly "1": other values change nothing
@@ -268,7 +268,8 @@ fn memb_pockets_zero_turns_off_every_custom_pocket_and_only_those() {
     );
     let listed = c.ok("list_pockets", json!({}));
     assert_eq!(listed["custom_pockets_off"], POCKETS_ENV);
-    for p in &listed["pockets"].as_array().unwrap()[1..] {
+    let custom = |p: &&Value| p["built_in"] != true;
+    for p in listed["pockets"].as_array().unwrap().iter().filter(custom) {
         assert_eq!(p["state"], "off", "{p}");
         assert_eq!(p["off_reason"], POCKETS_ENV);
         assert!(

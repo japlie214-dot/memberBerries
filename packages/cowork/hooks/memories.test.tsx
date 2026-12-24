@@ -36,7 +36,7 @@ function engine(on: any, answer: (argv: string[]) => ReturnType<typeof out>) {
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId }))
   on('ui.panes', () => ({ value: panes }))
-  on('tool.call', (_: unknown, e: any) => ({ result: [], text: (REPLIES as any)[e.tool.split('__').pop()] }))
+  on('tool.call', (_: unknown, e: any) => ({ result: [], text: (REPLIES as any)[(e.pocket === 'Handbook' ? 'handbook_' : '') + e.tool.split('__').pop()] }))
   // Reads of the pane only; the watch over a long chat asks for its settings and keeps numbers.
   on('process.run', (_: unknown, e: any) => {
     if (e.argv[1] !== 'attention') return answer(e.argv)
@@ -120,6 +120,18 @@ test('a saved memory counts, one of another pocket or one like it does not', asy
   expect(REPLIES.remember).toContain('"close_to":{"nodes":[{"id":2')
   await $.tool.call({ tool: 'mcp__plugin_memb_memb__remember' } as any)
   expect(await until(async () => last[4] === '4')).toBeTruthy()
+  await ui.unmount()
+})
+
+test('a lesson of the Handbook counts like a memory', async ($, on) => {
+  let last: string[] = []
+  engine(on, argv => { last = argv; return out('{"memories":[]}') })
+  await start($)
+  const ui = await $.ui.mount(PANE)
+  await $.tool.call({ tool: 'mcp__plugin_memb_memb__inspect', pocket: 'Handbook' } as any)
+  expect(await until(async () => last[4] === '1000002')).toBeTruthy()
+  await $.tool.call({ tool: 'mcp__plugin_memb_memb__inspect' } as any)
+  expect(await until(async () => last[4]?.split(',').sort().join() === '1000002,2')).toBeTruthy()
   await ui.unmount()
 })
 

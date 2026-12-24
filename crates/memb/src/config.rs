@@ -32,7 +32,8 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Attention {
-    /// Off by default: it changes the descriptions of shell commands and compacts chats by itself.
+    /// On by default since 0.65.0. It is also the switch of the Handbook's lesson: without the watch
+    /// no chat is asked for the mark.
     pub enabled: bool,
     /// So many replies without the mark among the last `window` lead to a compaction.
     pub strikes: u32,
@@ -44,7 +45,7 @@ pub struct Attention {
 impl Default for Attention {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             strikes: 3,
             window: 20,
             min_tokens: 100_000,
@@ -627,7 +628,10 @@ impl Config {
         }
         let a = &self.attention;
         within("attention.window", a.window, 1, 200)?;
-        within("attention.strikes", a.strikes, 1, a.window)?;
+        within("attention.strikes", a.strikes, 1, 200)?;
+        if a.strikes > a.window {
+            return Err("attention.strikes cannot be more than attention.window: lower attention.strikes first, or choose a larger attention.window".into());
+        }
         within("attention.min_tokens", a.min_tokens, 0, 10_000_000)?;
         if let Some(repo) = &b.github {
             crate::cloud::check_repo(repo).map_err(|e| format!("backup.github: {e}"))?;

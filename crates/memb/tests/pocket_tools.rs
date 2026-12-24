@@ -521,7 +521,8 @@ fn the_owners_gates_switch_agent_create_and_delete_off() {
             .as_array()
             .unwrap()
             .len(),
-        2
+        3,
+        "the two built-in ones and project-x"
     );
     c.ok(
         "update_pocket",
@@ -1099,4 +1100,91 @@ fn search_can_be_limited_by_form_and_by_property_values() {
         let (is_error, text) = c.tool("search", bad);
         assert!(is_error, "{text}");
     }
+}
+
+#[test]
+fn the_handbook_is_read_like_a_pocket_and_changed_by_nobody() {
+    let root = temp_root("handbook");
+    let mut c = Client::start(&root);
+    let all = c.ok("list_pockets", json!({}));
+    let row = &all["pockets"][1];
+    assert_eq!(
+        (&row["id"], &row["mode"], &row["built_in"]),
+        (&json!("Handbook"), &json!("read-only"), &json!(true))
+    );
+    assert_eq!(row["by_form"], json!({"lesson": 2}));
+    // Every key the row of the Memory Pocket has.
+    for key in all["pockets"][0].as_object().unwrap().keys() {
+        assert!(row.get(key).is_some(), "{key} is missing: {row}");
+    }
+    assert!(row["last_write_ms"].as_u64().unwrap() > 0);
+    // The same mistake gets the same words in every pocket.
+    let long = "q".repeat(513);
+    for args in [
+        json!({"query": ""}),
+        json!({"query": "  "}),
+        json!({"query": long}),
+        json!({"query": 5}),
+        json!({}),
+        json!({"query": "x", "limit": 3}),
+    ] {
+        let mut there = args.clone();
+        there["pocket"] = json!("Handbook");
+        assert_eq!(c.refused("search", there), c.refused("search", args));
+    }
+    assert!(c
+        .refused("search", json!({"query": "x", "pocket": "handbook"}))
+        .contains("\"Handbook\""));
+    let before = c.ok("list_pockets", json!({"id": "Handbook"}));
+    let id = before["pocket"]["lessons"][1]["id"].as_u64().unwrap();
+    let read = c.ok("inspect", json!({"pocket": "Handbook", "id": id}));
+    assert_eq!(read["node"]["pocket"], "Handbook");
+    // A chat shows the number only, so the number is enough.
+    assert_eq!(c.ok("inspect", json!({"id": id})), read);
+    // A pocket that is no text is refused, also with an id of the Handbook.
+    let said = c.refused("inspect", json!({"id": id, "pocket": 5}));
+    assert_eq!(said, c.refused("inspect", json!({"id": 1, "pocket": 5})));
+    assert_eq!(before["pocket"]["shape"]["properties"][0]["key"], "aim");
+    let lesson = json!({"when": "a", "aim": "b"});
+    for (tool, args) in [
+        (
+            "remember",
+            json!({"pocket": "Handbook", "form": "lesson", "title": "t", "desc": "d", "properties": lesson, "edges": [{"to": id}]}),
+        ),
+        (
+            "remember",
+            json!({"pocket": "Handbook", "form": "decision", "title": "t", "desc": "d"}),
+        ),
+        (
+            "update",
+            json!({"pocket": "Handbook", "id": id, "title": "t"}),
+        ),
+        ("update", json!({"id": id, "title": "t"})),
+        (
+            "supersede",
+            json!({"pocket": "Handbook", "id": id, "form": "lesson", "title": "t", "desc": "d"}),
+        ),
+        ("retract", json!({"pocket": "Handbook", "id": id})),
+        ("retract", json!({"id": id})),
+        ("create_pocket", json!({"id": "Handbook"})),
+        ("update_pocket", json!({"id": "Handbook", "enabled": false})),
+        (
+            "update_pocket",
+            json!({"id": "Handbook", "mode": "read-write"}),
+        ),
+        ("delete_pocket", json!({"id": "Handbook"})),
+    ] {
+        let said = c.refused(tool, args.clone());
+        assert_eq!(
+            said, "the Handbook is built into memb and cannot be changed",
+            "{tool} {args}"
+        );
+    }
+    assert_eq!(c.ok("list_pockets", json!({"id": "Handbook"})), before);
+    // Nothing of it is on disk.
+    assert!(!root.join("pockets").join("handbook").exists());
+    // Without the watch over long chats its lesson is gone, in a running server too.
+    std::fs::write(root.join("config.toml"), "[attention]\nenabled = false\n").unwrap();
+    let less = c.ok("list_pockets", json!({"id": "Handbook"}));
+    assert_eq!(less["pocket"]["lessons"].as_array().unwrap().len(), 1);
 }

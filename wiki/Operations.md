@@ -258,13 +258,13 @@ Off unless you set it up. It needs a **private** repository of yours and the Git
 ## Does a long chat still follow? (0.64.0)
 
 ```
-memb config set attention.enabled true
 memb attention report [<days>]
+memb config set attention.enabled false
 ```
 
-Claude Code only; off by default. Restart Claude Code after changing it.
+Claude Code only; on by default since 0.65.0. Restart Claude Code after changing it. The switch and the lesson are one: when it is off, the Handbook does not hold the lesson and no chat is asked for the mark.
 
-A chat then starts with one more request: end the description of every shell command with `·`. The mark is of no other use, so its absence says something about the early instructions as a whole. The mod in the plugin looks at each finished reply of the main agent (subagents do not count): one that ran a described shell command and left the mark out in any of them is a strike. With `attention.strikes` of them among the last `attention.window` such replies, memb compacts the chat once it is idle, a message says so, and the lessons and the request are given again.
+A chat starts with one more lesson, from memb's [Handbook](Memory.md): end the description of every shell command with `·`. The mark is of no other use, so its absence says something about the early instructions as a whole. The mod in the plugin looks at each finished reply of the main agent (subagents do not count): one that ran a described shell command and left the mark out in any of them is a strike. With `attention.strikes` of them among the last `attention.window` such replies, memb compacts the chat once it is idle, a message says so, and the lessons are given again, this one among them.
 
 It does not compact a chat shorter than `attention.min_tokens`, one that used the mark fewer than five times since its start or last compaction, or one without a person at the prompt (`claude -p`).
 

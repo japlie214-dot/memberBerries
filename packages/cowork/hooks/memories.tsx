@@ -228,7 +228,7 @@ export const register: Register = on => {
     const verb = /^mcp__(?:plugin_memb_)?memb__(\w+)$/.exec(e.tool)?.[1] ?? ''
     const use = USES[verb]
     const { pocket } = e as unknown as { pocket?: unknown }
-    if (!use || ran.deny !== undefined || (pocket !== undefined && pocket !== 'memory')) return ran
+    if (!use || ran.deny !== undefined || (pocket !== undefined && pocket !== 'memory' && pocket !== 'Handbook')) return ran
     try {
       const ids = idsIn(verb, ran.text ?? '')
       if (ids.length > 0) {

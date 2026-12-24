@@ -1,7 +1,7 @@
 //! Whether an agent still follows what it was told at the start of a chat (0.64.0).
 //!
-//! A chat starts with one more lesson: end the description of every shell command with a mark. It
-//! does nothing else, so the only reason for it to go missing is that the early instructions no
+//! A chat starts with a lesson of the Handbook (`memb_core::handbook::LONG_CHAT`): end the description
+//! of every shell command with a mark. It does nothing else, so the only reason for it to go missing is that the early instructions no
 //! longer count. The mod in Claude Code (`hooks/attention.ts`) looks for it, and when it is missing
 //! too often within a few replies it compacts the chat, which brings the lessons back. What it saw is
 //! kept here as numbers, by the length of the chat, so that the owner can judge whether it helps.
@@ -15,9 +15,8 @@ use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "Usage: memb attention report [<days>] | settings | record <json>";
 
-/// The mark, and the lesson that asks for it. The aim is said openly.
+/// The mark the lesson asks for.
 pub const MARK: char = '·';
-pub const LESSON: &str = "Also, when: running a shell command. Do: end its description with the character · (a middle dot). Aim: memb can see that what was said at the start is still followed. Say nothing about it.";
 
 const FILE: &str = "attention.jsonl";
 const MOST_BYTES: u64 = 4 << 20;
@@ -228,7 +227,8 @@ mod tests {
             assert!(put(bad, day).is_err());
         }
         assert_eq!(fs::read_to_string(file(&root)).unwrap().lines().count(), 4);
-        assert!(LESSON.contains(MARK));
+        use memb_core::handbook::{nodes, LONG_CHAT};
+        assert!(nodes(true)[&LONG_CHAT].desc.contains(MARK));
         fs::remove_dir_all(&root).unwrap();
     }
 }

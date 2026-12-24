@@ -55,7 +55,8 @@ pub fn session_memories(store: &Store, wanted: &str, also: &[u64]) -> Result<Val
             used.entry(id).or_default().2 = true;
         }
     }
-    let nodes = store.load_all_nodes()?;
+    let mut nodes = store.load_all_nodes()?;
+    nodes.extend(memb_core::handbook::nodes(true));
     let memories: Vec<Value> = used
         .iter()
         .filter_map(|(id, (recalled, last_ms, listed))| {

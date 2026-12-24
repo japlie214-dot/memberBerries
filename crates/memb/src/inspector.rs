@@ -729,16 +729,30 @@ fn reader(store: &Store, session: &str, chunk: &str, offset: &str) -> Result<Val
     let recalls = store
         .with_db(|db| memb_scroll::recalls(db, &session))
         .unwrap_or_default();
-    let nodes = store.load_all_nodes().unwrap_or_default();
+    // A lesson of the Handbook is no memory, but a chat is given it the same way. It keeps its title
+    // here when the watch is off by now.
+    let mut nodes = store.load_all_nodes().unwrap_or_default();
+    nodes.extend(memb_core::handbook::nodes(true));
+    let named = |id: u64| {
+        let ours = memb_core::handbook::is_ours(id);
+        let pocket = if ours {
+            memb_core::handbook::POCKET
+        } else {
+            "memory"
+        };
+        json!({"id": id, "title": nodes.get(&id).map(|n| n.title.as_str()), "pocket": pocket})
+    };
+    d["shown"] = d["state"]["injected_node_ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| Some(named(id.as_u64()?)))
+        .collect();
     for m in d["messages"].as_array_mut().into_iter().flatten() {
         let brought = (m["role"] == "user")
             .then(|| recalls.get(&m["ts_ms"].as_u64()?))
             .flatten();
-        m["recalled"] = brought
-            .into_iter()
-            .flatten()
-            .map(|id| json!({"id": id, "title": nodes.get(id).map(|n| n.title.as_str())}))
-            .collect();
+        m["recalled"] = brought.into_iter().flatten().map(|id| named(*id)).collect();
         m["notice"] = json!(memb_scroll::is_host_notice(
             m["content"].as_str().unwrap_or("")
         ));
@@ -1133,6 +1147,29 @@ mod tests {
         );
         assert!(html.contains("&lt;b&gt;code&lt;"), "{html}");
         assert!(!html.contains("<img") && !html.contains("<b>code") && !html.contains("<i>t"));
+    }
+
+    #[test]
+    fn a_chat_names_the_lessons_of_the_handbook_it_was_given() {
+        use memb_core::handbook::LONG_CHAT;
+        let root = std::env::temp_dir().join(format!("memb-inspector-book-{}", std::process::id()));
+        let store = Store::open(&root).unwrap();
+        store
+            .with_db(|db| {
+                let limits = memb_scroll::ScrollLimits::default();
+                let (role, said) = (memb_scroll::Role::User, "commit".to_owned());
+                memb_scroll::append_message_at(db, "cc_a", "cc", role, said, true, &limits, 5)?;
+                memb_scroll::record_recall(db, "cc_a", 5, &[(LONG_CHAT + 1, 1), (7, 1)], 0)
+            })
+            .unwrap();
+        let sw = Switches::from_config(&crate::config::Config::default());
+        let html = screen(&store, &sw, "reader", &json!({"session": "cc_a"})).unwrap();
+        let link = format!("href=\"#/graph/Handbook/{0}\"", LONG_CHAT + 1);
+        // Once with the message, once in the list of what the chat was shown.
+        assert_eq!(html.matches(&link).count(), 2, "{html}");
+        assert!(html.contains("Write commit messages") && html.contains("#/graph/memory/7"));
+        drop(store);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

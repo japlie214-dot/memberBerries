@@ -16,14 +16,13 @@ use crate::config::Config;
 use crate::pockets;
 use crate::setup;
 use crate::switches::Switches;
-use memb_store::{check_pocket_id, pocket_ids, trash_entries, Store, TrashEntry, MEMORY_POCKET};
+use memb_store::{check_pocket_id, pocket_ids, trash_entries, Store, TrashEntry};
 use serde_json::{json, Map, Value};
 use std::io::BufRead;
 use std::path::Path;
 
 const POCKET_USAGE: &str = "Usage: memb pocket list | show <id> | create <id> [--title <text>] [--description <text>] [--attach <form,form>] | update <id> [--title <text>] [--description <text>] [--attach <form,form>] [--detach <form,form>] | enable <id> | disable <id> | read-only <id> | read-write <id> | delete <id> [--yes] | reindex <id> | trash | restore <entry or id> | purge <entry> [--yes] | purge --expired [--yes]";
 const FORM_USAGE: &str = "Usage: memb form list | show <name> | define <file.json or -> | update <file.json or -> | retire <name> | unretire <name> | delete <name> [--yes]";
-const BUILTIN_POCKET: &str = "the Memory Pocket is built in and cannot be changed";
 const NOTHING_CHANGED: &str = "nothing was changed";
 /// The most a form file may be (the definition itself is limited to 8 KiB; this only bounds the read).
 const MAX_FORM_FILE: u64 = 64 * 1024;
@@ -101,8 +100,8 @@ fn days_old(entry: &TrashEntry, now: u64) -> Option<u64> {
 }
 
 fn custom_id(id: &str) -> Out {
-    if id == MEMORY_POCKET {
-        return Err(BUILTIN_POCKET.into());
+    if let Some(why) = crate::pockets::built_in(id) {
+        return Err(why.into());
     }
     check_pocket_id(id).map_err(|e| e.replace("pocket id", "the pocket id"))
 }
@@ -383,9 +382,11 @@ fn join(v: &Value) -> String {
     }
 }
 
+const NO_POCKET: &str = "no such pocket: `memb pocket list` shows them";
+
 fn pocket_open_error(e: &str) -> String {
     if e == "no such pocket" {
-        "no such pocket".to_owned()
+        NO_POCKET.to_owned()
     } else {
         "that pocket cannot be opened right now (busy or damaged); memb doctor and memb.log say more".to_owned()
     }
@@ -423,7 +424,7 @@ fn switch_pocket(root: &Path, which: &str, id: &str) -> Out {
         .iter()
         .any(|p| p == id)
     {
-        return Err("no such pocket".into());
+        return Err(NO_POCKET.into());
     }
     let (key, add, said) = match which {
         "disable" => ("pockets.off", true, "is switched off (config pockets.off)"),

@@ -793,3 +793,61 @@ fn doctor_lists_the_switches_the_counts_and_the_trash() {
         "{trash}"
     );
 }
+
+#[test]
+fn the_handbook_is_there_for_the_owner_beside_a_pocket_of_that_name() {
+    let root = temp_root("handbook-cli");
+    let read = ok(&root, &["inspect", "node", "1000002"]);
+    assert!(read.out.contains("commit"), "{}", read.out);
+    let named = ok(
+        &root,
+        &["inspect", "node", "1000002", "--pocket", "Handbook"],
+    );
+    assert_eq!(read.out, named.out);
+    // The lesson of the watch over long chats comes and goes with the watch.
+    ok(&root, &["inspect", "node", "1000001"]);
+    ok(&root, &["config", "set", "attention.enabled", "false"]);
+    let off = refused(&root, &["inspect", "node", "1000001"]).err;
+    assert!(off.contains("attention.enabled true"), "{off}");
+    refused(
+        &root,
+        &["inspect", "node", "1000001", "--pocket", "Handbook"],
+    );
+    let small = refused(&root, &["pocket", "show", "handbook"]).err;
+    assert!(small.contains("\"Handbook\""), "{small}");
+    // The two numbers of the watch are checked together, and the reply says which to change.
+    let window = refused(&root, &["config", "set", "attention.window", "2"]).err;
+    assert!(window.contains("lower attention.strikes first"), "{window}");
+    ok(&root, &["config", "set", "attention.strikes", "2"]);
+    ok(&root, &["config", "set", "attention.window", "2"]);
+    // A pocket of one's own with that name is another one, everywhere.
+    ok(
+        &root,
+        &["pocket", "create", "handbook", "--attach", "topic"],
+    );
+    let listed = ok(&root, &["pocket", "list"]).out;
+    assert!(
+        listed.contains("handbook ") && listed.contains("Handbook "),
+        "{listed}"
+    );
+    let file = root.join("own.json").display().to_string();
+    ok(&root, &["export", "handbook", "--out", &file]);
+    ok(&root, &["config", "set", "pockets.off", "[\"handbook\"]"]);
+    ok(&root, &["pocket", "list"]);
+    ok(
+        &root,
+        &["inspect", "node", "1000002", "--pocket", "Handbook"],
+    );
+    ok(&root, &["config", "unset", "pockets.off"]);
+    let saved = ok(&root, &["backup", "now"]).out;
+    assert!(saved.contains("2 pocket(s)"), "{saved}");
+    // Nothing goes into the one of memb.
+    let fixed = "the Handbook is built into memb and cannot be changed";
+    for args in [
+        &["import", &file, "--into", "Handbook", "--yes"][..],
+        &["export", "Handbook", "--out", "x.json"],
+    ] {
+        let r = refused(&root, args);
+        assert!(r.err.contains(fixed), "{args:?}: {}", r.err);
+    }
+}

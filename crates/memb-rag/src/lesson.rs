@@ -13,6 +13,9 @@ const MOST_BYTES: usize = 5000;
 const HEADING: &str = "Lessons from memb: how this person wants work done, learned from what they had to correct. \
 Where the situation fits, act so that the aim is met; what the person says now goes before a lesson.";
 
+/// The same for the lessons memb brings itself, which are not the person's.
+pub const HANDBOOK_HEADING: &str = "From memb's Handbook, the same for everyone. What the person says and their own lessons go before it.";
+
 /// The project of a folder, by name.
 pub fn place(cwd: &Path) -> Option<String> {
     Project::of(cwd).map(|p| p.label)
@@ -79,7 +82,12 @@ fn line(n: &Node) -> String {
 
 /// The lessons as the agent reads them, and which of them had room.
 pub fn list<'a>(lessons: &[&'a Node]) -> (String, Vec<&'a Node>) {
-    let mut text = HEADING.to_owned();
+    list_under(HEADING, lessons)
+}
+
+/// `list` with another heading.
+pub fn list_under<'a>(heading: &str, lessons: &[&'a Node]) -> (String, Vec<&'a Node>) {
+    let mut text = heading.to_owned();
     let mut shown = Vec::new();
     for n in lessons {
         let line = line(n);

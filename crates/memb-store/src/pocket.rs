@@ -46,7 +46,7 @@ const POCKETS_DIR: &str = "pockets";
 const ADMIN_LOCK: &str = ".admin.lock";
 const TRASH_DIR: &str = ".trash";
 
-/// Names a custom pocket may not take: the built-in pocket, folders memb itself keeps in the data
+/// Names a custom pocket may not take: the built-in pockets, folders memb itself keeps in the data
 /// folder, and the Windows device names (a folder of that name cannot be used on Windows).
 const RESERVED: &[&str] = &[
     "memory",
