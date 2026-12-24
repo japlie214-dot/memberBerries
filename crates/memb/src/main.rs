@@ -52,6 +52,10 @@ fn capture_enabled() -> bool {
 const MAX_FRAME: usize = 64 * 1024;
 const PROTOCOLS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// How long a chat of fewer than `scheduler.idle_sweep_min_messages` messages must be idle before
+/// it is saved for the curator.
+const SHORT_CHAT_IDLE_HOURS: u64 = 72;
+
 fn main() {
     memb_win::keep_new_files_private();
     let args: Vec<_> = env::args().skip(1).collect();
@@ -970,16 +974,23 @@ fn daemon_once_report(
     let outcome = (|| -> Result<(usize, usize), &'static str> {
         let swept = store
             .with_db(|db| {
-                memb_scroll::sweep_idle_scrolls_with(
+                let long = memb_scroll::sweep_idle_scrolls_with(
                     db,
                     now,
                     d.idle_sweep_hours * 3600 * 1000,
                     d.idle_sweep_min_messages,
                     cfg.scroll.retain_tail,
-                )
+                )?;
+                // A short chat waits longer, so that one still in use is not saved bit by bit.
+                let short = memb_scroll::sweep_short_scrolls(
+                    db,
+                    now,
+                    d.idle_sweep_hours.max(SHORT_CHAT_IDLE_HOURS) * 3600 * 1000,
+                    cfg.scroll.retain_tail,
+                )?;
+                Ok(long.len() + short.len())
             })
-            .map_err(|_| "scroll sweep: could not sweep idle scrolls")?
-            .len();
+            .map_err(|_| "scroll sweep: could not sweep idle scrolls")?;
         let mut staged = 0;
         for chunk in store
             .with_db(|db| memb_scroll::list_uncurated_chunks(db, 100))

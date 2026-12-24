@@ -1,7 +1,8 @@
 //! Evidence packets built from the stored links, with no model and no vectors computed
 //! here. A staged chunk enters a packet only if it meets at least one Phase 3 rule:
 //! (1) linked to another staged chunk (cosine >= 0.72), (2) linked to an existing
-//! knowledge or claim node (>= 0.70), or (3) an explicit user directive.
+//! knowledge or claim node (>= 0.70), or (3) an explicit user directive. A summarized chunk that
+//! meets none of them is a packet of its own (`said_once`): a plain fact need not match anything.
 use crate::links::LinkSet;
 use memb_core::{Form, Node, NodeStatus};
 use memb_scroll::{Role, ScrollChunk};
@@ -230,8 +231,12 @@ pub fn pair_packet(
     }
 }
 
-/// Builds packets from the links of `chunks` (all staged, uncurated). A chunk that meets
-/// none of the three rules is not in any packet and stays staged.
+/// The reason of a packet whose only chunk matches nothing yet.
+pub const SAID_ONCE: &str = "said_once";
+
+/// Builds packets from the links of `chunks` (all staged, uncurated). Only a chunk that meets none
+/// of the three rules and has no summary yet is not in any packet; it stays staged. The packets
+/// that match nothing come last.
 pub fn build_linked_packets(
     chunks: &[ScrollChunk],
     links: &LinkSet,
@@ -265,7 +270,6 @@ pub fn build_linked_packets(
     for group in groups {
         // A group larger than the packet limit is split into consecutive packets.
         for part in group.chunks(MAX_CHUNKS_PER_PACKET) {
-            let has_peer = part.len() >= 2;
             let mut related: BTreeMap<u64, f32> = BTreeMap::new();
             for c in part {
                 for (node, score) in links.node_links.get(&c.chunk_id).into_iter().flatten() {
@@ -285,8 +289,9 @@ pub fn build_linked_packets(
                 }
             }
             let directive = part.iter().any(|c| explicit_directive(c));
-            if !has_peer && related.is_empty() && !directive {
-                continue; // none of the three rules: stays staged
+            let alone = group.len() == 1 && related.is_empty() && !directive;
+            if alone && part.iter().all(|c| c.summary.is_none()) {
+                continue; // to be summarized first
             }
             let mut related: Vec<(u64, f32)> = related.into_iter().collect();
             related.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -305,8 +310,10 @@ pub fn build_linked_packets(
                     })
                 })
                 .collect();
-            let reason = if has_peer {
+            let reason = if group.len() > 1 {
                 "corroboration_cluster"
+            } else if alone {
+                SAID_ONCE
             } else if !related_nodes.is_empty() {
                 "existing_node_touch"
             } else {
@@ -377,6 +384,7 @@ pub fn build_linked_packets(
             });
         }
     }
+    packets.sort_by_key(|p| p.reason == SAID_ONCE);
     packets
 }
 
@@ -415,10 +423,19 @@ mod tests {
         let found = packets(asked.clone());
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].related_nodes[0].id, 5);
-        assert!(packets(chunk("chk_a_1", Some("- s"), "What next?", Some(false))).is_empty());
+        let plain = |c: ScrollChunk| {
+            let found = packets(c);
+            found.len() == 1 && found[0].reason == SAID_ONCE && found[0].related_nodes.is_empty()
+        };
+        assert!(plain(chunk(
+            "chk_a_1",
+            Some("- s"),
+            "What next?",
+            Some(false)
+        )));
         let mut agent = asked;
         agent.messages[0].role = Role::Assistant;
-        assert!(packets(agent).is_empty(), "only the person's words count");
+        assert!(plain(agent), "only the person's words count");
         // Without a lesson yet, the model that summarized the chunk says that there was a correction.
         let flagged = chunk("chk_a_1", Some("- s"), "Kok belum dicoba?", Some(true));
         assert_eq!(packets(flagged).len(), 1);
@@ -528,15 +545,16 @@ mod tests {
                 ("corroboration_cluster", 2),
                 ("existing_node_touch", 1),
                 ("explicit_user_directive", 1),
-                ("explicit_user_directive", 1)
+                ("explicit_user_directive", 1),
+                ("said_once", 1)
             ],
-            "s4 meets no rule and is in no packet"
+            "s4 meets no rule and comes last, alone"
         );
         let all: Vec<&str> = packets
             .iter()
             .flat_map(|p| p.chunks.iter().map(|c| c.chunk_id.as_str()))
             .collect();
-        assert!(!all.contains(&"chk_s4_0000"));
+        assert!(all.contains(&"chk_s4_0000"));
         let cluster = &packets[0];
         assert_eq!(cluster.distinct_sessions, 2);
         assert_eq!(

@@ -5,6 +5,20 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.67.0 (2026-12-24)
+
+- **Claude Code curates as an agent.** `claude -p --model claude-haiku-5-5 --effort medium` can take any place in the chain. It searches and reads the graph through memb's curator tools like opencode does, instead of answering one prompt. memb allows it nothing else: no shell, files, web, plugins or settings of yours; if it reports any other tool, memb stops it and tries the next model.
+- **Fewer repeated memories.** A model that works from one prompt (agy, codex) was shown the 200 oldest nodes, so in a larger graph it proposed again what had been learned lately. It now gets up to 400: those near the conversation, the topics, then the newest, and it is told how many are missing.
+- **memb catches repeats itself.** A new fact or claim is compared by meaning with those of the graph (lessons already were). An agent is shown the memories that may say it already and has to update one, set the evidence aside, or say that its own is different. A model that works from one prompt cannot be asked, so there a possible repeat waits for you, also with automatic saving on. The limit was checked on made-up memories of unrelated subjects in three languages (`repeat_probe`): it asked about all 12 repeats and about 1 of 14 different memories.
+- **Every conversation reaches the curator.** A fact said once in plain words was held back unless it matched something or was an order, and expired after 30 days. It is now given to the curator like the rest. A chat of fewer than 45 messages was never read and was deleted after 14 days; now it is saved once it has been idle for 72 hours (or `scheduler.idle_sweep_hours`, when that is longer), and again, with what was said before, when you go on with it. An agent gets at most 12 packets of evidence in one run, the rest in the next. This uses more of your model's quota.
+- **A second look.** When an agent has gone over the conversations, another one goes over the same ones for what is still missing. It is told what the first one queued, and memb questions what repeats it; it proposes no lessons. In ten runs over long chats with twelve facts each it found facts the first look had missed in four, though not always all of them; in short chats it found nothing more. It takes a further 60 to 80% of the model use. `memb config set curator.second_look false` turns it off.
+- **The chain keeps its order.** The models that work as agents used to go first whatever their place; now each model takes its turn where you put it.
+- **opencode 2:** the documented commands are for it now (`--standalone`, and the effort after the model as `#high`). memb adds `--standalone` when a command has neither it nor `--pure`, because opencode 2 otherwise answers through a shared service that memb's isolation does not reach. With opencode 1 your command stays as it is.
+- **An agent that says it is finished while conversations have no answer** is told once which ones.
+- **Two imports or backups within one second** no longer fail with "a backup of this second exists already": the later one waits for the next second.
+- A model that sets something aside and says why is no longer reported as a skipped proposal.
+- agy still works from one prompt: whether it can be held to memb's tools has not been verified.
+
 ## 0.66.1 (2026-12-24)
 
 - **Backups on GitHub work with the `gh` that Ubuntu ships.** memb asked `gh` for an option that came with version 2.48, so with an older one (Ubuntu 24.04 and 26.04) `memb backup github` stopped with "unknown flag: --slurp". It no longer needs the option.

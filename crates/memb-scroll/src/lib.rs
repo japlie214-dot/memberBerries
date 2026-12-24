@@ -411,6 +411,76 @@ pub fn sweep_idle_scrolls_with(
     if retain_tail == 0 || min_messages <= retain_tail {
         return Err("invalid sweep limits".into());
     }
+    sweep_where(db, now_ms, idle_ms, retain_tail, |scroll, _| {
+        scroll.messages.len() >= min_messages
+    })
+}
+
+/// The chats [`sweep_idle_scrolls_with`] leaves alone because they are short: one that has been
+/// idle for longer than `idle_ms` is saved as a chunk when the person said something in it that no
+/// chunk holds yet. The chunk takes the messages before those along, as every chunk does with the
+/// tail of the one before it, so that the new words can be understood.
+pub fn sweep_short_scrolls(
+    db: &Database,
+    now_ms: u64,
+    idle_ms: u64,
+    retain_tail: usize,
+) -> Result<Vec<ScrollChunk>, String> {
+    sweep_where(db, now_ms, idle_ms, retain_tail, has_unsaved_words)
+}
+
+/// Least the person must have said, in bytes, for a short chat to be worth saving ("ok, thanks").
+const SHORT_CHAT_MIN_BYTES: usize = 20;
+
+/// Whether the person said something in `scroll` that its session's `last` chunk does not hold.
+fn has_unsaved_words(scroll: &ChatScroll, last: Option<&ScrollChunk>) -> bool {
+    let saved = |m: &ScrollMessage| {
+        last.is_some_and(|c| {
+            c.messages
+                .iter()
+                .any(|s| s.ts_ms == m.ts_ms && s.content == m.content)
+        })
+    };
+    scroll
+        .messages
+        .iter()
+        .filter(|m| matches!(m.role, Role::User) && !is_host_notice(&m.content) && !saved(m))
+        .map(|m| m.content.trim().len())
+        .sum::<usize>()
+        >= SHORT_CHAT_MIN_BYTES
+}
+
+/// The newest chunk of a session, when it has one.
+fn last_chunk(
+    chunks: &impl ReadableTable<&'static str, &'static [u8]>,
+    metas: &impl ReadableTable<&'static str, &'static [u8]>,
+    session: &str,
+) -> Result<Option<ScrollChunk>, String> {
+    let total = match metas.get(session).map_err(|e| e.to_string())? {
+        Some(v) => {
+            serde_json::from_slice::<SessionMeta>(v.value())
+                .map_err(|e| e.to_string())?
+                .total_chunks
+        }
+        None => 0,
+    };
+    let Some(index) = total.checked_sub(1) else {
+        return Ok(None);
+    };
+    chunks
+        .get(format!("chk_{session}_{index:04}").as_str())
+        .map_err(|e| e.to_string())?
+        .map(|v| serde_json::from_slice(v.value()).map_err(|e| e.to_string()))
+        .transpose()
+}
+
+fn sweep_where(
+    db: &Database,
+    now_ms: u64,
+    idle_ms: u64,
+    retain_tail: usize,
+    wanted: impl Fn(&ChatScroll, Option<&ScrollChunk>) -> bool,
+) -> Result<Vec<ScrollChunk>, String> {
     let w = db.begin_write().map_err(|e| e.to_string())?;
     let emitted = {
         let mut scrolls = w.open_table(SCROLLS_TABLE).map_err(|e| e.to_string())?;
@@ -426,10 +496,10 @@ pub fn sweep_idle_scrolls_with(
             if scroll.session_id != key.value() {
                 return Err("scroll session mismatch".into());
             }
-            if scroll.messages.len() >= min_messages
-                && now_ms
-                    .checked_sub(scroll.updated_at_ms)
-                    .is_some_and(|age| age > idle_ms)
+            if now_ms
+                .checked_sub(scroll.updated_at_ms)
+                .is_some_and(|age| age > idle_ms)
+                && wanted(&scroll, last_chunk(&chunks, &metas, key.value())?.as_ref())
             {
                 candidates.push(scroll);
                 if candidates.len() == MAX_CHUNK_LIST {
@@ -471,7 +541,7 @@ pub fn sweep_idle_scrolls_with(
             };
             scroll.messages = scroll
                 .messages
-                .split_off(scroll.messages.len() - retain_tail);
+                .split_off(scroll.messages.len().saturating_sub(retain_tail));
             meta.total_chunks = next;
             let cb = serde_json::to_vec(&chunk).map_err(|e| e.to_string())?;
             let sb = serde_json::to_vec(&scroll).map_err(|e| e.to_string())?;
@@ -1063,7 +1133,8 @@ pub fn read_scroll(db: &Database, session_id: &str) -> Result<Option<ChatScroll>
 
 /// Phase 4 storage hygiene: deletes scrolls with fewer than `thin_below` messages that
 /// have not changed for `older_than_ms` (what is left of a session after its chunks were
-/// saved, or a chat that never grew). Chunks and nodes are never touched, and the
+/// saved, or a chat in which next to nothing was said). One with words of the person that no chunk
+/// holds stays until [`sweep_short_scrolls`] has saved it. Chunks and nodes are never touched, and the
 /// per-session chunk counter is kept while the session has chunks (a new chunk must not
 /// reuse an old chunk id). Returns how many scrolls were removed.
 pub fn prune_thin_idle_scrolls(
@@ -1076,12 +1147,17 @@ pub fn prune_thin_idle_scrolls(
     let mut doomed: Vec<String> = Vec::new();
     {
         let scrolls = w.open_table(SCROLLS_TABLE).map_err(|e| e.to_string())?;
+        let chunks = w.open_table(CHUNKS_TABLE).map_err(|e| e.to_string())?;
+        let metas = w
+            .open_table(SESSION_META_TABLE)
+            .map_err(|e| e.to_string())?;
         for entry in scrolls.iter().map_err(|e| e.to_string())? {
             let (key, value) = entry.map_err(|e| e.to_string())?;
             let scroll: ChatScroll =
                 serde_json::from_slice(value.value()).map_err(|e| e.to_string())?;
             if scroll.messages.len() < thin_below
                 && now_ms.saturating_sub(scroll.updated_at_ms) > older_than_ms
+                && !has_unsaved_words(&scroll, last_chunk(&chunks, &metas, key.value())?.as_ref())
             {
                 doomed.push(key.value().to_owned());
             }
@@ -1624,6 +1700,41 @@ mod tests {
     }
 
     #[test]
+    fn a_short_chat_is_saved_once_and_never_deleted_unsaved() {
+        let path = std::env::temp_dir().join(format!("memb_scroll_short_{}.redb", now_ms()));
+        let db = Database::create(&path).unwrap();
+        let say = |key: &str, text: &str| {
+            append_message(&db, key, "cc", Role::User, text.into(), true).unwrap();
+        };
+        say("short", "The choir rehearses on Tuesdays now");
+        say("thanks", "ok, thanks");
+        let day = 24 * 60 * 60 * 1000u64;
+        let sweep = |at: u64| sweep_short_scrolls(&db, at, 3 * day, 10).unwrap();
+        let start = now_ms();
+        assert!(sweep(start + 2 * day).is_empty());
+        // Not saved yet, so it is kept however old it is; the empty one goes.
+        assert_eq!(
+            prune_thin_idle_scrolls(&db, start + 20 * day, 45, 14 * day).unwrap(),
+            1
+        );
+        let saved = sweep(start + 4 * day);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].messages.len(), 1);
+        assert!(sweep(start + 4 * day).is_empty(), "saved once");
+        // It goes on: only then is there something new to save.
+        say("short", "And the summer concert moved to the old town hall");
+        let more = sweep(now_ms() + 4 * day);
+        assert_eq!((more.len(), more[0].chunk_index), (1, 1));
+        assert!(sweep(now_ms() + 4 * day).is_empty());
+        assert_eq!(
+            prune_thin_idle_scrolls(&db, now_ms() + 20 * day, 45, 14 * day).unwrap(),
+            1
+        );
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn only_the_thin_scroll_older_than_14_days_is_pruned_and_chunks_and_counters_stay() {
         let path = std::env::temp_dir().join(format!("memb_scroll_prune_{}.redb", now_ms()));
         let db = Database::create(&path).unwrap();
@@ -1636,7 +1747,7 @@ mod tests {
         put("cc_thin_old", 5);
         put("cc_thin_young", 5);
         put("cc_thick_old", 45);
-        put("cc_thin_old_with_chunks", 10);
+        put("cc_thin_old_with_chunks", 9);
         assert!(should_inject_and_mark(&db, "cc_thin_old", 9, 7).unwrap());
         assert!(should_inject_and_mark(&db, "cc_thin_young", 9, 7).unwrap());
         // Pretend a chunk was saved for one session (its counter must survive).

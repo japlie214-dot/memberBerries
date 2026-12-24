@@ -1186,7 +1186,7 @@ fn real_opencode(tag: &str, model: &str, variant: &str, may_hit_quota: bool) {
     std::fs::write(
         dir.0.join("config.toml"),
         format!(
-            "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"opencode run --pure --print-logs --format json --variant {variant} -m {model}\"\nfallback_command = \"\"\n"
+            "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"opencode run --standalone --print-logs --format json -m {model}{variant}\"\nfallback_command = \"\"\n"
         ),
     )
     .unwrap();
@@ -1230,18 +1230,13 @@ fn real_opencode(tag: &str, model: &str, variant: &str, may_hit_quota: bool) {
 #[test]
 #[ignore]
 fn real_opencode_azure_gpt_6_luna_summarizes_through_memb_curate() {
-    real_opencode("realocluna", "azure/gpt-6-luna", "high", false);
+    real_opencode("realocluna", "azure/gpt-6-luna", "#high", false);
 }
 
 #[test]
 #[ignore]
 fn real_opencode_deepseek_free_summarizes_or_reports_its_quota() {
-    real_opencode(
-        "realocds",
-        "opencode/deepseek-v4.1-flash-free",
-        "medium",
-        true,
-    );
+    real_opencode("realocds", "opencode/deepseek-v4.1-flash-free", "", true);
 }
 
 /// The durability gate on a real model: two sessions that both open with a standing-sounding
@@ -1397,4 +1392,264 @@ fn real_agy_summarizes_and_proposes_through_memb_curate() {
         "curation changed no node"
     );
     let _ = topic;
+}
+
+/// An embedding service for which every text means the same.
+fn same_meaning_service() -> u16 {
+    use std::io::{Read, Write as _};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&request).into_owned();
+                if let Some(split) = text.find("\r\n\r\n") {
+                    let length = text[..split]
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Content-Length: "))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if request.len() >= split + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let body = r#"{"embedding":[0.5,-0.25,0.125,1.0]}"#;
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    port
+}
+
+/// A model that works from one prompt cannot be asked again, so what may repeat a memory waits for
+/// the person, also with auto-apply on.
+#[test]
+fn a_possible_repeat_from_a_text_model_is_not_applied_by_itself() {
+    let port = same_meaning_service();
+    let dir = Dir::new(
+        "repeat",
+        &format!("auto_apply = true\n\n[embeddings]\nport = {port}\nmodel_id = \"synthetic-v1\"\n"),
+    );
+    let topic = dir.seed();
+    let known = dir
+        .store()
+        .remember(Draft {
+            title: "Release gate".into(),
+            desc: "The gate runs before tagging".into(),
+            form: Form::Fact,
+            edges: memb_core::edges_to(&[topic]),
+            properties: Default::default(),
+        })
+        .unwrap()
+        .id;
+    dir.reply(&json!([
+        {"action":"KNOWLEDGE_UPSERT","title":"Nothing ships unchecked","desc":"Every version passes the checks","parents":[topic],"source_chunks":[CHUNK]},
+        {"action":"UPDATE","id":known,"patch":{"desc":"The gate runs before every tag"},"source_chunks":[CHUNK]}
+    ]));
+    let out = dir.run(&["curate"], "");
+    let err = text(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let summary = json_line(&out.stdout);
+    assert_eq!(summary["auto_applied"], json!([2]), "{err}");
+    assert_eq!(summary["held_for_review"], 1, "{err}");
+    assert!(err.contains("may repeat a memory"), "{err}");
+}
+
+/// Stands in for Claude as an agent: it says that it has no tools, writes `events` as memb's
+/// curator tools would have logged them, keeps a copy of what it was given, and ends.
+#[cfg(unix)]
+fn stand_in(dir: &Dir, events: &[Value]) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.0.join("claude");
+    let lines: String = events.iter().map(|e| format!("{e}\n")).collect();
+    std::fs::write(dir.0.join("events.txt"), lines).unwrap();
+    let root = dir.0.display();
+    std::fs::write(
+        &path,
+        format!(
+            r#"#!/bin/sh
+cat >/dev/null
+for a in "$@"; do case "$a" in --mcp-config=*) c="${{a#--mcp-config=}}";; esac; done
+if [ -n "$c" ]; then
+  r="${{c%.mcp.json}}"
+  cat "$r.json" >> "{root}/given.jsonl"; echo >> "{root}/given.jsonl"
+  cat "{root}/events.txt" >> "$r.events.jsonl"
+fi
+echo '{{"type":"system","subtype":"init","tools":[]}}'
+echo '{{"type":"result","is_error":false,"result":"{{\\"summary\\":[\\"The bakery opens at seven\\"],\\"explicit_signal\\":false}}"}}'
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    path.display().to_string()
+}
+
+#[cfg(unix)]
+fn curate_calls(dir: &Dir) -> Vec<u64> {
+    std::fs::read_to_string(dir.0.join("logs").join("agent-calls.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|v| v["purpose"] == "curate")
+        .map(|v| v["slot"].as_u64().unwrap())
+        .collect()
+}
+
+/// Another finished conversation, about something else.
+#[cfg(unix)]
+fn second_chat(dir: &Dir) -> &'static str {
+    let limits = ScrollLimits {
+        max_messages: 10,
+        retain_tail: 2,
+        ..ScrollLimits::default()
+    };
+    for i in 0..10 {
+        dir.store()
+            .with_db(|db| {
+                memb_scroll::append_message_with(
+                    db,
+                    "sess2",
+                    "cc",
+                    Role::User,
+                    format!("The bakery opens at seven, part {i}"),
+                    true,
+                    &limits,
+                )
+            })
+            .unwrap();
+    }
+    "chk_sess2_0000"
+}
+
+/// A model that answers from one prompt, an agent and another such model take their turns in the
+/// configured order, and what the agent has judged does not go to the next model.
+#[cfg(unix)]
+#[test]
+fn a_mixed_chain_is_tried_in_order_and_a_packet_is_judged_once() {
+    let dir = Dir::new("mixed", "");
+    let topic = dir.seed();
+    let other = second_chat(&dir);
+    let agent = stand_in(
+        &dir,
+        &[json!({"tool":"defer","ok":true,"chunks":[CHUNK],"reason":"not_durable"})],
+    );
+    dir.reply(&json!([]));
+    std::fs::write(
+        dir.0.join("config.toml"),
+        format!("[curator]\ncli_command = \"{FAILS}\"\nfallback_command = \"{agent}\"\nfallback_command_2 = \"{ANSWERS}\"\nsecond_look = false\n"),
+    )
+    .unwrap();
+    // The last model answers for both conversations, but it was sent only the open one.
+    let said = |chunk: &str, title: &str| json!({"action":"KNOWLEDGE_UPSERT","title":title,"desc":title,"parents":[topic],"source_chunks":[chunk]});
+    dir.reply(&json!([
+        said(CHUNK, "Judged by the agent"),
+        said(other, "Left open by the agent")
+    ]));
+    let out = dir.run(&["curate"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        json_line(&out.stdout)["proposals"],
+        json!([1]),
+        "{}",
+        text(&out.stderr)
+    );
+    let p = dir
+        .store()
+        .with_db(|db| memb_curator::ledger::get(db, 1))
+        .unwrap()
+        .unwrap();
+    assert_eq!(p.sources[0].1, other);
+    assert_eq!(curate_calls(&dir), [0, 1, 2], "{}", text(&out.stderr));
+    let again = dir.run(&["curate"], "");
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert_eq!(
+        curate_calls(&dir),
+        [0, 1, 2],
+        "a judged packet is not sent again"
+    );
+}
+
+/// A conversation that matches nothing and orders nothing reaches the agent, and a second agent
+/// then looks at the same evidence, told what the first one queued.
+#[cfg(unix)]
+#[test]
+fn a_plain_conversation_is_read_and_looked_at_twice() {
+    let dir = Dir::new("twice", "");
+    let other = second_chat(&dir);
+    let agent = stand_in(
+        &dir,
+        &[
+            json!({"tool":"defer","ok":true,"chunks":[other],"reason":"not_durable"}),
+            json!({"tool":"finish","ok":true}),
+        ],
+    );
+    dir.reply(&json!([]));
+    std::fs::write(
+        dir.0.join("config.toml"),
+        format!("[curator]\ncli_command = \"{ANSWERS}\"\nfallback_command = \"{agent}\"\n"),
+    )
+    .unwrap();
+    // The first model writes the summary and gives no usable curation answer.
+    std::fs::write(
+        dir.0.join("curator-sandbox").join("reply.json"),
+        json!({"summary": ["The bakery opens at seven"], "explicit_signal": false}).to_string(),
+    )
+    .unwrap();
+    let out = dir.run(&["curate"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let given: Vec<Value> = std::fs::read_to_string(dir.0.join("given.jsonl"))
+        .unwrap_or_else(|_| panic!("{}", text(&out.stderr)))
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(given.len(), 2, "{}", text(&out.stderr));
+    assert_eq!(given[0]["packets"][0]["view"]["reason"], "said_once");
+    assert!(given[0]["earlier"].is_null());
+    assert_eq!(given[1]["earlier"], json!([]));
+    assert_eq!(given[0]["chunks"], given[1]["chunks"]);
+}
+
+/// What the first look settled counts, also when the second one cannot be started.
+#[cfg(unix)]
+#[test]
+fn a_second_look_that_cannot_start_loses_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("nosecond", "");
+    let other = second_chat(&dir);
+    let agent = stand_in(
+        &dir,
+        &[json!({"tool":"defer","ok":true,"chunks":[other],"reason":"not_durable"})],
+    );
+    // The folder of the runs cannot be written to any more once the first look is over.
+    let runs = dir.0.join("curator-run");
+    let script = std::fs::read_to_string(&agent).unwrap();
+    let lock = format!("[ -n \"$c\" ] && chmod 500 '{}'\nexit 0\n", runs.display());
+    std::fs::write(&agent, script + &lock).unwrap();
+    std::fs::write(
+        dir.0.join("config.toml"),
+        format!("[curator]\ncli_command = \"{agent}\"\nfallback_command = \"\"\n"),
+    )
+    .unwrap();
+    let out = dir.run(&["curate"], "");
+    let unlock = || std::fs::set_permissions(&runs, std::fs::Permissions::from_mode(0o700));
+    unlock().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("going on with what was settled"),
+        "{}",
+        text(&out.stderr)
+    );
+    let again = dir.run(&["curate"], "");
+    let _ = unlock();
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert_eq!(curate_calls(&dir), [0], "it was judged");
 }

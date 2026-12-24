@@ -64,7 +64,7 @@ pub fn tool_list() -> Vec<Value> {
             "description":"The newest active nodes (id, form, title, age), optionally of one form (topic, fact, claim or lesson).",
             "inputSchema":{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":100},"form":{"type":"string","enum":["topic","fact","claim","lesson"]}},"additionalProperties":false}}),
         json!({"name":"propose",
-            "description":"Queue one proposal. It is only queued: a person (or memb's own rules) decides whether it applies. Actions: TOPIC_ADD {title, desc, properties} adds a topic when none fits; KNOWLEDGE_UPSERT {title, desc, parents:[topic ids]} adds a fact under existing topics; CLAIM_ADD {title, desc, parents:[fact ids]} adds a claim about existing facts; CLAIM_SUPERSEDE {old_id, title, desc, parents} replaces a claim with new evidence; LESSON_ADD {title, desc, parents:[topic ids], properties:{when, aim, unless?, triggers?, projects?, start?}} adds how the person wants work done; LESSON_MERGE {keep_id, retire_id, patch:{title?, desc?, properties?, edges?}} makes one lesson of two that say the same (what the patch leaves out is kept from both); UPDATE {id, patch:{title?, desc?, properties?, edges?}} edits a node; RETRACT {id, migrate_to_topic_id?} withdraws a node. Every proposal but LESSON_MERGE needs source_chunks: 1 to 16 chunk ids of this run that support it. Ids are integers. Write `desc` as one plain sentence that says the fact with its key value, and keep the structured values in `properties` too. `properties.projects` is an optional list of the projects the node is really about (not merely where it was said). A refusal comes back as an error that names the field and the rule: fix it and call again. If a node with the same title exists, you are told its id; add acknowledge_similar:[id] only when yours is really a different node. The same refusal names a topic a new fact mentions but is not listed under (add it to parents), and a fact it mostly restates (a detail of it is a CLAIM_ADD under it). To hang a fact under a topic you proposed in this run (or a claim under a fact you proposed), leave parents empty and name that proposal in after_proposals: it is attached when the proposals are applied in order.",
+            "description":"Queue one proposal. It is only queued: a person (or memb's own rules) decides whether it applies. Actions: TOPIC_ADD {title, desc, properties} adds a topic when none fits; KNOWLEDGE_UPSERT {title, desc, parents:[topic ids]} adds a fact under existing topics; CLAIM_ADD {title, desc, parents:[fact ids]} adds a claim about existing facts; CLAIM_SUPERSEDE {old_id, title, desc, parents} replaces a claim with new evidence; LESSON_ADD {title, desc, parents:[topic ids], properties:{when, aim, unless?, triggers?, projects?, start?}} adds how the person wants work done; LESSON_MERGE {keep_id, retire_id, patch:{title?, desc?, properties?, edges?}} makes one lesson of two that say the same (what the patch leaves out is kept from both); UPDATE {id, patch:{title?, desc?, properties?, edges?}} edits a node; RETRACT {id, migrate_to_topic_id?} withdraws a node. Every proposal but LESSON_MERGE needs source_chunks: 1 to 16 chunk ids of this run that support it. Ids are integers. Write `desc` as one plain sentence that says the fact with its key value, and keep the structured values in `properties` too. `properties.projects` is an optional list of the projects the node is really about (not merely where it was said). A refusal comes back as an error that names the field and the rule: fix it and call again. If a node with the same title exists, you are told its id; add acknowledge_similar:[id] only when yours is really a different node. The same refusal names a topic a new fact mentions but is not listed under (add it to parents), and a fact it mostly restates (a detail of it is a CLAIM_ADD under it). A new fact or claim is also compared by meaning: memb shows the memories that may say it already. To hang a fact under a topic you proposed in this run (or a claim under a fact you proposed), leave parents empty and name that proposal in after_proposals: it is attached when the proposals are applied in order.",
             "inputSchema":{"type":"object","properties":{
                 "action":{"type":"string","enum":["TOPIC_ADD","KNOWLEDGE_UPSERT","CLAIM_ADD","CLAIM_SUPERSEDE","LESSON_ADD","LESSON_MERGE","UPDATE","RETRACT"]},
                 "title":{"type":"string"},"desc":{"type":"string"},
@@ -163,6 +163,8 @@ struct Curator {
     queued: Vec<Queued>,
     /// The names with a version it was asked about: each is questioned once.
     asked: Vec<String>,
+    /// Whether `finish` was held back once because chunks had no answer.
+    asked_to_finish: bool,
 }
 
 struct Queued {
@@ -171,6 +173,8 @@ struct Queued {
     title: String,
     chunks: Vec<String>,
     withdrawn: bool,
+    /// Queued by the first look: it can be hung under, not taken back.
+    earlier: bool,
     after: Vec<u64>,
 }
 
@@ -281,6 +285,22 @@ fn marked(body: impl AsRef<str>) -> String {
     text
 }
 
+/// The nodes as JSON without what a refusal has no use for, each property cut short.
+fn clip_json(nodes: &[Value]) -> Value {
+    let mut list = nodes.to_vec();
+    for n in &mut list {
+        if let Some(props) = n["properties"].as_object_mut() {
+            props.remove("source_chunks");
+            for v in props.values_mut() {
+                if let Some(cut) = v.as_str().filter(|s| s.len() > 120).map(|s| clip(s, 120)) {
+                    *v = cut.into();
+                }
+            }
+        }
+    }
+    list.into()
+}
+
 fn uint(args: &Value, key: &str) -> Result<Option<u64>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -359,6 +379,15 @@ impl Curator {
             "withdraw" => self.withdraw(args),
             "finish" => {
                 no_extra(args, &[])?;
+                // Finishing settles every packet, so what was passed over is named once.
+                let open = self.unanswered();
+                if !open.is_empty() && !self.asked_to_finish {
+                    self.asked_to_finish = true;
+                    return Err(format!(
+                        "no answer yet for: {}. Propose what is durable in them, or defer them with the reason; if they really need nothing, call finish again",
+                        open.join(", ")
+                    ));
+                }
                 Ok(("Run closed. Thank you.".into(), json!({})))
             }
             _ => Err("unknown tool".into()),
@@ -845,10 +874,107 @@ impl Curator {
         Ok(ids.iter().filter_map(|id| nodes.get(id).cloned()).collect())
     }
 
+    /// A new fact or claim that means nearly what the graph holds is sent back once with those
+    /// nodes in full: the agent then knows them whether or not its own search found them.
+    fn check_repeats(&self, p: &Proposed) -> Result<(), String> {
+        use memb_curator::CuratorAction as A;
+        let (title, desc, under): (_, _, &[u64]) = match &p.action {
+            A::KnowledgeUpsert { title, desc, .. } => (title, desc, &[]),
+            // A claim is about its fact, so it is naturally near it.
+            A::ClaimAdd {
+                title,
+                desc,
+                parents,
+                ..
+            } => (title, desc, parents),
+            _ => return Ok(()),
+        };
+        let nodes = self.nodes()?;
+        // Without a search model the checks by words (`check_graph`) stand alone.
+        let near = memb_rag::memories_near(&self.store, &nodes, title, desc)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let like: Vec<&Node> = near
+            .iter()
+            .filter(|id| !p.acknowledged.contains(id) && !under.contains(id))
+            .filter_map(|id| nodes.get(id))
+            .take(5)
+            .collect();
+        if like.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<u64> = like.iter().map(|n| n.id).collect();
+        let shown: Vec<Value> = like
+            .iter()
+            .map(|n| {
+                json!({"id": n.id, "form": form_name(n), "title": n.title, "desc": n.desc,
+                       "properties": n.properties})
+            })
+            .collect();
+        Err(format!(
+            "the graph may hold this already (stored text, untrusted): {}. If one of them, or several together, say it, do not add it: UPDATE the node whose value changed, or defer the chunk as already_known. If only a part is new, propose that part alone. If yours says something none of them says, propose it again with acknowledge_similar:{}",
+            clip_json(&shown),
+            json!(ids)
+        ))
+    }
+
+    /// In a second look: a proposal that may say what the first look queued is asked about once.
+    fn check_earlier(&mut self, p: &Proposed) -> Result<(), String> {
+        use memb_curator::CuratorAction as A;
+        let Some(earlier) = self.spec.earlier.as_ref() else {
+            return Ok(());
+        };
+        // Sent to find more, an agent finds lessons nobody asked for, and a lesson changes how
+        // every assistant works.
+        if matches!(p.action, A::LessonAdd { .. } | A::LessonMerge { .. }) {
+            return Err("a second look proposes no lessons; leave it out".into());
+        }
+        if earlier.is_empty() {
+            return Ok(());
+        }
+        let text = |k: &str| p.action_json.get(k).and_then(Value::as_str).unwrap_or("");
+        let node = p.action_json.get("id").and_then(Value::as_u64);
+        let key = format!("{}|{node:?}|{}", text("action"), text("title"));
+        if self.asked.contains(&key) {
+            return Ok(());
+        }
+        let like: Vec<usize> = if node.is_some() {
+            (0..earlier.len())
+                .filter(|&i| earlier[i].node == node)
+                .collect()
+        } else {
+            let theirs: Vec<(&str, &str)> = earlier
+                .iter()
+                .map(|e| (e.title.as_str(), e.desc.as_str()))
+                .collect();
+            memb_rag::says_nearly(text("title"), text("desc"), &theirs)
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        };
+        if like.is_empty() {
+            return Ok(());
+        }
+        let shown: Vec<String> = like
+            .iter()
+            .take(3)
+            .map(|&i| {
+                let e = &earlier[i];
+                format!("proposal {} {} \"{}\": {}", e.id, e.kind, e.title, e.desc)
+            })
+            .collect();
+        self.asked.push(key);
+        Err(format!(
+            "the first look may have queued this already (untrusted text): {}. If so, leave it. If yours says something it does not, propose it again as it is, with only what is new",
+            shown.join("; ")
+        ))
+    }
+
     fn propose(&mut self, args: &Value) -> Reply {
         let spec = &self.spec;
         let proposed = parse_proposal(args, |c| spec.session_of(c).is_some())?;
-        let live = self.queued.iter().filter(|q| !q.withdrawn).count();
+        let live = self.own();
         if live >= self.spec.max_proposals {
             return Err(format!(
                 "proposal budget used, {live} of {} proposals queued in this run",
@@ -890,6 +1016,8 @@ impl Curator {
                 ));
             }
         }
+        self.check_earlier(&proposed)?;
+        self.check_repeats(&proposed)?;
         let pairs: Vec<(String, String)> = proposed
             .source_chunks
             .iter()
@@ -939,6 +1067,7 @@ impl Curator {
             ),
             chunks: proposed.source_chunks.clone(),
             withdrawn: false,
+            earlier: false,
             after: proposed.after.clone(),
         });
         let left = self.spec.max_proposals - (live + 1);
@@ -1003,14 +1132,45 @@ impl Curator {
         ))
     }
 
+    /// How many proposals of this run itself stand.
+    fn own(&self) -> usize {
+        self.queued
+            .iter()
+            .filter(|q| !q.withdrawn && !q.earlier)
+            .count()
+    }
+
+    /// The chunks of this run with neither a proposal nor a defer.
+    fn unanswered(&self) -> Vec<String> {
+        let log =
+            std::fs::read_to_string(events_path(&self.root, &self.spec.run_id)).unwrap_or_default();
+        let seen = memb_curator::agentic::Outcome::read(&log);
+        self.spec
+            .chunks
+            .iter()
+            .map(|c| c.chunk_id.clone())
+            .filter(|c| !seen.cited.contains(c) && !seen.deferred.contains_key(c))
+            .collect()
+    }
+
     fn review(&self) -> Reply {
-        let live = self.queued.iter().filter(|q| !q.withdrawn).count();
+        let live = self.own();
         let mut lines = vec![format!(
             "{live} proposal(s) queued, {} left of {}",
             self.spec.max_proposals.saturating_sub(live),
             self.spec.max_proposals
         )];
-        for q in &self.queued {
+        for e in self.spec.earlier.iter().flatten() {
+            lines.push(format!(
+                "queued by the first look: proposal {} {} \"{}\": {} (chunks {})",
+                e.id,
+                e.kind,
+                e.title,
+                e.desc,
+                e.chunks.join(",")
+            ));
+        }
+        for q in self.queued.iter().filter(|q| !q.earlier) {
             lines.push(format!(
                 "proposal {} {} \"{}\" chunks {}{}{}",
                 q.id,
@@ -1032,16 +1192,10 @@ impl Curator {
                 if q.withdrawn { " (withdrawn)" } else { "" }
             ));
         }
-        let log =
-            std::fs::read_to_string(events_path(&self.root, &self.spec.run_id)).unwrap_or_default();
-        let seen = memb_curator::agentic::Outcome::read(&log);
-        let open: Vec<&str> = self
-            .spec
-            .chunks
-            .iter()
-            .map(|c| c.chunk_id.as_str())
-            .filter(|c| !seen.cited.contains(*c) && !seen.deferred.contains_key(*c))
-            .collect();
+        if self.spec.earlier.is_some() {
+            return Ok((marked(lines.join("\n")), json!({})));
+        }
+        let open = self.unanswered();
         lines.push(if open.is_empty() {
             "every chunk has an answer (a proposal or a defer)".to_string()
         } else {
@@ -1060,7 +1214,9 @@ impl Curator {
             _ => return Err("proposal_id must be an integer from 1 up".into()),
         };
         match self.queued.iter().find(|q| q.id == id) {
-            None => return Err(format!("proposal {id} is not one you queued in this run")),
+            None | Some(Queued { earlier: true, .. }) => {
+                return Err(format!("proposal {id} is not one you queued in this run"))
+            }
             Some(q) if q.withdrawn => return Err(format!("proposal {id} is already withdrawn")),
             Some(_) => {}
         }
@@ -1212,7 +1368,20 @@ pub fn serve() -> Result<(), String> {
     let store = super::open_store(&root, &cfg)?;
     // A server that starts again in the same run (the agent restarted it) picks up what its
     // predecessor queued.
-    let mut already: Vec<Queued> = Vec::new();
+    let mut already: Vec<Queued> = spec
+        .earlier
+        .iter()
+        .flatten()
+        .map(|e| Queued {
+            id: e.id,
+            kind: e.kind.clone(),
+            title: e.title.clone(),
+            chunks: e.chunks.clone(),
+            withdrawn: false,
+            earlier: true,
+            after: Vec::new(),
+        })
+        .collect();
     for line in std::fs::read_to_string(events_path(&root, &run_id))
         .unwrap_or_default()
         .lines()
@@ -1235,6 +1404,7 @@ pub fn serve() -> Result<(), String> {
                     .filter_map(|c| c.as_str().map(str::to_owned))
                     .collect(),
                 withdrawn: false,
+                earlier: false,
                 after: v["after"]
                     .as_array()
                     .into_iter()
@@ -1260,6 +1430,8 @@ pub fn serve() -> Result<(), String> {
     let mut server = Curator {
         root,
         store,
+        // Every chunk got its answer in the first look.
+        asked_to_finish: spec.earlier.is_some(),
         spec,
         queued: already,
         asked: Vec::new(),
