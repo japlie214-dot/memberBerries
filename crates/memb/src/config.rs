@@ -65,6 +65,8 @@ pub struct Backup {
     pub dir: Option<String>,
     /// `owner/repository` on GitHub that gets a copy of each automatic backup, encrypted (0.63.0).
     pub github: Option<String>,
+    /// What this machine is called there (0.66.1). Unset: the name of the computer.
+    pub device: Option<String>,
 }
 
 impl Default for Backup {
@@ -75,6 +77,7 @@ impl Default for Backup {
             keep: 24,
             dir: None,
             github: None,
+            device: None,
         }
     }
 }
@@ -637,6 +640,9 @@ impl Config {
         if let Some(repo) = &b.github {
             crate::cloud::check_repo(repo).map_err(|e| format!("backup.github: {e}"))?;
         }
+        if let Some(device) = &b.device {
+            crate::cloud::check_device(device).map_err(|e| format!("backup.device: {e}"))?;
+        }
         Ok(())
     }
 
@@ -900,6 +906,7 @@ model = \"m;DROP\"
         let shown = Backup {
             dir: None,
             github: None,
+            device: None,
             ..shown
         };
         assert_eq!(shown, Backup::default());

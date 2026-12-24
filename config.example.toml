@@ -123,6 +123,7 @@ idle_sweep_min_messages = 45 # must exceed scroll.retain_tail
 # keep = 24                  # 1..=1000: automatic backups kept, the oldest goes first; others are never removed
 # dir = "%USERPROFILE%\\OneDrive\\memb"   # absolute; unset: a `backups` folder beside the data folder
 # github = "you/your-private-repository"   # 0.63.0: a copy of each automatic backup, encrypted; set it with `memb backup github setup`
+# device = "my-laptop"       # 0.66.1: what this machine is called there; unset: the name of the computer
 
 # [attention]                # 0.64.0, Claude Code only: does a long chat still follow what was said at its start? Commented out: an older memb refuses a file that has it
 # enabled = true             # shell command descriptions end with a mark, and a chat that forgets it is compacted; false: neither, and the Handbook has no such lesson

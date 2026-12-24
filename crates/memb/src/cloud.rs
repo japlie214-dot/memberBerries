@@ -6,7 +6,7 @@
 //! for ever. `gh`, the GitHub command line program, does the talking: memb never sees the sign-in.
 use crate::{
     backup::{self, Entry, Reason},
-    config::Config,
+    config::{Backup, Config},
 };
 use ring::{aead, digest, hkdf, rand};
 use serde::{Deserialize, Serialize};
@@ -261,6 +261,8 @@ impl Keeper {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asset {
     pub tag: String,
+    /// The title of its release: the name of the machine it is from, since 0.66.1.
+    pub device: Option<String>,
     pub name: String,
     pub bytes: u64,
     /// `sha256:<hex>`, as the server counted it.
@@ -272,8 +274,9 @@ pub trait Remote {
     /// Only the owner and whom they invited can read it.
     fn is_private(&self) -> Out<bool>;
     fn assets(&self) -> Out<Vec<Asset>>;
-    /// Uploads the file under its own name, making the release if there is none.
-    fn upload(&self, tag: &str, file: &Path) -> Out<()>;
+    /// Uploads the file under its own name, making the release if there is none. `device` is what a
+    /// person reads there: the title of the release and beside the name of the file.
+    fn upload(&self, tag: &str, device: &str, file: &Path) -> Out<()>;
     fn delete(&self, asset: &Asset) -> Out<()>;
     fn download(&self, asset: &Asset, folder: &Path) -> Out<()>;
 }
@@ -298,7 +301,15 @@ pub fn check_repo(repo: &str) -> Out<()> {
 
 /// Runs `gh` without a window and without questions, and stops it when it takes too long.
 fn gh(args: &[&str], limit: Duration) -> Out<String> {
+    gh_in(None, args, limit)
+}
+
+/// The same, started in `folder`.
+fn gh_in(folder: Option<&Path>, args: &[&str], limit: Duration) -> Out<String> {
     let mut command = Command::new("gh");
+    if let Some(folder) = folder {
+        command.current_dir(folder);
+    }
     command
         .args(args)
         .env("GH_PROMPT_DISABLED", "1")
@@ -378,19 +389,30 @@ fn read_private(raw: &str) -> Out<bool> {
     Ok(repo["private"] == Value::Bool(true))
 }
 
-/// The files of memb's releases, from the pages of the list of releases.
+/// The files of memb's releases, from the pages of the list of releases. `gh` writes the pages as
+/// one list or one list after the other. Its `--slurp` would settle that, but the `gh` of Ubuntu
+/// 24.04 and 26.04 is older than that option.
 fn read_assets(raw: &str) -> Out<Vec<Asset>> {
-    let pages: Vec<Vec<Value>> = serde_json::from_str(raw).map_err(say("GitHub"))?;
+    let pages: Vec<Vec<Value>> = serde_json::Deserializer::from_str(raw)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .map_err(say("GitHub"))?;
+    if pages.is_empty() {
+        return Err("GitHub gave no answer".into());
+    }
     let mut out = Vec::new();
     for release in pages.into_iter().flatten() {
         let tag = release["tag_name"].as_str().unwrap_or_default();
         if !tag.starts_with(TAG) {
             continue;
         }
+        let title = release["name"].as_str().unwrap_or_default().trim();
+        let device = (!title.is_empty() && title != tag).then(|| title.to_owned());
         for a in release["assets"].as_array().into_iter().flatten() {
             if a["state"] == "uploaded" {
                 out.push(Asset {
                     tag: tag.to_owned(),
+                    device: device.clone(),
                     name: a["name"].as_str().unwrap_or_default().to_owned(),
                     bytes: a["size"].as_u64().unwrap_or(0),
                     digest: a["digest"].as_str().map(str::to_owned),
@@ -401,6 +423,14 @@ fn read_assets(raw: &str) -> Out<Vec<Asset>> {
     Ok(out)
 }
 
+/// The folder to start `gh` in and the file as it wants it: `<file>#<what people see>`. The file
+/// keeps its name, by which every memb finds it. `gh` ends the path at the first `#`, and a folder
+/// may have one in its name, so the path is not part of it.
+fn to_upload<'a>(file: &'a Path, device: &str) -> (Option<&'a Path>, String) {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    (file.parent(), format!("{name}#{name} ({device})"))
+}
+
 impl Remote for GitHub {
     fn is_private(&self) -> Out<bool> {
         let raw = self.api("", &[])?;
@@ -408,13 +438,22 @@ impl Remote for GitHub {
     }
 
     fn assets(&self) -> Out<Vec<Asset>> {
-        let raw = self.api("/releases?per_page=100", &["--paginate", "--slurp"])?;
+        let raw = self.api("/releases?per_page=100", &["--paginate"])?;
         read_assets(&raw)
     }
 
-    fn upload(&self, tag: &str, file: &Path) -> Out<()> {
+    fn upload(&self, tag: &str, device: &str, file: &Path) -> Out<()> {
         let repo = self.repo.as_str();
-        if self.api(&format!("/releases/tags/{tag}"), &[]).is_err() {
+        if let Ok(raw) = self.api(&format!("/releases/tags/{tag}"), &[]) {
+            let release: Value = serde_json::from_str(&raw).map_err(say("GitHub"))?;
+            if release["name"].as_str() != Some(device) {
+                // Only for the eye: a title that cannot be changed now must not cost the backup.
+                let _ = gh(
+                    &["release", "edit", tag, "--repo", repo, "--title", device],
+                    SHORT,
+                );
+            }
+        } else {
             // A release needs a commit to stand on, and a new repository has none.
             if self.api("/commits?per_page=1", &[]).is_err() {
                 let text = memb_embed::snowflake::base64_encode(b"# memb backups\n\nEncrypted backups of memberBerries, kept as files of the releases. They open only with the recovery key.\n", false);
@@ -427,15 +466,16 @@ impl Remote for GitHub {
             let about = "Encrypted backups of one machine. memb adds and removes the files.";
             gh(
                 &[
-                    "release", "create", tag, "--repo", repo, "--title", tag, "-n", about,
+                    "release", "create", tag, "--repo", repo, "--title", device, "-n", about,
                 ],
                 SHORT,
             )?;
         }
-        let file = file.to_string_lossy();
         // An unfinished file of the same name, from an upload that was cut off, is written over.
-        gh(
-            &["release", "upload", tag, &file, "--repo", repo, "--clobber"],
+        let (folder, what) = to_upload(file, device);
+        gh_in(
+            folder,
+            &["release", "upload", tag, &what, "--repo", repo, "--clobber"],
             LONG,
         )
         .map(|_| ())
@@ -507,6 +547,33 @@ fn file_digest(path: &Path) -> Out<(u64, String)> {
     Ok((bytes, format!("sha256:{hex}")))
 }
 
+/// What a machine may be called on GitHub: `backup.device`.
+pub fn check_device(name: &str) -> Out<()> {
+    let ok = |c: char| c.is_alphanumeric() || " -_.".contains(c);
+    if name.trim() != name || name.is_empty() || name.chars().count() > 64 || !name.chars().all(ok)
+    {
+        return Err("a device name is 1 to 64 letters, digits, spaces, `-`, `_` or `.`".into());
+    }
+    Ok(())
+}
+
+/// The name of this machine for a person to read: the one from the settings, or the computer's.
+fn device(cfg: &Backup) -> String {
+    let computer = || {
+        if cfg!(windows) {
+            std::env::var("COMPUTERNAME").unwrap_or_default()
+        } else {
+            fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default()
+        }
+    };
+    let name = cfg.device.clone().unwrap_or_else(computer);
+    let name = name.trim();
+    match check_device(name) {
+        Ok(()) => name.to_owned(),
+        Err(_) => "unnamed computer".into(),
+    }
+}
+
 /// Encrypts one backup, uploads it, and checks what the server has. Only then the oldest automatic
 /// ones of this machine go, so that `keep` are left. Gives how many went.
 fn upload(
@@ -514,8 +581,9 @@ fn upload(
     remote: &dyn Remote,
     keeper: &Keeper,
     from: &Entry,
-    keep: usize,
+    cfg: &Backup,
 ) -> Out<usize> {
+    let keep = cfg.keep as usize;
     if !remote.is_private()? {
         return Err(NOT_PRIVATE.into());
     }
@@ -540,7 +608,7 @@ fn upload(
     }
     let (bytes, digest) = file_digest(&file)?;
     let tag = keeper.tag();
-    remote.upload(&tag, &file)?;
+    remote.upload(&tag, &device(cfg), &file)?;
     let there = remote.assets()?;
     let arrived = there.iter().find(|a| a.tag == tag && a.name == name);
     if !arrived.is_some_and(|a| a.bytes == bytes && a.digest.as_ref() == Some(&digest)) {
@@ -594,7 +662,7 @@ fn auto_with<R: Remote>(
     }
     let keeper = Keeper::load(root)?
         .ok_or("there is no recovery key here; run `memb backup github setup`")?;
-    let gone = upload(root, &open()?, &keeper, &newest, cfg.backup.keep as usize)?;
+    let gone = upload(root, &open()?, &keeper, &newest, &cfg.backup)?;
     fs::write(root.join(DONE_FILE), &newest.name)
         .map_err(say("backup.uploaded cannot be written"))?;
     let mut line = format!(
@@ -734,7 +802,7 @@ fn setup(
     show: &mut dyn Write,
 ) -> Out<()> {
     if !is_terminal {
-        return Err("setup shows your recovery key, so it only runs in a terminal window of your own, not through an assistant: a chat is recorded, and the key would be in it. Open PowerShell and run it there".into());
+        return Err("setup shows your recovery key, so it only runs in a terminal window of your own, not through an assistant: a chat is recorded, and the key would be in it. Open a terminal (on Windows: PowerShell) and run it there".into());
     }
     if !remote.is_private()? {
         return Err(NOT_PRIVATE.into());
@@ -805,7 +873,7 @@ pub fn run(root: &Path, cfg: &Config, args: &[&str]) -> Option<Out<()>> {
                 None => e.reason == Reason::Auto,
             });
             let chosen = chosen.ok_or("there is no such backup here; `memb backup list` shows them")?;
-            let gone = upload(root, &remote, &keeper, chosen, cfg.backup.keep as usize)?;
+            let gone = upload(root, &remote, &keeper, chosen, &cfg.backup)?;
             if newest_auto(root, cfg)?.is_some_and(|n| n.name == chosen.name) {
                 fs::write(root.join(DONE_FILE), &chosen.name).map_err(say("backup.uploaded cannot be written"))?;
             }
@@ -818,7 +886,12 @@ pub fn run(root: &Path, cfg: &Config, args: &[&str]) -> Option<Out<()>> {
             all.sort_by(|a, b| b.name.cmp(&a.name));
             let own = Keeper::load(root)?.map(|k| k.tag());
             for a in &all {
-                let from = if own.as_ref() == Some(&a.tag) { "this machine" } else { "another machine" };
+                let from = match (&a.device, own.as_ref() == Some(&a.tag)) {
+                    (Some(d), true) => format!("{d} (this machine)"),
+                    (Some(d), false) => d.clone(),
+                    (None, true) => "this machine".into(),
+                    (None, false) => "another machine".into(),
+                };
                 println!("{}  {} KiB  {from}", a.name.strip_suffix(ENC).unwrap_or(&a.name), a.bytes / 1024);
             }
             println!("{} backup(s) in {}. `memb backup github get <name>` brings one here.", all.len(), remote.repo);
@@ -907,8 +980,8 @@ mod tests {
         fn assets(&self) -> Out<Vec<Asset>> {
             (*self).assets()
         }
-        fn upload(&self, tag: &str, file: &Path) -> Out<()> {
-            (*self).upload(tag, file)
+        fn upload(&self, tag: &str, device: &str, file: &Path) -> Out<()> {
+            (*self).upload(tag, device, file)
         }
         fn delete(&self, asset: &Asset) -> Out<()> {
             (*self).delete(asset)
@@ -925,7 +998,7 @@ mod tests {
         fn assets(&self) -> Out<Vec<Asset>> {
             Ok(self.files.borrow().iter().map(|(a, _)| a.clone()).collect())
         }
-        fn upload(&self, tag: &str, file: &Path) -> Out<()> {
+        fn upload(&self, tag: &str, device: &str, file: &Path) -> Out<()> {
             let mut raw = fs::read(file).unwrap();
             let (_, digest) = file_digest(file)?;
             if self.breaks.get() {
@@ -937,6 +1010,7 @@ mod tests {
                 .retain(|(a, _)| a.tag != tag || a.name != name);
             let asset = Asset {
                 tag: tag.into(),
+                device: Some(device.into()),
                 name,
                 bytes: raw.len() as u64,
                 digest: Some(digest),
@@ -1087,6 +1161,7 @@ mod tests {
         let old = |tag: &str, name: String| {
             let asset = Asset {
                 tag: tag.into(),
+                device: None,
                 name,
                 bytes: 1,
                 digest: None,
@@ -1141,7 +1216,19 @@ mod tests {
         let all = backup::entries(&r.backups()).unwrap();
         let early = all.iter().find(|e| e.name == early).unwrap();
         let keeper = Keeper::load(&root).unwrap().unwrap();
-        upload(&root, &remote, &keeper, early, 1).unwrap();
+        let one = Backup {
+            keep: 1,
+            device: Some("linux Büro".into()),
+            ..Default::default()
+        };
+        upload(&root, &remote, &keeper, early, &one).unwrap();
+        let shown = remote.assets().unwrap();
+        let shown = shown.iter().find(|a| a.name.starts_with(&early.name));
+        assert_eq!(shown.unwrap().device.as_deref(), Some("linux Büro"));
+        assert!(check_device(&device(&Backup::default())).is_ok());
+        for bad in ["", " a", "a#b", "a\nb", "a/b", &"x".repeat(65)] {
+            assert!(check_device(bad).is_err(), "{bad:?}");
+        }
         let names: Vec<String> = remote
             .assets()
             .unwrap()
@@ -1222,7 +1309,8 @@ mod tests {
         assert!(read_private(&repo.to_string()).unwrap());
         assert!(!read_private("{}").unwrap(), "not said is not private");
         assert!(read_private("<html>").is_err());
-        let list = all["releases"].to_string();
+        // One page is one list.
+        let list = all["releases"][0].to_string();
         assert!(
             read_assets(&list).unwrap().is_empty(),
             "a release that is not memb's"
@@ -1230,6 +1318,10 @@ mod tests {
         let list = list.replace("\"v0.62.0\"", "\"memb-0011223344556677\"");
         let found = read_assets(&list).unwrap();
         assert_eq!(found[0].tag, "memb-0011223344556677");
+        assert!(found[0].device.is_some(), "the title of the release");
+        let plain =
+            r#"[{"tag_name":"memb-1","name":"memb-1","assets":[{"state":"uploaded","name":"x"}]}]"#;
+        assert_eq!(read_assets(plain).unwrap()[0].device, None, "before 0.66.1");
         assert_eq!(
             (found[0].name.as_str(), found[0].bytes),
             ("memb-0.62.0.zip", 23_703_394)
@@ -1244,7 +1336,18 @@ mod tests {
             read_assets(&cut).unwrap().is_empty(),
             "an upload that was cut off"
         );
-        assert!(read_assets("[[]]").unwrap().is_empty());
+        assert!(read_assets("[]").unwrap().is_empty());
+        assert!(read_assets("").is_err(), "nothing said is not no backups");
+        let file = Path::new("data#2").join("memb-auto-1.tar.gz.enc");
+        let (folder, what) = to_upload(&file, "desk");
+        assert_eq!(folder, Some(Path::new("data#2")));
+        assert_eq!(what, "memb-auto-1.tar.gz.enc#memb-auto-1.tar.gz.enc (desk)");
+        // Two pages: one list after the other, as an older `gh` writes them.
+        for between in ["", "\n"] {
+            let both = read_assets(&format!("{list}{between}{list}")).unwrap();
+            assert_eq!(both.len(), 2 * found.len());
+        }
+        assert!(read_assets(&format!("{list}[")).is_err(), "a page cut off");
     }
 
     #[test]
