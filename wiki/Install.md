@@ -84,7 +84,7 @@ claude plugin marketplace add ./dist/linux-marketplace
 claude plugin install memb-linux@memberberries-local
 ```
 
-`python3 scripts/smoke-packages.py` checks the package. What this wiki says about Windows holds with these differences (where a page writes `memb.exe` and `\`, read `memb` and `/`):
+`python3 scripts/smoke-packages.py` checks the package. Such a build needs at least the glibc of the machine it was built on, and Claude Code runs it from `dist/linux-marketplace`, so keep that folder while it is installed. What this wiki says about Windows holds with these differences (where a page writes `memb.exe` and `\`, read `memb` and `/`):
 
 | Windows | Linux |
 |---|---|
