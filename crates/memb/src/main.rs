@@ -2424,6 +2424,7 @@ fn install_stable_exe(bin: &Path) -> Result<(PathBuf, bool), String> {
     // A byte-identical copy is already in place: leave it alone (never move aside or replace a
     // program that may be the one the daemon is running from).
     if setup::is_plain_file(&dest) && files_identical(&src, &dest) {
+        set_program_mode(&dest);
         return Ok((dest, false));
     }
     if std::fs::symlink_metadata(&dest).is_ok() && !setup::is_plain_file(&dest) {
@@ -2475,6 +2476,7 @@ fn install_stable_exe(bin: &Path) -> Result<(PathBuf, bool), String> {
     setup::remove_plain_file(bin, &old)?;
     setup::guarded_copy(bin, &src, &staged)
         .map_err(|e| format!("cannot copy to {}: {e}", staged.display()))?;
+    set_program_mode(&staged);
     // Another memb may be installing at the same moment: between our look at `dest` and our
     // rename it can move `dest` aside or put its own copy there. So each attempt looks again, and
     // a byte-identical program that another process placed meanwhile counts as done (T063).
@@ -2496,6 +2498,19 @@ fn install_stable_exe(bin: &Path) -> Result<(PathBuf, bool), String> {
     }
     let _ = setup::remove_plain_file(bin, &staged);
     Err(last)
+}
+
+/// The copy has the mode of the file it came from, which may let others write to it.
+fn set_program_mode(program: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(program).is_ok_and(|m| m.permissions().mode() & 0o7777 != 0o755) {
+            let _ = std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = program;
 }
 
 /// One attempt to swap the staged copy in: the existing program (if any) moves aside to `old`,
