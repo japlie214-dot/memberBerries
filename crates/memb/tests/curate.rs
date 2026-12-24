@@ -1617,3 +1617,39 @@ fn a_plain_conversation_is_read_and_looked_at_twice() {
     assert_eq!(given[1]["earlier"], json!([]));
     assert_eq!(given[0]["chunks"], given[1]["chunks"]);
 }
+
+/// What the first look settled counts, also when the second one cannot be started.
+#[cfg(unix)]
+#[test]
+fn a_second_look_that_cannot_start_loses_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("nosecond", "");
+    let other = second_chat(&dir);
+    let agent = stand_in(
+        &dir,
+        &[json!({"tool":"defer","ok":true,"chunks":[other],"reason":"not_durable"})],
+    );
+    // The folder of the runs cannot be written to any more once the first look is over.
+    let runs = dir.0.join("curator-run");
+    let script = std::fs::read_to_string(&agent).unwrap();
+    let lock = format!("[ -n \"$c\" ] && chmod 500 '{}'\nexit 0\n", runs.display());
+    std::fs::write(&agent, script + &lock).unwrap();
+    std::fs::write(
+        dir.0.join("config.toml"),
+        format!("[curator]\ncli_command = \"{agent}\"\nfallback_command = \"\"\n"),
+    )
+    .unwrap();
+    let out = dir.run(&["curate"], "");
+    let unlock = || std::fs::set_permissions(&runs, std::fs::Permissions::from_mode(0o700));
+    unlock().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("going on with what was settled"),
+        "{}",
+        text(&out.stderr)
+    );
+    let again = dir.run(&["curate"], "");
+    let _ = unlock();
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert_eq!(curate_calls(&dir), [0], "it was judged");
+}

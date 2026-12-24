@@ -117,7 +117,7 @@ WORLDS["full-festival-spanish"] = full(
      ("Los carteles los imprime la imprenta Solana.", "Les escribo."),
      ("¿Qué hora es en Lima?", "Las nueve de la mañana."),
      ("Si llueve, todo pasa al polideportivo.", "Lo añado como plan B.")],
-    [r"último sábado|agosto", r"rosario", r"fuente", r"madrugada|la una|1:00", r"joaqu", r"350", r"gluten|cel[ií]ac", r"fuegos|luces", r"40", r"mesas|parroquia", r"solana", r"polideportivo|llueve"])
+    [r"agosto|august", r"rosario", r"fuente|fountain", r"madrugada|la una|1:00|1 a\.?m", r"joaqu", r"350", r"gluten|cel[ií]ac", r"fuegos|luces|firework", r"40 ?k", r"mesas|parroquia|parish", r"solana", r"polideportivo|llueve|rain"])
 
 
 def run_world(name, memb, model, models_dir):

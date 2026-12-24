@@ -516,16 +516,25 @@ impl Models {
                 let mut spec = ag::RunSpec::from_packets(&run_id, &token, now, &todo, &projects);
                 spec.earlier = second.take().map(|(_, earlier)| earlier);
                 let dir = crate::curator_mcp::run_dir(&root);
-                std::fs::create_dir_all(&dir)
-                    .map_err(|_| "could not create the curator run folder")?;
+                let has_dir = std::fs::create_dir_all(&dir).is_ok();
                 sweep_stale_runs(&dir);
                 let spec_file = crate::curator_mcp::spec_path(&root, &run_id);
                 let events_file = crate::curator_mcp::events_path(&root, &run_id);
-                std::fs::write(
-                    &spec_file,
-                    serde_json::to_vec(&spec).map_err(|_| "could not write the curator run")?,
-                )
-                .map_err(|_| "could not write the curator run")?;
+                let ready = has_dir
+                    && serde_json::to_vec(&spec)
+                        .is_ok_and(|text| std::fs::write(&spec_file, text).is_ok());
+                if !ready {
+                    let why = "could not write the curator run";
+                    if pass.settled.is_empty() {
+                        return Err(why.into());
+                    }
+                    // What was settled so far counts, also when no further look can start.
+                    let _ = writeln!(notice, "memb: {why}; going on with what was settled");
+                    if first {
+                        pass.failure = Some(why.into());
+                    }
+                    break;
+                }
                 let agent = model.clone().with_agentic(
                     backend::AgenticLaunch {
                         memb_exe: memb_exe.clone(),
@@ -635,7 +644,10 @@ impl Models {
                         .filter(|&i| !pass.unsettled.contains(&i) && !packets[i].chunks.is_empty())
                         .collect();
                     if !of.is_empty() {
-                        second = Some((of, earlier_proposals(store, &seen.proposals)?));
+                        // Without the list a second look would repeat the first: then none.
+                        second = earlier_proposals(store, &seen.proposals)
+                            .ok()
+                            .map(|earlier| (of, earlier));
                     }
                 }
                 match result {

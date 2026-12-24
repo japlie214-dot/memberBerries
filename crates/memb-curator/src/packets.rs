@@ -270,7 +270,6 @@ pub fn build_linked_packets(
     for group in groups {
         // A group larger than the packet limit is split into consecutive packets.
         for part in group.chunks(MAX_CHUNKS_PER_PACKET) {
-            let has_peer = part.len() >= 2;
             let mut related: BTreeMap<u64, f32> = BTreeMap::new();
             for c in part {
                 for (node, score) in links.node_links.get(&c.chunk_id).into_iter().flatten() {
@@ -290,7 +289,7 @@ pub fn build_linked_packets(
                 }
             }
             let directive = part.iter().any(|c| explicit_directive(c));
-            let alone = !has_peer && related.is_empty() && !directive;
+            let alone = group.len() == 1 && related.is_empty() && !directive;
             if alone && part.iter().all(|c| c.summary.is_none()) {
                 continue; // to be summarized first
             }
@@ -311,7 +310,7 @@ pub fn build_linked_packets(
                     })
                 })
                 .collect();
-            let reason = if has_peer {
+            let reason = if group.len() > 1 {
                 "corroboration_cluster"
             } else if alone {
                 SAID_ONCE

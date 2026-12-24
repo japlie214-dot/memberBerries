@@ -1209,14 +1209,14 @@ fn a_second_look_knows_the_first_and_does_not_repeat_it() {
     // It may not take back what is not its own.
     let (_, err) = a.tool("withdraw", json!({"proposal_id": 41}));
     assert!(err);
+    let (told, err) = a.tool("propose", json!({"action":"LESSON_ADD","title":"Tag after the gate","desc":"Run the gate before every tag","parents":[run.topic],"properties":{"when":"tagging","aim":"safe releases","triggers":["ran no gate"]},"source_chunks":[CHUNK]}));
+    assert!(err && told.contains("no lessons"), "{told}");
     // The same node again is asked about once; the proposals of the first look use up no budget.
     let again = json!({"action":"UPDATE","id":run.fact,"patch":{"desc":"The gate runs twice before the tag"},"source_chunks":[CHUNK]});
     let (told, err) = a.tool("propose", again.clone());
     assert!(err && told.contains("proposal 41"), "{told}");
     let (ok, err) = a.tool("propose", again);
     assert!(!err, "{ok}");
-    let (told, err) = a.tool("propose", json!({"action":"LESSON_ADD","title":"Tag after the gate","desc":"Run the gate before every tag","parents":[run.topic],"properties":{"when":"tagging","aim":"safe releases","triggers":["ran no gate"]},"source_chunks":[CHUNK]}));
-    assert!(err && told.contains("no lessons"), "{told}");
     // Nothing has to be deferred.
     let (ok, err) = a.tool("finish", json!({}));
     assert!(!err, "{ok}");

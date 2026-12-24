@@ -684,7 +684,7 @@ impl Backend {
             })
         };
         if self.claude && status.is_some_and(|s| s.success()) {
-            // An answer without a tool list, or with one that came in a last line without its end,
+            // An answer without a tool list, or with a bad or cut one in a last line without its end,
             // is not trusted either.
             let text = String::from_utf8_lossy(&out);
             let mut lists = text

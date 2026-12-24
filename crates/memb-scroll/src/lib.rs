@@ -418,7 +418,8 @@ pub fn sweep_idle_scrolls_with(
 
 /// The chats [`sweep_idle_scrolls_with`] leaves alone because they are short: one that has been
 /// idle for longer than `idle_ms` is saved as a chunk when the person said something in it that no
-/// chunk holds yet. What is left of a session after its chunks were saved is not saved twice.
+/// chunk holds yet. The chunk takes the messages before those along, as every chunk does with the
+/// tail of the one before it, so that the new words can be understood.
 pub fn sweep_short_scrolls(
     db: &Database,
     now_ms: u64,
