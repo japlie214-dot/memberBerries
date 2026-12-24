@@ -150,9 +150,13 @@ fn is_claude_session_var(name: &str) -> bool {
 }
 
 /// Whether a line of Claude's event stream is its `init` event, and if so whether it lists a
-/// tool that is not one of memb's (any tool at all for a run that gets none).
+/// tool that is not one of memb's (any tool at all for a run that gets none). A turn of the model
+/// before that event counts as such a tool: nobody has said yet what it can use.
 fn claude_init(line: &str, agentic: bool) -> Option<bool> {
     let v: Value = serde_json::from_str(line).ok()?;
+    if v["type"] == "assistant" || v["type"] == "user" {
+        return Some(true);
+    }
     if v["type"] != "system" || v["subtype"] != "init" {
         return None;
     }
@@ -640,21 +644,6 @@ impl Backend {
         let out = reader
             .join()
             .map_err(|_| "curation command output failed".to_string())?;
-        if self.claude && status.is_some_and(|s| s.success()) {
-            // An answer without a tool list, or with one that came in a last line without its end,
-            // is not trusted either.
-            let text = String::from_utf8_lossy(&out);
-            let mut lists = text
-                .lines()
-                .filter_map(|line| claude_init(line, self.agentic.is_some()))
-                .peekable();
-            if lists.peek().is_none() || lists.any(|stray| stray) {
-                return Err(
-                    "the model did not show that it had memb's tools only, so its answer was not used"
-                        .into(),
-                );
-            }
-        }
         info.exit_code = status.and_then(|s| s.code());
         if let Ok(kept) = stderr_text.lock() {
             info.absorb(&out, &kept);
@@ -694,6 +683,20 @@ impl Backend {
                 ))
             })
         };
+        if self.claude && status.is_some_and(|s| s.success()) {
+            // An answer without a tool list, or with one that came in a last line without its end,
+            // is not trusted either.
+            let text = String::from_utf8_lossy(&out);
+            let mut lists = text
+                .lines()
+                .filter_map(|line| claude_init(line, self.agentic.is_some()));
+            // Only the first counts: the model's turns come after it.
+            if lists.next() != Some(false) {
+                return Err(quota().unwrap_or_else(|| {
+                    RunError::Other("the model did not show that it had memb's tools only, so its answer was not used".into())
+                }));
+            }
+        }
         if early_error {
             return Err(
                 quota().unwrap_or_else(|| RunError::Other("the model request failed".to_string()))
@@ -1830,7 +1833,15 @@ mod tests {
         assert_eq!(super::claude_init(&init("[]"), false), Some(false));
         // No list at all is not a promise that there are no tools.
         assert_eq!(super::claude_init(&init("null"), true), Some(true));
-        assert_eq!(super::claude_init(r#"{"type":"assistant"}"#, true), None);
+        assert_eq!(
+            super::claude_init(r#"{"type":"rate_limit_event"}"#, true),
+            None
+        );
+        // The model at work before anyone said what it can use.
+        assert_eq!(
+            super::claude_init(r#"{"type":"assistant"}"#, true),
+            Some(true)
+        );
     }
 
     #[test]
@@ -1899,6 +1910,10 @@ mod tests {
             "sleep 15",
         );
         assert!(pieces.is_err() && started.elapsed() < std::time::Duration::from_secs(8));
+        // A turn of the model before the list stops the run.
+        let started = std::time::Instant::now();
+        let (early, _) = started_with(r#"echo '{"type":"assistant"}'"#, "sleep 15");
+        assert!(early.is_err() && started.elapsed() < std::time::Duration::from_secs(8));
         // No list, or one in a line that never ends: the answer is not used.
         let answer = r#"{"type":"result","is_error":false,"result":"hello"}"#;
         let (silent, _) = started_with(&format!("echo '{answer}'"), "");

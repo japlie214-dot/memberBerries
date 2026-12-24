@@ -50,6 +50,7 @@ memb runs without any configuration. To change a limit, put a `config.toml` next
 | `curator.auto_apply` | false | true, false | Full auto-apply: valid proposals of every kind (create, claim, supersede, update, retract) are applied without a typed confirmation, each stamped with its `source_chunks` and recorded so `memb proposals rollback <id>` reverses it. Rails: at most `curator.max_auto_edits` per run, a retraction that would cascade is never automatic, and the kill switch `memb proposals pause` stops it. Applies to `memb curate` and the daemon. |
 | `curator.max_auto_edits` | 0 | 0 to 50 | Most proposals one run applies automatically; the rest stay pending for `memb proposals apply`. 0 (the default since 0.37.0) is no limit; a retraction that would cascade still waits for you. |
 | `curator.auto_apply_lessons` | true | true, false | Whether `curator.auto_apply` covers lessons too (0.58.0). On by default since 0.60.0: with `curator.auto_apply` on, lessons are added, changed, withdrawn and merged like facts and claims. `false`: each of these waits for you in `memb proposals`. With `curator.auto_apply` off everything waits, lessons too. `memb proposals audit` lists what was applied and `memb proposals rollback <id>` undoes it. |
+| `curator.second_look` | true | true, false | When an agent has gone over the evidence, a second one goes over it for what is still missing (0.67.0). It is told what the first one queued and memb questions what repeats it. About twice the model use. Models that answer one prompt get no second look. |
 | `curator.backend` | `cli` | `cli` | The only supported backend. |
 | `curator.fallback_command_2` | unset | a command as above, or `""` | 0.32.0. Tried after `fallback_command` fails or its quota is used up. Unset or `""`: none. A memb from before 0.32.0 refuses a config.toml that names it. |
 | `curator.fallback_command_3` | unset | a command as above, or `""` | 0.32.0. Tried last. Same rules. |
@@ -59,7 +60,7 @@ memb runs without any configuration. To change a limit, put a `config.toml` next
 | `scheduler.routine_wib_hour`, `routine_wib_minute` | 15, 45 | 0 to 23, 0 to 59 | WIB (UTC+7) time of day from which the daily routine becomes due, once the cooldown has passed. After the catch-up window (24 hours, or the cooldown if longer) it is due at any hour. |
 | `scheduler.cooldown_hours` | 20 | 1 to 168 | Minimum gap after the last successful run. The catch-up window is 24 hours or the cooldown, whichever is longer. |
 | `scheduler.idle_sweep_hours` | 24 | 1 to 720 | Scrolls idle longer than this are chunked by the daemon. |
-| `scheduler.idle_sweep_min_messages` | 45 | 1 to 10000, and greater than `scroll.retain_tail` | Smaller scrolls are left alone. |
+| `scheduler.idle_sweep_min_messages` | 45 | 1 to 10000, and greater than `scroll.retain_tail` | Shorter chats are saved too, once they have been idle for 72 hours (0.67.0). |
 | `scheduler.obsidian_mirror_dir` | not set | absolute, existing directory | Where the daemon writes a fresh `mirror-<timestamp>` folder each run. `memb daemon --mirror-out <dir>` overrides it. |
 | `backup.auto` | true | true, false | 0.62.0. Whether `memb daemon` makes a backup by itself ([Operations](Operations.md#export-import-and-backups-0620)). |
 | `backup.every_days` | 7 | 1 to 365 | 0.62.0. Days between two automatic backups. |

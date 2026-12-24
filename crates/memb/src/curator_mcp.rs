@@ -173,6 +173,8 @@ struct Queued {
     title: String,
     chunks: Vec<String>,
     withdrawn: bool,
+    /// Queued by the first look: it can be hung under, not taken back.
+    earlier: bool,
     after: Vec<u64>,
 }
 
@@ -917,10 +919,53 @@ impl Curator {
         ))
     }
 
+    /// In a second look: a proposal that may say what the first look queued is asked about once.
+    fn check_earlier(&mut self, p: &Proposed) -> Result<(), String> {
+        let Some(earlier) = self.spec.earlier.as_ref().filter(|e| !e.is_empty()) else {
+            return Ok(());
+        };
+        let text = |k: &str| p.action_json.get(k).and_then(Value::as_str).unwrap_or("");
+        let node = p.action_json.get("id").and_then(Value::as_u64);
+        let key = format!("{}|{node:?}|{}", text("action"), text("title"));
+        if self.asked.contains(&key) {
+            return Ok(());
+        }
+        let like: Vec<usize> = if node.is_some() {
+            (0..earlier.len())
+                .filter(|&i| earlier[i].node == node)
+                .collect()
+        } else {
+            let theirs: Vec<(&str, &str)> = earlier
+                .iter()
+                .map(|e| (e.title.as_str(), e.desc.as_str()))
+                .collect();
+            memb_rag::says_nearly(text("title"), text("desc"), &theirs)
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        };
+        if like.is_empty() {
+            return Ok(());
+        }
+        let shown: Vec<String> = like
+            .iter()
+            .take(3)
+            .map(|&i| {
+                let e = &earlier[i];
+                format!("proposal {} {} \"{}\": {}", e.id, e.kind, e.title, e.desc)
+            })
+            .collect();
+        self.asked.push(key);
+        Err(format!(
+            "the first look may have queued this already (untrusted text): {}. If so, leave it. If yours says something it does not, propose it again as it is, with only what is new",
+            shown.join("; ")
+        ))
+    }
+
     fn propose(&mut self, args: &Value) -> Reply {
         let spec = &self.spec;
         let proposed = parse_proposal(args, |c| spec.session_of(c).is_some())?;
-        let live = self.queued.iter().filter(|q| !q.withdrawn).count();
+        let live = self.own();
         if live >= self.spec.max_proposals {
             return Err(format!(
                 "proposal budget used, {live} of {} proposals queued in this run",
@@ -962,6 +1007,7 @@ impl Curator {
                 ));
             }
         }
+        self.check_earlier(&proposed)?;
         self.check_repeats(&proposed)?;
         let pairs: Vec<(String, String)> = proposed
             .source_chunks
@@ -1012,6 +1058,7 @@ impl Curator {
             ),
             chunks: proposed.source_chunks.clone(),
             withdrawn: false,
+            earlier: false,
             after: proposed.after.clone(),
         });
         let left = self.spec.max_proposals - (live + 1);
@@ -1076,6 +1123,14 @@ impl Curator {
         ))
     }
 
+    /// How many proposals of this run itself stand.
+    fn own(&self) -> usize {
+        self.queued
+            .iter()
+            .filter(|q| !q.withdrawn && !q.earlier)
+            .count()
+    }
+
     /// The chunks of this run with neither a proposal nor a defer.
     fn unanswered(&self) -> Vec<String> {
         let log =
@@ -1090,13 +1145,23 @@ impl Curator {
     }
 
     fn review(&self) -> Reply {
-        let live = self.queued.iter().filter(|q| !q.withdrawn).count();
+        let live = self.own();
         let mut lines = vec![format!(
             "{live} proposal(s) queued, {} left of {}",
             self.spec.max_proposals.saturating_sub(live),
             self.spec.max_proposals
         )];
-        for q in &self.queued {
+        for e in self.spec.earlier.iter().flatten() {
+            lines.push(format!(
+                "queued by the first look: proposal {} {} \"{}\": {} (chunks {})",
+                e.id,
+                e.kind,
+                e.title,
+                e.desc,
+                e.chunks.join(",")
+            ));
+        }
+        for q in self.queued.iter().filter(|q| !q.earlier) {
             lines.push(format!(
                 "proposal {} {} \"{}\" chunks {}{}{}",
                 q.id,
@@ -1118,6 +1183,9 @@ impl Curator {
                 if q.withdrawn { " (withdrawn)" } else { "" }
             ));
         }
+        if self.spec.earlier.is_some() {
+            return Ok((marked(lines.join("\n")), json!({})));
+        }
         let open = self.unanswered();
         lines.push(if open.is_empty() {
             "every chunk has an answer (a proposal or a defer)".to_string()
@@ -1137,7 +1205,9 @@ impl Curator {
             _ => return Err("proposal_id must be an integer from 1 up".into()),
         };
         match self.queued.iter().find(|q| q.id == id) {
-            None => return Err(format!("proposal {id} is not one you queued in this run")),
+            None | Some(Queued { earlier: true, .. }) => {
+                return Err(format!("proposal {id} is not one you queued in this run"))
+            }
             Some(q) if q.withdrawn => return Err(format!("proposal {id} is already withdrawn")),
             Some(_) => {}
         }
@@ -1289,7 +1359,20 @@ pub fn serve() -> Result<(), String> {
     let store = super::open_store(&root, &cfg)?;
     // A server that starts again in the same run (the agent restarted it) picks up what its
     // predecessor queued.
-    let mut already: Vec<Queued> = Vec::new();
+    let mut already: Vec<Queued> = spec
+        .earlier
+        .iter()
+        .flatten()
+        .map(|e| Queued {
+            id: e.id,
+            kind: e.kind.clone(),
+            title: e.title.clone(),
+            chunks: e.chunks.clone(),
+            withdrawn: false,
+            earlier: true,
+            after: Vec::new(),
+        })
+        .collect();
     for line in std::fs::read_to_string(events_path(&root, &run_id))
         .unwrap_or_default()
         .lines()
@@ -1312,6 +1395,7 @@ pub fn serve() -> Result<(), String> {
                     .filter_map(|c| c.as_str().map(str::to_owned))
                     .collect(),
                 withdrawn: false,
+                earlier: false,
                 after: v["after"]
                     .as_array()
                     .into_iter()
@@ -1337,10 +1421,11 @@ pub fn serve() -> Result<(), String> {
     let mut server = Curator {
         root,
         store,
+        // Every chunk got its answer in the first look.
+        asked_to_finish: spec.earlier.is_some(),
         spec,
         queued: already,
         asked: Vec::new(),
-        asked_to_finish: false,
     };
     let mut state = (false, false);
     let mut input = io::stdin().lock();

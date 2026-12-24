@@ -198,6 +198,8 @@ pub struct Curator {
     /// Whether `auto_apply` covers lessons too, as it does facts and claims. Off: they wait for the
     /// owner.
     pub auto_apply_lessons: bool,
+    /// Whether a second agent goes over the evidence again, for what the first one missed.
+    pub second_look: bool,
 }
 
 /// `[retrieval]`: what a search returns and what a hook may inject into a prompt.
@@ -372,6 +374,7 @@ impl Default for Curator {
             auto_apply: false,
             max_auto_edits: 0,
             auto_apply_lessons: true,
+            second_look: true,
         }
     }
 }

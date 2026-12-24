@@ -112,12 +112,15 @@ auto_apply = false           # true: valid proposals are applied without a typed
 max_auto_edits = 0           # 0..=50: most proposals one run applies by itself, the rest wait for review; 0 (the default since 0.37.0) is no limit
 auto_apply_lessons = true    # auto_apply covers lessons too, merges included (default true since 0.60.0); false: they wait for you in `memb proposals`
 
+# second_look = true         # 0.67.0: when an agent has gone over the evidence, a second one looks for what it missed; about
+                             # twice the model use. Commented out: an older memb refuses a file that has it
+
 [scheduler]                  # used by `memb daemon`
 routine_wib_hour = 15        # 0..=23, Western Indonesia Time (UTC+7)
 routine_wib_minute = 45      # 0..=59
 cooldown_hours = 20          # 1..=168: minimum time between successful runs
 idle_sweep_hours = 24        # 1..=720: scrolls idle longer than this are chunked
-idle_sweep_min_messages = 45 # must exceed scroll.retain_tail
+idle_sweep_min_messages = 45 # shorter chats are saved too, once idle for 72 hours (0.67.0); must exceed scroll.retain_tail
 # obsidian_mirror_dir = "%LOCALAPPDATA%\\memberBerries\\vault"   # absolute, existing; `daemon --mirror-out` overrides
 
 # [backup]                   # used by `memb daemon` (0.62.0). Commented out: a memb from before 0.62.0 refuses a file that has it

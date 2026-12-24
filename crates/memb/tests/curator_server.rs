@@ -95,6 +95,7 @@ impl Run {
                 view: json!({"packet": 1, "reason": "test", "chunks": [{"chunk_id": CHUNK, "summary": "- gate first"}]}),
                 pair: None,
             }],
+            earlier: None,
         };
         let dir = root.join("curator-run");
         std::fs::create_dir_all(&dir).unwrap();
@@ -1186,4 +1187,35 @@ fn finishing_with_unanswered_chunks_is_held_back_once() {
     let (ok, err) = a.tool("finish", json!({}));
     assert!(!err, "{ok}");
     assert!(memb_curator::agentic::Outcome::read(&run.events()).finished);
+}
+
+#[test]
+fn a_second_look_knows_the_first_and_does_not_repeat_it() {
+    let run = Run::new("second", 1, 600_000);
+    let file = run.root.join("curator-run").join("r1.json");
+    let mut spec: RunSpec = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    spec.earlier = Some(vec![memb_curator::agentic::Earlier {
+        id: 41,
+        kind: "UPDATE".into(),
+        title: "Release gate".into(),
+        desc: "The gate runs before the tag".into(),
+        node: Some(run.fact),
+        chunks: vec![CHUNK.into()],
+    }]);
+    std::fs::write(&file, serde_json::to_vec(&spec).unwrap()).unwrap();
+    let mut a = run.agent();
+    let (seen, err) = a.tool("review", json!({}));
+    assert!(!err && seen.contains("proposal 41") && seen.contains("The gate runs before the tag"));
+    // It may not take back what is not its own.
+    let (_, err) = a.tool("withdraw", json!({"proposal_id": 41}));
+    assert!(err);
+    // The same node again is asked about once; the proposals of the first look use up no budget.
+    let again = json!({"action":"UPDATE","id":run.fact,"patch":{"desc":"The gate runs twice before the tag"},"source_chunks":[CHUNK]});
+    let (told, err) = a.tool("propose", again.clone());
+    assert!(err && told.contains("proposal 41"), "{told}");
+    let (ok, err) = a.tool("propose", again);
+    assert!(!err, "{ok}");
+    // Nothing has to be deferred.
+    let (ok, err) = a.tool("finish", json!({}));
+    assert!(!err, "{ok}");
 }

@@ -284,6 +284,9 @@ const KEYS: &[(&str, Getter)] = &[
     ("curator.auto_apply_lessons", |c: &Config| {
         c.curator.auto_apply_lessons.to_string()
     }),
+    ("curator.second_look", |c: &Config| {
+        c.curator.second_look.to_string()
+    }),
     ("scheduler.routine_wib_hour", |c: &Config| {
         c.scheduler.routine_wib_hour.to_string()
     }),

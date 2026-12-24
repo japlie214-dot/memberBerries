@@ -1004,6 +1004,28 @@ pub fn memories_near(
     Ok(Some(near.into_iter().map(|n| n.1).collect()))
 }
 
+/// Which of `others` (title and text) mean nearly the same as this one, by the measure of
+/// [`memories_near`]; `None` without an embedding backend.
+pub fn says_nearly(
+    title: &str,
+    desc: &str,
+    others: &[(&str, &str)],
+) -> Result<Option<Vec<usize>>, String> {
+    let Some((tag, own)) = embed_node(title, desc)? else {
+        return Ok(None);
+    };
+    let mut near = Vec::new();
+    for (i, (title, desc)) in others.iter().enumerate() {
+        let Some((theirs, v)) = embed_node(title, desc)? else {
+            return Ok(None);
+        };
+        if theirs == tag && v.data.len() == own.data.len() && own.cosine(&v) >= MEMORY_NEAR {
+            near.push(i);
+        }
+    }
+    Ok(Some(near))
+}
+
 /// What a node is embedded as by the active backend, with the tag of the vector.
 /// `Ok(None)` when no embedding backend is configured.
 pub fn embed_node(title: &str, desc: &str) -> Result<Option<(String, QuantizedVec)>, String> {

@@ -54,6 +54,21 @@ pub struct RunSpec {
     pub max_proposals: usize,
     pub chunks: Vec<RunChunk>,
     pub packets: Vec<RunPacket>,
+    /// Set for a second look at evidence an agent has just been through: what that one queued.
+    #[serde(default)]
+    pub earlier: Option<Vec<Earlier>>,
+}
+
+/// A proposal the first look queued, as the second look is told of it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Earlier {
+    pub id: u64,
+    pub kind: String,
+    pub title: String,
+    pub desc: String,
+    /// The node it changes or retracts, when it is about one.
+    pub node: Option<u64>,
+    pub chunks: Vec<String>,
 }
 
 impl RunSpec {
@@ -92,6 +107,7 @@ impl RunSpec {
             max_proposals: MAX_PROPOSALS_PER_RUN,
             chunks,
             packets: out,
+            earlier: None,
         }
     }
 
@@ -290,6 +306,14 @@ impl Outcome {
             .collect()
     }
 }
+
+/// Most evidence packets one agent is given; the others keep for the next run.
+pub const MAX_PACKETS_PER_RUN: usize = 12;
+/// How long the second look may take.
+pub const SECOND_LOOK_DEADLINE_SECS: u64 = 300;
+
+/// What the agent of a second look is told on top of [`build_agent_prompt`].
+pub const SECOND_LOOK: &str = "\n\nThis is a second look. Another curator has just been through this evidence; review shows what it queued. Its proposals stand: do not repeat, reword or judge them. Read the original words of every chunk yourself (scroll_chunk_read to the end) and look only for what is durable and still missing: a fact said in passing, a changed value, a reason or an exception, a second subject in the same conversation, a correction of how the agent works. A claim can hang under one of its facts by naming that proposal in after_proposals. The durable test is as strict as before, and finding nothing is a good result: then call finish at once. You need not defer anything.";
 
 /// The reasons a `defer` may give.
 pub const DEFER_REASONS: [&str; 6] = [
@@ -736,6 +760,7 @@ mod tests {
                     pair: None,
                 },
             ],
+            earlier: None,
         };
         assert_eq!(o.resolved(&spec), [1]);
         let done = Outcome::read(&event_line(9, "finish", &Ok(json!({}))));

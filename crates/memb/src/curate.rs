@@ -28,11 +28,39 @@ pub struct Models {
     /// The data folder, when curation runs agents that can act as subagents
     /// (`curator.protocol = "agentic"`); `None` runs every model with the text protocol.
     agentic_root: Option<std::path::PathBuf>,
+    /// `curator.second_look`.
+    second_look: bool,
 }
 
 /// A random run token: 128 bits from the operating system's random generator.
 fn random_token() -> Result<String, String> {
     crate::web::page_nonce().map_err(|_| "the system random generator failed".to_string())
+}
+
+/// The proposals the first look queued, as the second one is told of them.
+fn earlier_proposals(
+    store: &Store,
+    ids: &[u64],
+) -> Result<Vec<memb_curator::agentic::Earlier>, String> {
+    let mut all = Vec::new();
+    for id in ids {
+        let Some(p) = store.with_db(|db| ledger::get(db, *id))? else {
+            continue;
+        };
+        let text = |k: &str| {
+            let v = p.action.get(k).or_else(|| p.action.get("patch")?.get(k));
+            v.and_then(Value::as_str).unwrap_or("").to_string()
+        };
+        all.push(memb_curator::agentic::Earlier {
+            id: *id,
+            kind: text("action"),
+            title: text("title"),
+            desc: text("desc"),
+            node: p.action.get("id").and_then(Value::as_u64),
+            chunks: p.sources.iter().map(|(_, chunk)| chunk.clone()).collect(),
+        });
+    }
+    Ok(all)
 }
 
 /// Run files and event logs left behind by a crashed run (older than a day) are removed.
@@ -185,6 +213,7 @@ pub fn models_for(cfg: &Config, data_root: &std::path::Path) -> Result<Models, S
         list,
         log_dir: Some(data_root.join("logs")),
         agentic_root: (cfg.curator.protocol == "agentic").then(|| data_root.to_path_buf()),
+        second_look: cfg.curator.second_look,
     })
 }
 
@@ -476,98 +505,115 @@ impl Models {
                 );
                 continue;
             }
-            let token = random_token()?;
-            let run_id = format!("r{now}-{slot}-{}", &random_token()?[..8]);
-            let todo: Vec<&packets::LinkedPacket> =
-                pass.unsettled.iter().map(|&i| packets[i]).collect();
-            let spec = ag::RunSpec::from_packets(&run_id, &token, now, &todo, &projects);
-            let dir = crate::curator_mcp::run_dir(&root);
-            std::fs::create_dir_all(&dir).map_err(|_| "could not create the curator run folder")?;
-            sweep_stale_runs(&dir);
-            let spec_file = crate::curator_mcp::spec_path(&root, &run_id);
-            let events_file = crate::curator_mcp::events_path(&root, &run_id);
-            std::fs::write(
-                &spec_file,
-                serde_json::to_vec(&spec).map_err(|_| "could not write the curator run")?,
-            )
-            .map_err(|_| "could not write the curator run")?;
-            let agent = model.clone().with_agentic(
-                backend::AgenticLaunch {
-                    memb_exe: memb_exe.clone(),
-                    data_dir: root.clone(),
-                    run_id: run_id.clone(),
-                    token,
-                },
-                std::time::Duration::from_secs(ag::RUN_DEADLINE_SECS),
-            );
-            let prompt = ag::build_agent_prompt(todo.len(), ag::MAX_PROPOSALS_PER_RUN);
-            pass.ran = true;
-            let (result, mut info) = agent.run_with_info(&prompt);
-            let log = std::fs::read_to_string(&events_file).unwrap_or_default();
-            let seen = ag::Outcome::read(&log);
-            let _ = std::fs::remove_file(&spec_file);
-            // The event log (tool names, counts and fixed sentences, no chunk text) is kept
-            // next to the call log.
-            if let Some(logs) = &self.log_dir {
-                let keep = logs.join("curator-runs");
-                if std::fs::create_dir_all(&keep).is_ok() {
-                    let _ = std::fs::rename(&events_file, keep.join(format!("{run_id}.jsonl")));
-                    prune_logs(&keep, "", keep_log_days());
+            // The first look, then a second one at what it settled.
+            let mut second: Option<(Vec<usize>, Vec<ag::Earlier>)> = None;
+            loop {
+                let token = random_token()?;
+                let run_id = format!("r{now}-{slot}-{}", &random_token()?[..8]);
+                let first = second.is_none();
+                let which: &[usize] = second.as_ref().map_or(&pass.unsettled, |(of, _)| of);
+                let todo: Vec<&packets::LinkedPacket> = which.iter().map(|&i| packets[i]).collect();
+                let mut spec = ag::RunSpec::from_packets(&run_id, &token, now, &todo, &projects);
+                spec.earlier = second.take().map(|(_, earlier)| earlier);
+                let dir = crate::curator_mcp::run_dir(&root);
+                std::fs::create_dir_all(&dir)
+                    .map_err(|_| "could not create the curator run folder")?;
+                sweep_stale_runs(&dir);
+                let spec_file = crate::curator_mcp::spec_path(&root, &run_id);
+                let events_file = crate::curator_mcp::events_path(&root, &run_id);
+                std::fs::write(
+                    &spec_file,
+                    serde_json::to_vec(&spec).map_err(|_| "could not write the curator run")?,
+                )
+                .map_err(|_| "could not write the curator run")?;
+                let agent = model.clone().with_agentic(
+                    backend::AgenticLaunch {
+                        memb_exe: memb_exe.clone(),
+                        data_dir: root.clone(),
+                        run_id: run_id.clone(),
+                        token,
+                    },
+                    std::time::Duration::from_secs(if first {
+                        ag::RUN_DEADLINE_SECS
+                    } else {
+                        ag::SECOND_LOOK_DEADLINE_SECS
+                    }),
+                );
+                let mut prompt = ag::build_agent_prompt(todo.len(), ag::MAX_PROPOSALS_PER_RUN);
+                if !first {
+                    prompt.push_str(ag::SECOND_LOOK);
                 }
-            } else {
-                let _ = std::fs::remove_file(&events_file);
-            }
-            let settled_local = seen.resolved(&spec);
-            for p in &spec.packets {
-                if settled_local.contains(&p.index) {
-                    pass.settled.push(p.hash.clone());
+                pass.ran = true;
+                let (result, mut info) = agent.run_with_info(&prompt);
+                let log = std::fs::read_to_string(&events_file).unwrap_or_default();
+                let seen = ag::Outcome::read(&log);
+                let _ = std::fs::remove_file(&spec_file);
+                // The event log (tool names, counts and fixed sentences, no chunk text) is kept
+                // next to the call log.
+                if let Some(logs) = &self.log_dir {
+                    let keep = logs.join("curator-runs");
+                    if std::fs::create_dir_all(&keep).is_ok() {
+                        let _ = std::fs::rename(&events_file, keep.join(format!("{run_id}.jsonl")));
+                        prune_logs(&keep, "", keep_log_days());
+                    }
+                } else {
+                    let _ = std::fs::remove_file(&events_file);
                 }
-            }
-            let before = pass.unsettled.clone();
-            pass.unsettled = before
-                .iter()
-                .enumerate()
-                .filter(|(n, _)| !settled_local.contains(&(n + 1)))
-                .map(|(_, &i)| i)
-                .collect();
-            pass.proposals.extend(seen.proposals.iter().copied());
-            pass.cited.extend(seen.cited.iter().cloned());
-            for reason in seen.deferred.values() {
-                *pass.deferred.entry(reason.clone()).or_default() += 1;
-            }
-            let mut defer_reasons = std::collections::BTreeMap::<String, usize>::new();
-            for reason in seen.deferred.values() {
-                *defer_reasons.entry(reason.clone()).or_default() += 1;
-            }
-            info.agentic = Some(json!({
-                "run_id": run_id, "packets": todo.len(), "settled": settled_local.len(),
-                "defer_reasons": defer_reasons,
-                "tool_calls": seen.tool_calls, "tools": seen.tools,
-                "tool_errors": seen.tool_errors, "first_errors": seen.first_errors,
-                "proposals": seen.proposals, "deferred_chunks": seen.deferred.len(),
-                "finished": seen.finished,
-                "terminal": match &result {
-                    Ok(_) if pass.unsettled.is_empty() => "done",
-                    Ok(_) => "no_terminal_action",
-                    Err(backend::RunError::Quota(_)) => "quota",
-                    Err(backend::RunError::Other(_)) => "process_failed",
-                },
-            }));
-            let outcome = match &result {
-                Ok(_) if pass.unsettled.is_empty() => "ok".to_string(),
-                Ok(_) => format!("ended with {} packet(s) unsettled", pass.unsettled.len()),
-                Err(backend::RunError::Quota(_)) => "quota used up".to_string(),
-                Err(backend::RunError::Other(r)) => format!("failed: {r}"),
-            };
-            let copy = self.record_call(
-                ("curate", slot),
-                now,
-                &outcome,
-                &info,
-                &prompt,
-                result.as_deref().ok(),
-            );
-            let _ = writeln!(
+                let settled_local = seen.resolved(&spec);
+                let before = pass.unsettled.clone();
+                if first {
+                    for p in &spec.packets {
+                        if settled_local.contains(&p.index) {
+                            pass.settled.push(p.hash.clone());
+                        }
+                    }
+                    pass.unsettled = before
+                        .iter()
+                        .enumerate()
+                        .filter(|(n, _)| !settled_local.contains(&(n + 1)))
+                        .map(|(_, &i)| i)
+                        .collect();
+                }
+                pass.proposals.extend(seen.proposals.iter().copied());
+                pass.cited.extend(seen.cited.iter().cloned());
+                for reason in seen.deferred.values().filter(|_| first) {
+                    *pass.deferred.entry(reason.clone()).or_default() += 1;
+                }
+                let mut defer_reasons = std::collections::BTreeMap::<String, usize>::new();
+                for reason in seen.deferred.values() {
+                    *defer_reasons.entry(reason.clone()).or_default() += 1;
+                }
+                info.agentic = Some(json!({
+                    "run_id": run_id, "packets": todo.len(), "settled": settled_local.len(),
+                    "defer_reasons": defer_reasons,
+                    "tool_calls": seen.tool_calls, "tools": seen.tools,
+                    "tool_errors": seen.tool_errors, "first_errors": seen.first_errors,
+                    "proposals": seen.proposals, "deferred_chunks": seen.deferred.len(),
+                    "finished": seen.finished,
+                    "second_look": !first,
+                    "terminal": match &result {
+                        Ok(_) if !first || pass.unsettled.is_empty() => "done",
+                        Ok(_) => "no_terminal_action",
+                        Err(backend::RunError::Quota(_)) => "quota",
+                        Err(backend::RunError::Other(_)) => "process_failed",
+                    },
+                }));
+                let outcome = match &result {
+                    Ok(_) if !first => "second look, ok".to_string(),
+                    Ok(_) if pass.unsettled.is_empty() => "ok".to_string(),
+                    Ok(_) => format!("ended with {} packet(s) unsettled", pass.unsettled.len()),
+                    Err(backend::RunError::Quota(_)) => "quota used up".to_string(),
+                    Err(backend::RunError::Other(r)) => format!("failed: {r}"),
+                };
+                let copy = self.record_call(
+                    ("curate", slot),
+                    now,
+                    &outcome,
+                    &info,
+                    &prompt,
+                    result.as_deref().ok(),
+                );
+                let _ = writeln!(
                 notice,
                 "memb: agent call [curate] {} {}: {outcome}; {} tool call(s), {} refused, {} proposal(s) queued{}{}",
                 if slot == 0 { "primary" } else { "fallback" },
@@ -580,38 +626,58 @@ impl Models {
                     .map_or(String::new(), |t| format!("; agent transcript {t}")),
                 copy.map_or(String::new(), |c| format!("; memb copy {c}"))
             );
-            match result {
-                Ok(_) => {
-                    if until != 0 || strikes != 0 {
-                        store.with_db(|db| links::set_quota_backoff(db, slot, 0, 0))?;
-                    }
-                    if !pass.unsettled.is_empty() {
-                        pass.failure = Some(format!(
-                            "the agent ended without settling {} packet(s)",
-                            pass.unsettled.len()
-                        ));
+                if first && self.second_look && result.is_ok() {
+                    // Another agent, with fresh eyes, on what this one has settled. Two lessons that
+                    // look alike are one question, answered already.
+                    let of: Vec<usize> = before
+                        .iter()
+                        .copied()
+                        .filter(|&i| !pass.unsettled.contains(&i) && !packets[i].chunks.is_empty())
+                        .collect();
+                    if !of.is_empty() {
+                        second = Some((of, earlier_proposals(store, &seen.proposals)?));
                     }
                 }
-                Err(backend::RunError::Quota(wait)) => {
-                    let wait = wait
-                        .unwrap_or_else(|| quota::default_backoff(strikes))
-                        .clamp(quota::MIN_BACKOFF, quota::MAX_BACKOFF);
-                    let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
-                    let until = now.saturating_add(wait_ms);
-                    store.with_db(|db| {
-                        links::set_quota_backoff(db, slot, until, strikes.saturating_add(1))
-                    })?;
-                    let _ = writeln!(
-                        notice,
-                        "memb: `{}` has used up its quota; not calling it for {}",
-                        model.program(),
-                        in_words(wait_ms)
-                    );
-                    pass.resume_at = Some(pass.resume_at.map_or(until, |r| r.min(until)));
+                match result {
+                    Ok(_) => {
+                        if until != 0 || strikes != 0 {
+                            store.with_db(|db| links::set_quota_backoff(db, slot, 0, 0))?;
+                        }
+                        if first && !pass.unsettled.is_empty() {
+                            pass.failure = Some(format!(
+                                "the agent ended without settling {} packet(s)",
+                                pass.unsettled.len()
+                            ));
+                        }
+                    }
+                    Err(backend::RunError::Quota(wait)) => {
+                        let wait = wait
+                            .unwrap_or_else(|| quota::default_backoff(strikes))
+                            .clamp(quota::MIN_BACKOFF, quota::MAX_BACKOFF);
+                        let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+                        let until = now.saturating_add(wait_ms);
+                        store.with_db(|db| {
+                            links::set_quota_backoff(db, slot, until, strikes.saturating_add(1))
+                        })?;
+                        let _ = writeln!(
+                            notice,
+                            "memb: `{}` has used up its quota; not calling it for {}",
+                            model.program(),
+                            in_words(wait_ms)
+                        );
+                        if first {
+                            pass.resume_at = Some(pass.resume_at.map_or(until, |r| r.min(until)));
+                        }
+                    }
+                    Err(backend::RunError::Other(reason)) => {
+                        let _ = writeln!(notice, "memb: `{}` failed: {reason}", model.program());
+                        if first {
+                            pass.failure = Some(reason);
+                        }
+                    }
                 }
-                Err(backend::RunError::Other(reason)) => {
-                    let _ = writeln!(notice, "memb: `{}` failed: {reason}", model.program());
-                    pass.failure = Some(reason);
+                if second.is_none() {
+                    break;
                 }
             }
         }
@@ -872,7 +938,7 @@ pub fn run_curate(
             .with_db(|db| ledger::list(db, Some(&Status::Pending), 200))?
             .len();
         let per_run = if models.any_agentic() {
-            memb_curator::agentic::MAX_PROPOSALS_PER_RUN
+            memb_curator::agentic::MAX_PROPOSALS_PER_RUN * if models.second_look { 2 } else { 1 }
         } else {
             backend::MAX_PROPOSALS_PER_RUN
         };
@@ -972,12 +1038,15 @@ pub fn run_curate(
             title: n.title.clone(),
         })
         .collect();
-    // An agent reads the evidence through its tools, so it is not held to the prompt size:
-    // it is given every fresh packet. The text protocol sends what fits in one prompt.
+    // An agent reads the evidence through its tools, so it is not held to the prompt size, only
+    // to a number of packets it can go through with care; the others are fresh in the next run. The text protocol sends what fits in one prompt.
     let agentic = models.any_agentic();
     let (prompt, included) = backend::build_packet_prompt(&fresh, &catalog);
     let sent: Vec<&packets::LinkedPacket> = if agentic {
-        fresh.iter().collect()
+        fresh
+            .iter()
+            .take(memb_curator::agentic::MAX_PACKETS_PER_RUN)
+            .collect()
     } else {
         included.iter().map(|&i| &fresh[i]).collect()
     };
@@ -1995,6 +2064,7 @@ mod tests {
             list: Vec::new(),
             log_dir: Some(dir.clone()),
             agentic_root: None,
+            second_look: false,
         };
         let info = backend::CallInfo {
             program: "agy".into(),
@@ -2100,6 +2170,7 @@ mod tests {
             list: vec![fake("cmd /C echo []"), fake("cmd /C echo SECOND")],
             log_dir: None,
             agentic_root: None,
+            second_look: false,
         };
         let reply = models.run(&store, 1, "test", "p", &mut Vec::new()).unwrap();
         assert!(reply.contains("[]") && !reply.contains("SECOND"), "{reply}");
@@ -2122,6 +2193,7 @@ mod tests {
                 .collect(),
             log_dir: None,
             agentic_root: Some(root.clone()),
+            second_look: false,
         };
         assert_eq!(
             models.parts(),
@@ -2145,6 +2217,7 @@ mod tests {
             ],
             log_dir: None,
             agentic_root: None,
+            second_look: false,
         };
         let now = 2_000_000_000_000u64;
         let reply = models
@@ -2166,6 +2239,7 @@ mod tests {
             list: vec![fake(quota_msg), fake("cmd /C echo FALLBACK-ANSWER")],
             log_dir: None,
             agentic_root: None,
+            second_look: false,
         };
         let mut notice = Vec::new();
         let now = 1_000_000_000_000u64;
@@ -2215,6 +2289,7 @@ mod tests {
             list: vec![fake(msg)],
             log_dir: None,
             agentic_root: None,
+            second_look: false,
         };
         let now = 5_000_000_000_000u64;
         let e = models
@@ -2241,6 +2316,7 @@ mod tests {
             list: vec![fake("cmd /C echo fine")],
             log_dir: None,
             agentic_root: None,
+            second_look: false,
         };
         ok.run(&store, now + 900_001, "test", "p", &mut Vec::new())
             .unwrap();
@@ -2258,6 +2334,7 @@ mod tests {
             list: vec![fake("cmd /C exit 1"), fake("cmd /C echo SECOND")],
             log_dir: None,
             agentic_root: None,
+            second_look: false,
         };
         let reply = models.run(&store, 1, "test", "p", &mut Vec::new()).unwrap();
         assert!(reply.contains("SECOND"));
@@ -2269,6 +2346,7 @@ mod tests {
             list: vec![fake("cmd /C exit 1")],
             log_dir: None,
             agentic_root: None,
+            second_look: false,
         };
         assert!(only
             .run(&store, 1, "test", "p", &mut Vec::new())
