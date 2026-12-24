@@ -5,6 +5,10 @@
 import copy
 import importlib.util
 import json
+import os
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -107,6 +111,20 @@ class LinuxPackage(unittest.TestCase):
             hook = event[0]["hooks"][0]
             self.assertEqual((hook["command"], hook["args"][:2]), ("sh", ["${CLAUDE_PLUGIN_ROOT}/server/memb.sh", "hook"]))
         self.assertIn(b"/server/memb`", files["hooks/memories.tsx"])
+
+    @unittest.skipIf(os.name == "nt", "a shell script")
+    def test_the_launcher_finds_its_program_however_it_is_called(self):
+        with tempfile.TemporaryDirectory(prefix="memb launcher ") as tmp:
+            server = Path(tmp) / "server"
+            server.mkdir()
+            shutil.copy(package.ROOT / "packages/linux/memb.sh", server)
+            program = server / "memb"
+            program.write_text('#!/bin/sh\nprintf "[%s]" "$@"\n')
+            (Path(tmp) / "link.sh").symlink_to("server/memb.sh")
+            for script, cwd in ((server / "memb.sh", "/"), ("memb.sh", server), ("server/memb.sh", tmp), (Path(tmp) / "link.sh", "/")):
+                program.chmod(0o644)  # as an installer may leave it
+                run = subprocess.run(["sh", script, "a b", ""], cwd=cwd, capture_output=True, text=True)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "[a b][]", ""), script)
 
     def test_its_entry_is_optional_and_checked_like_the_other(self):
         version = package.workspace_version()

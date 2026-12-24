@@ -119,6 +119,28 @@ def check_hooks(name, archive, exe, tmp):
     return len(commands)
 
 
+def check_linux(package, archive, tmp):
+    """Every command the Linux package declares starts its program, as the host would run it: from the
+    whole unpacked plugin, and without the permission to run it, as an installer may leave it."""
+    modes = {i.filename: i.external_attr >> 16 for i in archive.infolist()}
+    assert all(mode == (0o100755 if name.startswith("server/") else 0o100644) for name, mode in modes.items()), modes
+    root = tmp / "plugin"
+    archive.extractall(root)
+    program = root / "server/memb"
+    hooks = [h for event in json.loads(archive.read("hooks/hooks.json"))["hooks"].values() for m in event for h in m["hooks"]]
+    for entry in (json.loads(archive.read(".mcp.json"))["mcpServers"]["memb"], *hooks):
+        program.chmod(0o644)
+        command = [part.replace("${CLAUDE_PLUGIN_ROOT}", str(root)) for part in (entry["command"], *entry["args"])]
+        is_mcp = entry["args"][-1] == "mcp"
+        given = {"jsonrpc": "2.0", "id": 1, "method": "ping"} if is_mcp else {"session_id": "smoke", "cwd": str(tmp), "prompt": "hello", "last_assistant_message": "hi", "compact_summary": "hi"}
+        run = subprocess.run(command, input=json.dumps(given) + "\n", capture_output=True, text=True, encoding="utf-8", timeout=30, cwd=tmp,
+                             env={**os.environ, "MEMB_DATA_DIR": str(tmp / "linux-data")})
+        assert run.returncode == 0 and not run.stderr, (command, run)
+        assert not is_mcp or json.loads(run.stdout)["id"] == 1, run.stdout
+    print(f"declared commands ok: {package.name} ({1 + len(hooks)} commands)")
+    return program
+
+
 def main(temp_parent):
     dist = ROOT / "dist"
     with tempfile.TemporaryDirectory(prefix="memb package smoke ", dir=temp_parent) as tmp:
@@ -132,15 +154,12 @@ def main(temp_parent):
                 assert archive.testzip() is None
                 if name.endswith(LINUX) == (os.name == "nt"):
                     continue  # the program of the other system
-                program = "memb" if name.endswith(LINUX) else "memb.exe"
-                path = tmp / name / program
-                path.parent.mkdir()
-                path.write_bytes(archive.read(f"server/{program}"))
                 if name.endswith(LINUX):
-                    # Without the permission to run it, as an installer may leave it.
-                    launcher = path.with_name("memb.sh")
-                    launcher.write_bytes(archive.read("server/memb.sh"))
-                    subprocess.run(["sh", launcher, "--version"], check=True, timeout=30)
+                    path = check_linux(package, archive, tmp)
+                else:
+                    path = tmp / name / "memb.exe"
+                    path.parent.mkdir()
+                    path.write_bytes(archive.read("server/memb.exe"))
                 paths[name] = path
                 if name in HOOK_FILES or name.endswith(LINUX):
                     print(f"hooks ok: {name} ({check_hooks(name, archive, path, tmp)} commands)")
