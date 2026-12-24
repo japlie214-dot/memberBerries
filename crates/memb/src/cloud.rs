@@ -378,9 +378,14 @@ fn read_private(raw: &str) -> Out<bool> {
     Ok(repo["private"] == Value::Bool(true))
 }
 
-/// The files of memb's releases, from the pages of the list of releases.
+/// The files of memb's releases, from the pages of the list of releases. `gh` writes the pages as
+/// one list or one list after the other. Its `--slurp` would settle that, but the `gh` of Ubuntu
+/// 24.04 and 26.04 is older than that option.
 fn read_assets(raw: &str) -> Out<Vec<Asset>> {
-    let pages: Vec<Vec<Value>> = serde_json::from_str(raw).map_err(say("GitHub"))?;
+    let pages: Vec<Vec<Value>> = serde_json::Deserializer::from_str(raw)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .map_err(say("GitHub"))?;
     let mut out = Vec::new();
     for release in pages.into_iter().flatten() {
         let tag = release["tag_name"].as_str().unwrap_or_default();
@@ -408,7 +413,7 @@ impl Remote for GitHub {
     }
 
     fn assets(&self) -> Out<Vec<Asset>> {
-        let raw = self.api("/releases?per_page=100", &["--paginate", "--slurp"])?;
+        let raw = self.api("/releases?per_page=100", &["--paginate"])?;
         read_assets(&raw)
     }
 
@@ -734,7 +739,7 @@ fn setup(
     show: &mut dyn Write,
 ) -> Out<()> {
     if !is_terminal {
-        return Err("setup shows your recovery key, so it only runs in a terminal window of your own, not through an assistant: a chat is recorded, and the key would be in it. Open PowerShell and run it there".into());
+        return Err("setup shows your recovery key, so it only runs in a terminal window of your own, not through an assistant: a chat is recorded, and the key would be in it. Open a terminal (on Windows: PowerShell) and run it there".into());
     }
     if !remote.is_private()? {
         return Err(NOT_PRIVATE.into());
@@ -1222,7 +1227,8 @@ mod tests {
         assert!(read_private(&repo.to_string()).unwrap());
         assert!(!read_private("{}").unwrap(), "not said is not private");
         assert!(read_private("<html>").is_err());
-        let list = all["releases"].to_string();
+        // One page is one list.
+        let list = all["releases"][0].to_string();
         assert!(
             read_assets(&list).unwrap().is_empty(),
             "a release that is not memb's"
@@ -1244,7 +1250,13 @@ mod tests {
             read_assets(&cut).unwrap().is_empty(),
             "an upload that was cut off"
         );
-        assert!(read_assets("[[]]").unwrap().is_empty());
+        assert!(read_assets("[]").unwrap().is_empty());
+        // Two pages: one list after the other, as an older `gh` writes them.
+        for between in ["", "\n"] {
+            let both = read_assets(&format!("{list}{between}{list}")).unwrap();
+            assert_eq!(both.len(), 2 * found.len());
+        }
+        assert!(read_assets(&format!("{list}[")).is_err(), "a page cut off");
     }
 
     #[test]

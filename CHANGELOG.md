@@ -5,6 +5,10 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.66.1 (2026-12-24)
+
+- **Backups on GitHub work with the `gh` that Ubuntu ships.** memb asked `gh` for an option that came with version 2.48, so with an older one (Ubuntu 24.04 and 26.04) `memb backup github` stopped with "unknown flag: --slurp". It no longer needs the option.
+
 ## 0.66.0 (2026-12-24)
 
 memb runs on Linux (x86-64), with the same memory, hooks, search, curation, Inspector and backups. Nothing changes on Windows.
