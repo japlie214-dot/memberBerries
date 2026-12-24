@@ -97,7 +97,8 @@ impl Default for Web {
         Self {
             enabled: true,
             port: 7741,
-            require_key: false,
+            // Every account of a Linux machine reaches 127.0.0.1, and the data folder is private there.
+            require_key: !cfg!(windows),
         }
     }
 }
@@ -1053,7 +1054,11 @@ model = \"m;DROP\"
     fn the_inspector_defaults_to_on_at_7741_and_its_port_is_checked() {
         let d = Config::default();
         assert!(d.web.enabled && d.web.port == 7741);
-        assert!(!d.web.require_key, "reads need no key by default");
+        assert_eq!(
+            d.web.require_key,
+            !cfg!(windows),
+            "reads need no key by default on Windows only"
+        );
         assert!(
             Config::parse("[web]\nrequire_key = true\n")
                 .unwrap()

@@ -784,6 +784,14 @@ fn change(
     if args.keys().any(|k| !allowed.contains(&k.as_str())) {
         return Err("unexpected argument".into());
     }
+    // Whoever takes the port while the daemon is down could read the key a browser remembers. It
+    // must not be worth a program of their choice, so off Windows that takes a terminal.
+    let key = args.get("key").and_then(Value::as_str).unwrap_or("");
+    if !cfg!(windows) && key.starts_with("curator.") && key.contains("command") {
+        return Err(format!(
+            "{key} names a program that memb runs; change it in a terminal: memb config set {key} <value>"
+        ));
+    }
     let text = |name: &str, max: usize| -> Result<Option<String>, String> {
         match args.get(name).and_then(Value::as_str) {
             None => Ok(None),
@@ -1455,6 +1463,14 @@ mod tests {
                 .contains("staging_ttl_days = 14"),
             "the setting was written"
         );
+        // A program that memb runs is not set from a browser, except on Windows.
+        for change in [
+            "set?key=curator.cli_command&value=evil",
+            "unset?key=curator.fallback_command",
+        ] {
+            let said = post(&format!("/api/config/{change}"), &both);
+            assert_eq!(said.contains("in a terminal"), !cfg!(windows), "{said}");
+        }
         let unset = "/api/config/unset?key=curator.staging_ttl_days";
         let p = post(unset, &both);
         let t = p

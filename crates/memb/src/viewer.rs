@@ -697,7 +697,8 @@ pub(crate) fn scrub_paths(text: &str, root: &std::path::Path) -> String {
             && chars
                 .get(i + 1)
                 .is_some_and(|c| !c.is_whitespace() && *c != '/')
-            && !(i > 0 && matches!(chars[i - 1], '/' | '<'));
+            && !(i > 0 && chars[i - 1] == '<')
+            && !(i > 1 && chars[i - 1] == '/' && chars[i - 2] != '/');
         if drive || unc || unix {
             let closer = closer_for(&chars, i);
             out.push_str("<path>");
@@ -1023,6 +1024,10 @@ mod tests {
         assert_eq!(
             clean,
             "opens in <data folder>; found at <path>; `<path>` runs; DIR=<path>"
+        );
+        assert_eq!(
+            scrub_paths("at file:///srv/x; ok", root),
+            "at file://<path>; ok"
         );
         for kept in ["3/4 of a / b and/or c", "see https://cli.github.com/x now"] {
             assert_eq!(scrub_paths(kept, root), kept);

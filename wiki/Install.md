@@ -100,7 +100,7 @@ claude plugin install memb-linux@memberberries-local
 
 The service keeps the `PATH` that memb was set up with, so that the daemon finds `agy`, `codex` or `opencode`. After installing one of them somewhere new, run `memb setup task` again. It sees no other variable of your shell: a `MEMB_DATA_DIR` or a proxy set in `~/.bashrc` does not reach it, and without `MEMB_DATA_DIR` the daemon works on `~/.memberBerries/data`. Put such a variable in `~/.config/environment.d/memb.conf` as well (`MEMB_DATA_DIR=/absolute/folder`) and sign in again.
 
-**On a machine that other people use too**, run `memb config set web.require_key true`. Without it every account on the machine can read your memories and conversations through the [Inspector](Inspector.md) at `127.0.0.1:7741`, whatever the permissions of your files say. `memb config set web.enabled false` and a restart of the daemon switch the page off.
+**The [Inspector](Inspector.md) asks for its key, also for reading** (`web.require_key`, on by default here): every account of the machine can reach `127.0.0.1:7741`, whatever the permissions of your files say. Run `memb web url` once and open that address; the browser then remembers it. Where you are the only user, `memb config set web.require_key false` makes the plain address work, as on Windows. The commands of the curator cannot be changed on the page, only with `memb config` in a terminal.
 
 ## Cloud embeddings (Snowflake AI_EMBED)
 
