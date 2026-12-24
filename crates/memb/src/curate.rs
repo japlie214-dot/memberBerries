@@ -1985,12 +1985,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(windows)]
+    /// A stand-in model. Off Windows the few `cmd` lines used here run as the same shell script.
     fn fake(command: &str) -> Backend {
-        Backend::from_command(command).unwrap()
+        if cfg!(windows) {
+            return Backend::from_command(command).unwrap();
+        }
+        static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let script = std::env::temp_dir().join(format!(
+            "memb-fake-model-{}-{}.sh",
+            std::process::id(),
+            COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let lines: Vec<String> = command
+            .strip_prefix("cmd /C ")
+            .unwrap()
+            .split(" & ")
+            .map(|part| match part.strip_prefix("echo ") {
+                None => part.to_owned(),
+                Some(said) => match said.strip_suffix(" 1>&2") {
+                    Some(said) => format!("echo '{said}' 1>&2"),
+                    None => format!("echo '{said}'"),
+                },
+            })
+            .collect();
+        std::fs::write(&script, lines.join("\n")).unwrap();
+        Backend::from_command(&format!("sh {}", script.display())).unwrap()
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_model_that_answers_with_nothing_is_not_replaced_by_the_next_one() {
         // Known property: the next model is tried only when the first one fails, so a model
@@ -2006,7 +2027,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_four_model_chain_walks_to_the_last_model_and_each_has_its_own_quota_slot() {
         let (store, root) = temp_store("four-chain");
@@ -2033,7 +2053,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_model_that_used_up_its_quota_is_skipped_until_it_returns_and_the_fallback_answers() {
         let (store, root) = temp_store("quota-fallback");
@@ -2081,7 +2100,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    #[cfg(windows)]
     #[test]
     fn when_every_model_is_out_of_quota_the_error_says_when_to_come_back_and_nothing_is_retried() {
         let (store, root) = temp_store("quota-all");
@@ -2128,7 +2146,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    #[cfg(windows)]
     #[test]
     fn an_ordinary_failure_falls_back_but_does_not_start_a_quota_wait() {
         let (store, root) = temp_store("plain-fail");
@@ -2155,7 +2172,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    #[cfg(windows)]
     fn model_ready_for(store: &Store, slots: usize, now: u64) -> bool {
         (0..slots).any(|slot| {
             store

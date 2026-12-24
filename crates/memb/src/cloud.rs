@@ -230,8 +230,18 @@ impl Keeper {
     /// Each machine has a release of its own, so that no machine removes the backups of another.
     /// The computer's name counts (as a hash), because a data folder may be copied, this file too.
     fn tag(&self) -> String {
-        let computer = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME"));
-        self.tag_on(&computer.unwrap_or_default())
+        let computer = if cfg!(windows) {
+            std::env::var("COMPUTERNAME").unwrap_or_default()
+        } else {
+            // The shell's HOSTNAME is not passed on to programs.
+            ["/etc/machine-id", "/proc/sys/kernel/hostname"]
+                .iter()
+                .filter_map(|file| std::fs::read_to_string(file).ok())
+                .map(|text| text.trim().to_owned())
+                .find(|text| !text.is_empty())
+                .unwrap_or_default()
+        };
+        self.tag_on(&computer)
     }
 
     fn tag_on(&self, computer: &str) -> String {

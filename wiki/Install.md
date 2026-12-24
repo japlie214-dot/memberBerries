@@ -1,6 +1,6 @@
 # Install and verify
 
-Windows x64 is the first target. The archives contain the same executable. Claude Cowork only needs `memb.plugin`. Use one Windows account and keep all clients on the same data directory; otherwise they cannot share nodes. No archive installs an API client. **The first time memb runs with its own data folder it sets itself up** (since 0.21.0): it creates `%USERPROFILE%\.memberBerries\data`, writes a commented `config.toml`, copies itself to `%USERPROFILE%\.memberBerries\bin`, registers the `MemberBerriesDaemon` task (a console window is that daemon's log; keep it open) and prints one notice saying what is on. Chat capture through the hooks is on, and daily curation is on when `agy` or `codex` is found (conversation text is sent to that model; every proposal waits for your approval); see [Hooks](Hooks.md) and [Operations](Operations.md). The embedding model (207 MB) is downloaded by the daemon's first routine, or now with `memb setup model`. A [configuration file](Configuration.md) changes any setting. Keep the executable in a stable directory; do not run it directly from the ZIP viewer.
+Windows x64 is the first target; [Linux](#linux) has its own section. The archives contain the same executable. Claude Cowork only needs `memb.plugin`. Use one Windows account and keep all clients on the same data directory; otherwise they cannot share nodes. No archive installs an API client. **The first time memb runs with its own data folder it sets itself up** (since 0.21.0): it creates `%USERPROFILE%\.memberBerries\data`, writes a commented `config.toml`, copies itself to `%USERPROFILE%\.memberBerries\bin`, registers the `MemberBerriesDaemon` task (a console window is that daemon's log; keep it open) and prints one notice saying what is on. Chat capture through the hooks is on, and daily curation is on when `agy` or `codex` is found (conversation text is sent to that model; every proposal waits for your approval); see [Hooks](Hooks.md) and [Operations](Operations.md). The embedding model (207 MB) is downloaded by the daemon's first routine, or now with `memb setup model`. A [configuration file](Configuration.md) changes any setting. Keep the executable in a stable directory; do not run it directly from the ZIP viewer.
 
 | Client | Package | Setup |
 |---|---|---|
@@ -71,6 +71,37 @@ Rehearsed with real older builds (`scripts/pocket-compat-rehearsal.py`, and the 
 4. Retract the node after checking its ID and confirming. In either host, inspect the ID again; its status should be `retracted`. Retraction is a soft delete, not physical erasure.
 5. If no tools appear, verify the path, `memb.exe --version`, startup environment and workspace trust; if results are empty, compare `MEMB_DATA_DIR` in both hosts. Do not enable unauthenticated HTTP to troubleshoot.
 
+## Linux
+
+For x86-64 with glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40), and `curl`. The plugin `memb-linux`, in the marketplace from the first release built with it, is the Claude Code plugin with the Linux program; inside Claude Code its name is `memb`. There is no Linux package for Codex or Antigravity yet; both can start `~/.memberBerries/bin/memb mcp` as a stdio server.
+
+To build and install it from a checkout:
+
+```bash
+cargo build --release --locked
+python3 scripts/package.py
+claude plugin marketplace add ./dist/linux-marketplace
+claude plugin install memb-linux@memberberries-local
+```
+
+`python3 scripts/smoke-packages.py` checks the package. Such a build needs at least the glibc of the machine it was built on, and Claude Code runs it from `dist/linux-marketplace`, so keep that folder while it is installed. What this wiki says about Windows holds with these differences (where a page writes `memb.exe` and `\`, read `memb` and `/`):
+
+| Windows | Linux |
+|---|---|
+| `%USERPROFILE%\.memberBerries\data` and `\bin` | `~/.memberBerries/data` and `/bin`; new files are readable by you only |
+| the old `%LOCALAPPDATA%\memberBerries` folder, `memb setup migrate` | none |
+| the `MemberBerriesDaemon` scheduled task and its console window | the systemd user service of that name; `systemctl --user status MemberBerriesDaemon`, log: `journalctl --user -u MemberBerriesDaemon` |
+| 2 GiB cap on the daemon and the MCP server | 2 GiB cap on the daemon service, without the embedding service; the MCP server has only its memory governor |
+| named pipe of the embedding service | a socket in `/run/user/<uid>`, else in `/tmp/memb-<uid>` |
+| `%VAR%` in `config.toml` | the same spelling, for example `%HOME%/vault` |
+| Windows' own `curl.exe` | the system's `curl` |
+| `memb uninstall` needs `USERPROFILE` and `LOCALAPPDATA`, and removes the user variable `MEMB_DATA_DIR` | it needs `HOME`, and refuses while something is mounted inside a folder it would remove; take variables out of your shell's files yourself |
+| `icacls` for the `secrets` folder | `chmod 700 ~/.memberBerries/secrets` |
+
+The service keeps the `HOME`, the `PATH` and, if it is set, the `MEMB_DATA_DIR` that `memb setup task` ran with, and no other variable of your shell. Run it again after you installed `agy`, `codex` or `opencode` somewhere new, or to move the daemon to another data folder; its answer names the folder. Folders on the `PATH` that somebody else can write to, and those of the project you are in, are left out, because the daemon starts programs from there. A proxy goes into `~/.config/environment.d/memb.conf`; sign in again after that.
+
+**The [Inspector](Inspector.md) asks for its key, also for reading** (`web.require_key`, on by default here): every account of the machine can reach `127.0.0.1:7741`, whatever the permissions of your files say. Run `memb web url` once and open that address; the browser then remembers it. Where you are the only user, `memb config set web.require_key false` makes the plain address work, as on Windows. The commands of the curator cannot be changed on the page, only with `memb config` in a terminal.
+
 ## Cloud embeddings (Snowflake AI_EMBED)
 
 If you have a Snowflake account with Cortex access, memb can use its `AI_EMBED` function instead of a local model. **This sends node titles, descriptions and search queries (and, on the first search, every node you have) to Snowflake.** It is used only when you add the table below, and only when no local model is in use: an explicit `embeddings.gemma_model_dir` or port, or an installed local model (`memb models install`), always wins.
@@ -85,7 +116,7 @@ warehouse = "YOUR_WAREHOUSE"
 key_file  = '%LOCALAPPDATA%\memberBerries\secrets\snowflake_private_key.p8'   # single quotes: a TOML literal string, backslashes stay as they are
 ```
 
-The key is an unencrypted PKCS#8 private key (`-----BEGIN PRIVATE KEY-----`) registered on your Snowflake user (`ALTER USER ... SET RSA_PUBLIC_KEY=...`). It stays in that file: memb reads it, signs a short-lived token with it and never copies, prints or sends it. Keep it somewhere only your user can read, for example:
+The key is an unencrypted PKCS#8 private key (`-----BEGIN PRIVATE KEY-----`) registered on your Snowflake user (`ALTER USER ... SET RSA_PUBLIC_KEY=...`). It stays in that file: memb reads it, signs a short-lived token with it and never copies, prints or sends it. Keep it somewhere only your user can read, for example (on Linux: `chmod 700` on its folder, and `key_file = '%HOME%/.memberBerries/secrets/snowflake_private_key.p8'`):
 
 ```powershell
 icacls "%LOCALAPPDATA%\memberBerries\secrets" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"
@@ -110,4 +141,4 @@ memb reads your machine (CPU features, physical cores, RAM) and picks the build 
 - To let memb do this on its own, set `embeddings.auto_download = true`: the daily routine then downloads the model once if none is installed and no other backend is chosen.
 - An explicit choice always wins: `embeddings.gemma_model_dir`, `embeddings.port` or `embeddings.enabled = false`.
 - A search never waits for the vector index. After the model appears (or after nodes change) a search answers at once from lexical search plus the vectors that are already saved, and the MCP server embeds the missing nodes in the background (about 0.3 s per node: 100 nodes took 33 s), saving its progress every 16 nodes so an interrupted build resumes where it stopped. Hooks and `memb search` never start a build. `memb doctor` shows whether the index is up to date.
-- It needs Windows' own `curl.exe` (present on Windows 10 and later).
+- It needs Windows' own `curl.exe` (present on Windows 10 and later), or on Linux the system's `curl`.

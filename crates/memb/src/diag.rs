@@ -268,11 +268,22 @@ fn scheduled_task_check() -> Check {
         )
     }
     #[cfg(not(windows))]
-    Check::new(
-        "scheduled task",
-        Status::Info,
-        format!("{name}: not applicable on this platform"),
-    )
+    {
+        const KIND: &str = "scheduled task";
+        if !crate::setup::task_exists(name) {
+            return Check::new(
+                KIND,
+                Status::Info,
+                format!("{name} is not installed (optional; `memb setup task` installs it)"),
+            );
+        }
+        match crate::systemd::state(name) {
+            Err(e) => Check::new(KIND, Status::Info, format!("could not ask systemd: {e}")),
+            Ok((state, exe)) if !exe.is_file() => Check::new(KIND, Status::Warn, format!("{name} ({state}) points at a program that does not exist; run `memb setup task`: {}", exe.display())),
+            Ok((state, _)) if state == "failed" => Check::new(KIND, Status::Warn, format!("{name} failed; `journalctl --user -u {name}` says why, `memb setup task` starts it again")),
+            Ok((state, exe)) => Check::new(KIND, Status::Ok, format!("{name}: {state}; runs {}{}", exe.display(), crate::setup::daemon_folder(name).map_or(String::new(), |f| format!(" on the data folder {}", f.display())))),
+        }
+    }
 }
 
 fn hook_files_check(capture_cfg: bool) -> Check {
@@ -503,7 +514,7 @@ fn resource_check() -> Check {
         }
         #[cfg(not(windows))]
         {
-            "job objects not applicable"
+            "the daemon service has a 2 GiB cap, the MCP server only its own memory governor"
         }
     };
     let private = memb_win::process_private_mib().map_or("?".to_owned(), |m| m.to_string());
@@ -545,6 +556,34 @@ pub fn data_dir_advice(root: &Path, source: crate::setup::Source) -> Option<Stri
         return Some("memb is using the old %LOCALAPPDATA%\\memberBerries folder. A packaged app such as the Claude desktop app redirects that folder, so hosts can end up with separate stores. Fix: run `memb setup migrate` (copies it to %USERPROFILE%\\.memberBerries\\data, which memb then uses), then restart every host and the daemon.".to_string());
     }
     None
+}
+
+/// What in the data folder other users of this computer can read, or `None`. A file is theirs only
+/// when every folder on the way to it lets them through.
+#[cfg(unix)]
+fn readable_by_others(root: &Path) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let real = root.canonicalize().ok()?;
+    let allowed = |p: &Path, bits: u32| {
+        std::fs::metadata(p).map_or(0, |m| m.permissions().mode()) & bits == bits
+    };
+    // First everyone, then the members of the group.
+    let (who, bit) = [("every user", 0o001), ("its group", 0o010)]
+        .into_iter()
+        .find(|(_, x)| {
+            real.ancestors().skip(1).all(|a| allowed(a, *x))
+                && (allowed(&real, x * 4)
+                    || (allowed(&real, *x) && allowed(&real.join("memory.redb"), x * 4)))
+        })?;
+    let what = if allowed(&real, bit) && allowed(&real.join("memory.redb"), bit * 4) {
+        "memory.redb"
+    } else {
+        "the list of files in the data folder"
+    };
+    Some(format!(
+        "{what} can be read by {who} of this computer; `chmod 700 {}` keeps it to you",
+        root.display()
+    ))
 }
 
 /// How long doctor keeps trying a store that another memb process is using.
@@ -601,6 +640,10 @@ pub fn doctor(
         if let Some(advice) = data_dir_advice(root, source) {
             checks.push(Check::new("data dir location", Status::Warn, advice));
         }
+    }
+    #[cfg(unix)]
+    if let Some(advice) = readable_by_others(root) {
+        checks.push(Check::new("data dir access", Status::Warn, advice));
     }
     // A store another memb process is using is not a broken store: doctor waits for it (each
     // attempt already waits up to 3 s for the lock) and, if it stays busy, says so as a warning

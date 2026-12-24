@@ -402,7 +402,9 @@ fn a_link_at_the_forms_folder_is_refused_not_followed() {
         "something was written through the link"
     );
     // A file where the folder should be is refused the same way.
-    std::fs::remove_dir(&forms).unwrap();
+    std::fs::remove_dir(&forms)
+        .or_else(|_| std::fs::remove_file(&forms))
+        .unwrap();
     std::fs::write(&forms, b"x").unwrap();
     assert_eq!(
         reg.list().unwrap_err(),

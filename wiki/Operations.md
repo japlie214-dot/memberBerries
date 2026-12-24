@@ -2,6 +2,8 @@
 
 These commands run on your machine against the local database. None of them starts a network service, and none installs itself. The one exception to "no network" is the model command you configure: `memb curate` (and the daemon, only if you set `curator.daemon_enabled`) runs it, and that program may itself contact a network. The daemon, the mirror, `revisions` and `curate` never change a node; the commands that do are `rollback` and `proposals apply`, each only after you type its confirmation.
 
+On Linux the program is `memb`, and the daemon is a systemd user service instead of a scheduled task with a console window: see [Linux](Install.md#linux).
+
 ## `memb daemon`
 
 ```powershell
@@ -26,6 +28,8 @@ A foreground loop for a background process or a scheduled task. **memb does not 
 - **Messages** go to stderr as one-line status nodes (`routine done; swept N, staged M, pruned P thin scroll(s), proposed K merge(s), database A -> B KiB`); they never contain node text.
 
 ### Scheduled task
+
+Windows only. On Linux `memb setup task` installs the [systemd user service](Install.md#linux).
 
 `scripts/install-daemon-task.ps1` (in the source repository, not in the packages) registers a per-user task that runs `memb.exe daemon` at your logon. It replaces the original kit's installer, which Windows would have stopped after three days (the default execution limit) and which had no dry run.
 

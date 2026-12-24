@@ -97,7 +97,8 @@ impl Default for Web {
         Self {
             enabled: true,
             port: 7741,
-            require_key: false,
+            // Every account of a Linux machine reaches 127.0.0.1, and the data folder is private there.
+            require_key: !cfg!(windows),
         }
     }
 }
@@ -893,7 +894,7 @@ model = \"m;DROP\"
         let shown = Config::parse(&attention).unwrap().attention;
         assert_eq!(shown, Attention::default());
         let backup = format!("[backup]{}", backup.replace("\n# ", "\n"));
-        let backup = backup.replace("%USERPROFILE%", "C:");
+        let backup = backup.replace("%USERPROFILE%", if cfg!(windows) { "C:" } else { "/x" });
         let shown = Config::parse(&backup).unwrap().backup;
         assert!(shown.dir.is_some() && shown.github.is_some());
         let shown = Backup {
@@ -1053,7 +1054,11 @@ model = \"m;DROP\"
     fn the_inspector_defaults_to_on_at_7741_and_its_port_is_checked() {
         let d = Config::default();
         assert!(d.web.enabled && d.web.port == 7741);
-        assert!(!d.web.require_key, "reads need no key by default");
+        assert_eq!(
+            d.web.require_key,
+            !cfg!(windows),
+            "reads need no key by default on Windows only"
+        );
         assert!(
             Config::parse("[web]\nrequire_key = true\n")
                 .unwrap()

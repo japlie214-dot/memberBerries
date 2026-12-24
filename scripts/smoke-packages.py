@@ -59,11 +59,12 @@ def call(exe, store, tool, args):
 
 
 HOOK_FILES = {"memb.plugin": "hooks/hooks.json", "memb-codex.zip": "hooks/hooks.json", "memb-agy.zip": "hooks.json"}
+LINUX = "-linux-x64.zip"
 
 
 def hook_commands(name, archive):
     """Every command string a package's hook file declares, as the host would run it."""
-    data = json.loads(archive.read(HOOK_FILES[name]))
+    data = json.loads(archive.read(HOOK_FILES.get(name, "hooks/hooks.json")))
     if name == "memb-agy.zip":  # {"<group>": {"Stop": [{...}]}}
         groups = [h for group in data.values() for event in group.values() if isinstance(event, list) for h in event]
         events = {e for group in data.values() for e in group if e != "enabled"}
@@ -97,7 +98,7 @@ def check_hooks(name, archive, exe, tmp):
         assert not problems, problems
     want = {"memb-agy.zip": {"Stop"}, "memb-codex.zip": {"SessionStart", "UserPromptSubmit", "Stop"}}.get(name, {"SessionStart", "UserPromptSubmit", "Stop", "PostCompact"})
     assert events == want, (name, events)
-    assert commands and all("server" in c and "memb.exe" in c and " hook " in f" {c} " and f"--cli" in c for c in commands), commands
+    assert commands and all("server" in c and ("memb.sh" if name.endswith(LINUX) else "memb.exe") in c and " hook " in f" {c} " and f"--cli" in c for c in commands), commands
     # Every hook of the packaged binary runs, and without memories only the start of a chat says something.
     cwd = tmp / "hook-cwd"
     cwd.mkdir(exist_ok=True)
@@ -118,6 +119,28 @@ def check_hooks(name, archive, exe, tmp):
     return len(commands)
 
 
+def check_linux(package, archive, tmp):
+    """Every command the Linux package declares starts its program, as the host would run it: from the
+    whole unpacked plugin, and without the permission to run it, as an installer may leave it."""
+    modes = {i.filename: i.external_attr >> 16 for i in archive.infolist()}
+    assert all(mode == (0o100755 if name.startswith("server/") else 0o100644) for name, mode in modes.items()), modes
+    root = tmp / "plugin"
+    archive.extractall(root)
+    program = root / "server/memb"
+    hooks = [h for event in json.loads(archive.read("hooks/hooks.json"))["hooks"].values() for m in event for h in m["hooks"]]
+    for entry in (json.loads(archive.read(".mcp.json"))["mcpServers"]["memb"], *hooks):
+        program.chmod(0o644)
+        command = [part.replace("${CLAUDE_PLUGIN_ROOT}", str(root)) for part in (entry["command"], *entry["args"])]
+        is_mcp = entry["args"][-1] == "mcp"
+        given = {"jsonrpc": "2.0", "id": 1, "method": "ping"} if is_mcp else {"session_id": "smoke", "cwd": str(tmp), "prompt": "hello", "last_assistant_message": "hi", "compact_summary": "hi"}
+        run = subprocess.run(command, input=json.dumps(given) + "\n", capture_output=True, text=True, encoding="utf-8", timeout=30, cwd=tmp,
+                             env={**os.environ, "MEMB_DATA_DIR": str(tmp / "linux-data")})
+        assert run.returncode == 0 and not run.stderr, (command, run)
+        assert not is_mcp or json.loads(run.stdout)["id"] == 1, run.stdout
+    print(f"declared commands ok: {package.name} ({1 + len(hooks)} commands)")
+    return program
+
+
 def main(temp_parent):
     dist = ROOT / "dist"
     with tempfile.TemporaryDirectory(prefix="memb package smoke ", dir=temp_parent) as tmp:
@@ -129,26 +152,34 @@ def main(temp_parent):
             assert hashlib.sha256(package.read_bytes()).hexdigest() == digest
             with zipfile.ZipFile(package) as archive:
                 assert archive.testzip() is None
-                path = tmp / name / "memb.exe"
-                path.parent.mkdir()
-                path.write_bytes(archive.read("server/memb.exe"))
+                if name.endswith(LINUX) == (os.name == "nt"):
+                    continue  # the program of the other system
+                if name.endswith(LINUX):
+                    path = check_linux(package, archive, tmp)
+                else:
+                    path = tmp / name / "memb.exe"
+                    path.parent.mkdir()
+                    path.write_bytes(archive.read("server/memb.exe"))
                 paths[name] = path
-                if name in HOOK_FILES:
+                if name in HOOK_FILES or name.endswith(LINUX):
                     print(f"hooks ok: {name} ({check_hooks(name, archive, path, tmp)} commands)")
                 if name == "memb-agy.zip" and shutil.which("agy"):
                     check = subprocess.run(["agy", "plugin", "validate", str(package), "--strict"], capture_output=True, text=True, encoding="utf-8", timeout=60)
                     assert check.returncode == 0, check.stdout + check.stderr
                     print("agy plugin validate --strict: ok")
         store = tmp / "data"
-        node = call(paths["memb.plugin"], store, "remember", {"title": "Orchard", "desc": "Check the hose each Friday", "form": "topic", "parents": [], "confirmed": True})["node"]
-        for name in ("memb-agy.zip", "memb-codex.zip"):
-            found = call(paths[name], store, "search", {"query": "orchard"})["nodes"]
+        # On Linux one package plays all three hosts.
+        only = next(iter(paths.values()))
+        plugin, agy, codex = (paths.get(n, only) for n in ("memb.plugin", "memb-agy.zip", "memb-codex.zip"))
+        node = call(plugin, store, "remember", {"title": "Orchard", "desc": "Check the hose each Friday", "form": "topic", "parents": [], "confirmed": True})["node"]
+        for exe in (agy, codex):
+            found = call(exe, store, "search", {"query": "orchard"})["nodes"]
             assert [(n["id"], n["form"], n["title"]) for n in found] == [(node["id"], "topic", node["title"])], found
-        updated = call(paths["memb-agy.zip"], store, "update", {"id": node["id"], "properties": {"checked": "yes"}, "confirmed": True})["node"]
+        updated = call(agy, store, "update", {"id": node["id"], "properties": {"checked": "yes"}, "confirmed": True})["node"]
         assert updated["properties"] == {"checked": "yes"}
-        assert call(paths["memb-codex.zip"], store, "retract", {"id": node["id"], "confirmed": True})["retracted_root"] == node["id"]
-        assert call(paths["memb.plugin"], store, "inspect", {"id": node["id"]})["node"]["status"] == "retracted"
-        print("PASS: all three packaged binaries shared memory from separate stdio processes")
+        assert call(codex, store, "retract", {"id": node["id"], "confirmed": True})["retracted_root"] == node["id"]
+        assert call(plugin, store, "inspect", {"id": node["id"]})["node"]["status"] == "retracted"
+        print(f"PASS: {len(paths)} packaged program(s) shared memory from separate stdio processes")
 
 
 if __name__ == "__main__":

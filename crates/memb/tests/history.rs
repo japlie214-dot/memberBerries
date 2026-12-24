@@ -1,6 +1,5 @@
 //! Past versions of a node: the newest 10 of each are kept, and a node can be put back to one of
-//! them (0.37.0). Through the real binary on a temp data folder. Windows only, like memb.
-#![cfg(windows)]
+//! them (0.37.0). Through the real binary on a temp data folder.
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;

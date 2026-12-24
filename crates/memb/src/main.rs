@@ -18,6 +18,7 @@ mod pockets;
 mod search_view;
 mod setup;
 mod switches;
+mod systemd;
 mod viewer;
 mod web;
 
@@ -52,6 +53,7 @@ const MAX_FRAME: usize = 64 * 1024;
 const PROTOCOLS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 fn main() {
+    memb_win::keep_new_files_private();
     let args: Vec<_> = env::args().skip(1).collect();
     if args == ["--version"] {
         println!("memb {}", env!("CARGO_PKG_VERSION"));
@@ -96,7 +98,7 @@ fn main() {
                 &mut io::stdin().lock(),
             )),
             Err(reason) => {
-                eprintln!("memb: uninstall refused: {reason}; USERPROFILE and LOCALAPPDATA must both be set to absolute folders, because memb will not guess which folder to delete");
+                eprintln!("memb: uninstall refused: {reason}; {} must be set to an absolute folder, because memb will not guess which folder to delete", setup::PROFILE_VARS.join(" and "));
                 std::process::exit(1);
             }
         }
@@ -538,7 +540,11 @@ fn main() {
                         },
                         dest.display()
                     );
-                    println!("Point the scheduled task at it with: scripts\\install-daemon-task.ps1 -Repoint (or without -Repoint to register it).");
+                    if cfg!(windows) {
+                        println!("Point the scheduled task at it with: scripts\\install-daemon-task.ps1 -Repoint (or without -Repoint to register it).");
+                    } else {
+                        println!("Point the daemon service at it with: memb setup task");
+                    }
                 }
                 Err(reason) => {
                     eprintln!("memb: daemon install-exe failed: {reason}");
@@ -1228,7 +1234,10 @@ fn run_doctor() -> i32 {
     let root = match data_root_bootstrapped() {
         Ok(root) => root,
         Err(_) => {
-            println!("FAIL data dir: no local data directory (set MEMB_DATA_DIR or LOCALAPPDATA)");
+            println!(
+                "FAIL data dir: no local data directory (set MEMB_DATA_DIR or {})",
+                setup::PROFILE_VAR
+            );
             return 1;
         }
     };
@@ -2378,7 +2387,7 @@ fn run_hook(
 }
 
 /// Where the scheduled task's copy of memb lives: `MEMB_BIN_DIR` if set, otherwise
-/// `%USERPROFILE%\.memberBerries\bin` on Windows (`<data dir>/bin` elsewhere). Deliberately not
+/// `%USERPROFILE%\.memberBerries\bin` (`~/.memberBerries/bin`). Deliberately not
 /// under `%LOCALAPPDATA%`: a packaged app (the Claude desktop app is one) has its writes there
 /// redirected into its own package folder, where Task Scheduler cannot see them.
 fn stable_bin_dir() -> Result<PathBuf, String> {
@@ -2390,12 +2399,9 @@ fn stable_bin_dir() -> Result<PathBuf, String> {
             Err("MEMB_BIN_DIR must be an absolute path".into())
         };
     }
-    if cfg!(windows) {
-        let home = env::var_os("USERPROFILE")
-            .ok_or_else(|| "no USERPROFILE; set MEMB_BIN_DIR".to_string())?;
-        return Ok(PathBuf::from(home).join(".memberBerries").join("bin"));
-    }
-    Ok(data_root()?.join("bin"))
+    setup::memb_home()
+        .map(|home| home.join("bin"))
+        .ok_or_else(|| format!("no {}; set MEMB_BIN_DIR", setup::PROFILE_VAR))
 }
 
 /// Copy the running executable to `<bin>/memb(.exe)`, a location that survives plugin updates and
@@ -2418,6 +2424,7 @@ fn install_stable_exe(bin: &Path) -> Result<(PathBuf, bool), String> {
     // A byte-identical copy is already in place: leave it alone (never move aside or replace a
     // program that may be the one the daemon is running from).
     if setup::is_plain_file(&dest) && files_identical(&src, &dest) {
+        set_program_mode(&dest);
         return Ok((dest, false));
     }
     if std::fs::symlink_metadata(&dest).is_ok() && !setup::is_plain_file(&dest) {
@@ -2469,6 +2476,7 @@ fn install_stable_exe(bin: &Path) -> Result<(PathBuf, bool), String> {
     setup::remove_plain_file(bin, &old)?;
     setup::guarded_copy(bin, &src, &staged)
         .map_err(|e| format!("cannot copy to {}: {e}", staged.display()))?;
+    set_program_mode(&staged);
     // Another memb may be installing at the same moment: between our look at `dest` and our
     // rename it can move `dest` aside or put its own copy there. So each attempt looks again, and
     // a byte-identical program that another process placed meanwhile counts as done (T063).
@@ -2490,6 +2498,19 @@ fn install_stable_exe(bin: &Path) -> Result<(PathBuf, bool), String> {
     }
     let _ = setup::remove_plain_file(bin, &staged);
     Err(last)
+}
+
+/// The copy has the mode of the file it came from, which may let others write to it.
+fn set_program_mode(program: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(program).is_ok_and(|m| m.permissions().mode() & 0o7777 != 0o755) {
+            let _ = std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = program;
 }
 
 /// One attempt to swap the staged copy in: the existing program (if any) moves aside to `old`,
@@ -4267,7 +4288,6 @@ daemon_enabled = false
 
     /// The daemon curates only when `curator.daemon_enabled` is set, never applies a
     /// proposal, and a failing model never fails the routine or loses the evidence.
-    #[cfg(windows)]
     #[test]
     fn daemon_curation_can_be_off_never_applies_and_survives_a_failing_model() {
         let dir = std::env::temp_dir().join(format!("memb-daemon-cur-{}", std::process::id()));
@@ -4328,7 +4348,11 @@ daemon_enabled = false
                 .unwrap()
                 .len()
         };
-        let command = format!("cmd /C type {}", reply.display());
+        let command = format!(
+            "{} {}",
+            if cfg!(windows) { "cmd /C type" } else { "cat" },
+            reply.display()
+        );
 
         // Off (curation is on by default, so the test switches it off): the chunk is staged, no model is run, nothing is proposed.
         let off = seeded("off");

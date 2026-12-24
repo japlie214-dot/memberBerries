@@ -640,8 +640,8 @@ fn closer_for(chars: &[char], start: usize) -> Option<char> {
     }
 }
 
-/// Replaces the data folder, the user's folders and any other Windows path (`X:\...`, `X:/...` or
-/// `\\server\share`) with a marker, so a health line never says where anything lives.
+/// Replaces the data folder, the user's folders and any other path (`X:\...`, `X:/...` or
+/// `\\server\share`, and off Windows `/...`) with a marker, so a health line never says where anything lives.
 pub(crate) fn scrub_paths(text: &str, root: &std::path::Path) -> String {
     const MARKERS: [&str; 2] = ["<data folder>", "<home>"];
     let mut s = text.to_string();
@@ -690,10 +690,19 @@ pub(crate) fn scrub_paths(text: &str, root: &std::path::Path) -> String {
             && chars[i] == '\\'
             && chars.get(i + 1) == Some(&'\\')
             && chars.get(i + 2).is_some_and(|c| c.is_ascii_alphanumeric());
-        if drive || unc {
+        // A lone `/` between words, a web address and `and/or` are no paths.
+        let unix = !cfg!(windows)
+            && lone
+            && chars[i] == '/'
+            && chars
+                .get(i + 1)
+                .is_some_and(|c| !c.is_whitespace() && *c != '/')
+            && !(i > 0 && chars[i - 1] == '<')
+            && !(i > 1 && chars[i - 1] == '/' && chars[i - 2] != '/');
+        if drive || unc || unix {
             let closer = closer_for(&chars, i);
             out.push_str("<path>");
-            i += if drive { 3 } else { 2 };
+            i += if drive { 3 } else { 1 };
             while i < chars.len() && !path_ends_at(&chars, i, closer) {
                 i += 1;
             }
@@ -1002,6 +1011,27 @@ mod tests {
             }
         }
         assert!(scrub_paths(r"found `C:\x\y.exe` on PATH", root).ends_with("` on PATH"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn health_text_never_names_a_unix_path_and_leaves_other_slashes_alone() {
+        let root = std::path::Path::new("/home/someone/.memberBerries/data");
+        let clean = scrub_paths(
+            "opens in /home/someone/.memberBerries/data/x.log; found at /opt/My Tools (old)/agy; `/usr/bin/codex` runs; DIR=/srv/m",
+            root,
+        );
+        assert_eq!(
+            clean,
+            "opens in <data folder>; found at <path>; `<path>` runs; DIR=<path>"
+        );
+        assert_eq!(
+            scrub_paths("at file:///srv/x; ok", root),
+            "at file://<path>; ok"
+        );
+        for kept in ["3/4 of a / b and/or c", "see https://cli.github.com/x now"] {
+            assert_eq!(scrub_paths(kept, root), kept);
+        }
     }
 
     #[test]

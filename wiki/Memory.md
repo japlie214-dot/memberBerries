@@ -143,4 +143,4 @@ The flags and sentences never carry a path, a query or a node's text, and nothin
 2. Save `Irrigation schedule` as a fact with the edge `{"to": 1}` (label `about`, ID 2), then `Water on Fridays` as a claim with the edge `{"to": 2, "label": "refutes"}` (ID 3).
 3. Later the rule changes: `supersede` ID 3 with `Water on Mondays`. The old claim stays readable as `superseded`.
 4. To retire the tree, retract the claim, then the fact, then the topic. Retracting a node that has dependents fails unless you migrate or cascade explicitly.
-5. To undo a mistaken `update` on one node, preview and confirm `memb.exe rollback --rev <id>`. Other revision kinds fail closed.
+5. To undo a mistaken `update` on one node, preview and confirm `memb.exe rollback --rev <id>` (`memb` on [Linux](Install.md#linux)). Other revision kinds fail closed.

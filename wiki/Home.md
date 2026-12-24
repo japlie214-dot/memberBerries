@@ -1,5 +1,7 @@
 # memberBerries Wiki
 
+The pages are written for Windows; [Linux](Install.md#linux) lists what differs there.
+
 - [Configuration](Configuration.md): the optional `config.toml`, every setting, ranges and defaults.
 - [Operations](Operations.md): the daemon, Obsidian mirror, revision history and rollback.
 - [Hooks](Hooks.md): chat capture and retrieval (on by default) for Claude Code, Codex and Antigravity.

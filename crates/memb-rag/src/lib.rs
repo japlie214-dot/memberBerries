@@ -499,7 +499,6 @@ pub enum StartMode {
 static SERVICE: std::sync::OnceLock<ServiceConfig> = std::sync::OnceLock::new();
 
 /// Set by a `Kick` (hook) process after its first failed or timed-out service request.
-#[cfg(windows)]
 static SERVICE_GAVE_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn configure_service(config: ServiceConfig) {
@@ -509,7 +508,6 @@ pub fn configure_service(config: ServiceConfig) {
 /// Starts `<exe> embed-service` detached from this process. It first asks to leave this
 /// process's job object (a host-started memb would otherwise take the shared service down
 /// with it when it exits); if that is refused it starts the service the ordinary way.
-#[cfg(windows)]
 pub fn start_service(exe: &std::path::Path) -> std::io::Result<()> {
     // No inherited handles: otherwise a caller that captures this process's output (a host,
     // a shell, a hook runner) would wait for the service to exit before seeing end-of-output.
@@ -531,7 +529,6 @@ pub fn call_deadline(mode: StartMode) -> std::time::Duration {
 
 /// Embeds through the shared service. `Err` means "no vector now": the callers fall back
 /// to lexical search, they never load the model themselves.
-#[cfg(windows)]
 fn service_embed(
     config: &ServiceConfig,
     text: &str,
@@ -615,13 +612,11 @@ fn gemma_embed(
 ) -> Result<(String, Vec<f32>), String> {
     let in_process = std::env::var("MEMB_IN_SERVICE").ok().as_deref() == Some("1")
         || std::env::var("MEMB_EMBED_SERVICE").ok().as_deref() == Some("0");
-    #[cfg(windows)]
     if !in_process {
         if let Some(config) = SERVICE.get() {
             return service_embed(config, text, is_query);
         }
     }
-    let _ = in_process;
     gemma_model(directory.to_path_buf())
         .ok_or("embedding model unavailable")?
         .embed_tagged(text, is_query)
@@ -2322,7 +2317,6 @@ mod tests {
     /// A real pipe service whose model "takes 6 s to load": a hook (kick mode) must give up
     /// after its 4.5 s deadline and then skip the service at once, while a search (wait mode)
     /// gets the answer.
-    #[cfg(windows)]
     #[test]
     fn a_slow_service_makes_a_hook_give_up_after_the_deadline_and_a_search_wait_for_the_answer() {
         use memb_embed::service::{call, serve, Request, Response};

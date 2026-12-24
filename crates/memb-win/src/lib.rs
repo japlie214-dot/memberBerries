@@ -1,7 +1,63 @@
+//! What memb needs from the operating system: Windows, and Linux beside it.
 #[cfg(windows)]
+pub mod pipe;
+#[cfg(unix)]
+#[path = "pipe_unix.rs"]
 pub mod pipe;
 #[cfg(windows)]
 pub mod spawn;
+#[cfg(unix)]
+#[path = "spawn_unix.rs"]
+pub mod spawn;
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+pub use unix::KillOnCloseJob;
+
+/// Letters, digits, `-` and `_` only, so a pipe or socket name cannot point anywhere else.
+fn valid_pipe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 100
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Files this process creates from here on are for the current user only: they hold conversations,
+/// and a home folder or `/tmp` may be readable by others. Windows profiles are private already.
+pub fn keep_new_files_private() {
+    #[cfg(unix)]
+    unsafe {
+        libc::umask(0o077);
+    }
+}
+
+/// The system's curl: Windows' own copy, elsewhere the one in the usual folders or on `PATH`.
+pub fn system_curl() -> Result<std::path::PathBuf, String> {
+    use std::path::PathBuf;
+    if cfg!(windows) {
+        let root = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let curl = root.join("System32").join("curl.exe");
+        return if curl.is_file() {
+            Ok(curl)
+        } else {
+            Err(format!(
+                "Windows' curl.exe was not found at {}",
+                curl.display()
+            ))
+        };
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    ["/usr/bin", "/bin", "/usr/local/bin"]
+        .into_iter()
+        .map(PathBuf::from)
+        .chain(std::env::split_paths(&path).filter(|p| p.is_absolute()))
+        .map(|dir| dir.join("curl"))
+        .find(|curl| curl.is_file())
+        .ok_or_else(|| "curl was not found; install it with your package manager".into())
+}
 
 pub const HARD_CAP_BYTES: usize = 2 * 1024 * 1024 * 1024;
 pub const GOVERNOR_WARN_MIB: usize = 1200;
@@ -63,7 +119,9 @@ pub fn process_private_mib() -> Option<usize> {
         }
         Some(counters.PrivateUsage / (1024 * 1024))
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    return unix::private_mib();
+    #[cfg(not(any(windows, unix)))]
     None
 }
 
@@ -189,6 +247,15 @@ pub fn probe_hardware() -> Hardware {
                     hw.physical_cores = cores;
                 }
             }
+        }
+    }
+    #[cfg(unix)]
+    {
+        if let Some(mib) = unix::total_ram_mib() {
+            hw.total_ram_mib = mib;
+        }
+        if let Some(cores) = unix::physical_cores() {
+            hw.physical_cores = cores;
         }
     }
     hw
@@ -383,7 +450,9 @@ pub fn local_utc_offset_minutes() -> i32 {
         };
         -(tz.Bias + extra)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    return unix::utc_offset_minutes();
+    #[cfg(not(any(windows, unix)))]
     0
 }
 
