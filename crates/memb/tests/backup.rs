@@ -163,8 +163,11 @@ fn another_memory_pocket_is_only_merged_when_you_say_so() {
     assert!(b.backups("before-import").is_empty());
     b.ok(&["import", &file, "--into", "memory"]);
     assert_eq!(titles(&b.store()), ["Pier", "Quay"]);
-    // From then on it is known.
-    assert!(b.ok(&["import", &file]).contains("0 added"));
+    // From then on it is known. Each import makes a backup first, also within one second.
+    for _ in 0..3 {
+        assert!(b.ok(&["import", &file]).contains("0 added"));
+    }
+    assert_eq!(b.backups("before-import").len(), 4);
     for bad in [
         &["import"][..],
         &["import", "--replace"],

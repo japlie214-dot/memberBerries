@@ -245,13 +245,18 @@ pub struct Made {
 
 /// Makes one backup, reads it back, and only then gives it its name.
 pub fn create(root: &Path, dir: &Path, reason: Reason) -> Out<Made> {
-    let made_ms = now_ms();
     fs::create_dir_all(dir).map_err(say("the backup folder cannot be made"))?;
-    let path = dir.join(format!(
-        "memb-{}-{}{EXT}",
-        reason.word(),
-        utc_stamp(made_ms)
-    ));
+    let named = |ms: u64| dir.join(format!("memb-{}-{}{EXT}", reason.word(), utc_stamp(ms)));
+    let mut made_ms = now_ms();
+    // The name holds the second it was made in: a second backup within it waits for the next one.
+    for _ in 0..3 {
+        if !named(made_ms).exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1001 - made_ms % 1000));
+        made_ms = now_ms();
+    }
+    let path = named(made_ms);
     if path.exists() {
         return Err("a backup of this second exists already; try again".into());
     }
