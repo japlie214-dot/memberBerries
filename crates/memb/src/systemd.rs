@@ -316,6 +316,7 @@ pub fn remove(name: &str) -> Result<(), String> {
 }
 
 /// What systemd says about the service (`active`, `failed`, ...) and the program it runs.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn state(name: &str) -> Result<(String, PathBuf), String> {
     let said = systemctl(&["show", &unit(name), "--property=ActiveState,ExecStart"])?;
     let field = |key: &str| said.lines().find_map(|l| l.strip_prefix(key));

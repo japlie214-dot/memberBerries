@@ -91,14 +91,14 @@ claude plugin install memb-linux@memberberries-local
 | `%USERPROFILE%\.memberBerries\data` and `\bin` | `~/.memberBerries/data` and `/bin`; new files are readable by you only |
 | the old `%LOCALAPPDATA%\memberBerries` folder, `memb setup migrate` | none |
 | the `MemberBerriesDaemon` scheduled task and its console window | the systemd user service of that name; `systemctl --user status MemberBerriesDaemon`, log: `journalctl --user -u MemberBerriesDaemon` |
-| 2 GiB cap on the daemon and the MCP server | 2 GiB cap on the daemon service with all it starts; the MCP server has only its memory governor |
+| 2 GiB cap on the daemon and the MCP server | 2 GiB cap on the daemon service, without the embedding service; the MCP server has only its memory governor |
 | named pipe of the embedding service | a socket in `/run/user/<uid>`, else in `/tmp/memb-<uid>` |
 | `%VAR%` in `config.toml` | the same spelling, for example `%HOME%/vault` |
 | Windows' own `curl.exe` | the system's `curl` |
-| `memb uninstall` needs `USERPROFILE` and `LOCALAPPDATA`, and removes the user variable `MEMB_DATA_DIR` | it needs `HOME`; take variables out of your shell's files yourself |
+| `memb uninstall` needs `USERPROFILE` and `LOCALAPPDATA`, and removes the user variable `MEMB_DATA_DIR` | it needs `HOME`, and refuses while something is mounted inside a folder it would remove; take variables out of your shell's files yourself |
 | `icacls` for the `secrets` folder | `chmod 700 ~/.memberBerries/secrets` |
 
-The service keeps the `PATH` that memb was set up with, so that the daemon finds `agy`, `codex` or `opencode`. After installing one of them somewhere new, run `memb setup task` again. It sees no other variable of your shell: a `MEMB_DATA_DIR` or a proxy set in `~/.bashrc` does not reach it, and without `MEMB_DATA_DIR` the daemon works on `~/.memberBerries/data`. Put such a variable in `~/.config/environment.d/memb.conf` as well (`MEMB_DATA_DIR=/absolute/folder`) and sign in again.
+The service keeps the `HOME`, the `PATH` and, if it is set, the `MEMB_DATA_DIR` that `memb setup task` ran with, and no other variable of your shell. Run it again after you installed `agy`, `codex` or `opencode` somewhere new, or to move the daemon to another data folder; its answer names the folder. Folders on the `PATH` that somebody else can write to, and those of the project you are in, are left out, because the daemon starts programs from there. A proxy goes into `~/.config/environment.d/memb.conf`; sign in again after that.
 
 **The [Inspector](Inspector.md) asks for its key, also for reading** (`web.require_key`, on by default here): every account of the machine can reach `127.0.0.1:7741`, whatever the permissions of your files say. Run `memb web url` once and open that address; the browser then remembers it. Where you are the only user, `memb config set web.require_key false` makes the plain address work, as on Windows. The commands of the curator cannot be changed on the page, only with `memb config` in a terminal.
 
