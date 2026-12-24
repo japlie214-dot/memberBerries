@@ -16,6 +16,10 @@ fn long_temp_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"))
 }
 
+const PROFILE_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+const EXE: &str = if cfg!(windows) { "memb.exe" } else { "memb" };
+const SEP: char = std::path::MAIN_SEPARATOR;
+
 struct Profile {
     root: PathBuf,
     task: String,
@@ -86,7 +90,7 @@ impl Profile {
             .env_remove("MEMB_DATA_DIR")
             .env_remove("MEMB_SCROLL_CAPTURE")
             .env_remove("MEMB_NO_MEMORY")
-            .env("USERPROFILE", self.profile())
+            .env(PROFILE_VAR, self.profile())
             .env("LOCALAPPDATA", self.local())
             .env("MEMB_FAKE_USER_ENV", self.fake_env())
             .env("MEMB_DAEMON_TASK_NAME", &self.task)
@@ -99,6 +103,10 @@ impl Profile {
             command.env("MEMB_NO_TASK_SETUP", "1");
         } else {
             command.env_remove("MEMB_NO_TASK_SETUP");
+            if let Some(config) = unit_file("x").and_then(|u| Some(u.ancestors().nth(3)?.into())) {
+                let config: PathBuf = config;
+                command.env("XDG_CONFIG_HOME", config);
+            }
         }
         for (k, v) in envs {
             command.env(k, v);
@@ -119,6 +127,15 @@ impl Profile {
 
 impl Drop for Profile {
     fn drop(&mut self) {
+        if self.scheduler && !cfg!(windows) {
+            let _ = Command::new("systemctl")
+                .args(["--user", "disable", "--now", &self.task])
+                .stderr(Stdio::null())
+                .status();
+            if let Some(unit) = unit_file(&self.task) {
+                let _ = std::fs::remove_file(unit);
+            }
+        }
         if self.scheduler && cfg!(windows) {
             let _ = Command::new("schtasks")
                 .args(["/Delete", "/TN", &self.task, "/F"])
@@ -137,7 +154,22 @@ fn text(out: &Output) -> (String, String) {
     )
 }
 
+/// Where the running systemd really looks, whatever `HOME` a test sets for memb.
+fn unit_file(task: &str) -> Option<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
+    Some(config.join("systemd/user").join(format!("{task}.service")))
+}
+
 fn task_exists(name: &str) -> bool {
+    if !cfg!(windows) {
+        return Command::new("systemctl")
+            .args(["--user", "is-enabled", "--quiet", name])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+    }
     Command::new("schtasks")
         .args(["/Query", "/TN", name])
         .stdout(Stdio::null())
@@ -190,7 +222,7 @@ fn a_chosen_data_folder_and_an_old_store_are_left_alone() {
     let out = command
         .arg("doctor")
         .env("MEMB_DATA_DIR", &chosen)
-        .env("USERPROFILE", p.profile())
+        .env(PROFILE_VAR, p.profile())
         .env("LOCALAPPDATA", p.local())
         .env("MEMB_NO_TASK_SETUP", "1")
         .env("MEMB_EMBED_SERVICE", "0")
@@ -205,6 +237,9 @@ fn a_chosen_data_folder_and_an_old_store_are_left_alone() {
         "no per-user folder is created when MEMB_DATA_DIR is set"
     );
 
+    if !cfg!(windows) {
+        return; // there is no older data folder anywhere else
+    }
     // An old store and no per-user folder: it keeps being used, with an offer to migrate.
     let q = Profile::new("legacy", false);
     let old = q.local().join("memberBerries");
@@ -314,7 +349,7 @@ fn seed_install(p: &Profile) -> (PathBuf, PathBuf, PathBuf) {
     std::fs::create_dir_all(&secrets).unwrap();
     std::fs::write(secrets.join("key.p8"), "not a real key").unwrap();
     std::fs::create_dir_all(p.home().join("bin")).unwrap();
-    std::fs::write(p.home().join("bin").join("memb.exe"), "x").unwrap();
+    std::fs::write(p.home().join("bin").join(EXE), "x").unwrap();
     let old = p.local().join("memberBerries");
     std::fs::create_dir_all(old.join("models")).unwrap();
     std::fs::write(old.join("models").join("m.bin"), "x").unwrap();
@@ -343,9 +378,7 @@ fn uninstall_lists_first_and_removes_everything_only_after_a_typed_word() {
     for needle in [
         "dry run",
         &p.home().display().to_string(),
-        &old.display().to_string(),
         &secrets.display().to_string(),
-        &old_secrets.display().to_string(),
         "MEMB_DATA_DIR",
         "Found, not set by memb, not removed: MEMB_SCROLL_CAPTURE=1",
     ] {
@@ -359,6 +392,10 @@ fn uninstall_lists_first_and_removes_everything_only_after_a_typed_word() {
         !stdout.contains("user environment variable MEMB_SCROLL_CAPTURE"),
         "memb never set it, so it is not on the removal list: {stdout}"
     );
+    for there_only in [&old, &old_secrets] {
+        let shown = stdout.contains(&there_only.display().to_string());
+        assert_eq!(shown, cfg!(windows), "{stdout}");
+    }
     assert!(p.home().is_dir() && old.is_dir());
 
     // The wrong word, or no word: nothing is removed.
@@ -383,7 +420,9 @@ fn uninstall_lists_first_and_removes_everything_only_after_a_typed_word() {
         "secrets kept: {stdout}"
     );
     assert!(!p.data().join("config.toml").exists() && !p.data().join("memory.redb").exists());
-    assert!(!p.home().join("bin").exists() && !old.join("models").exists());
+    assert!(!p.home().join("bin").exists());
+    // A folder of that name elsewhere than on Windows is not memb's.
+    assert_eq!(old.join("models").exists(), !cfg!(windows));
     let env_left = std::fs::read_to_string(p.fake_env()).unwrap();
     assert!(
         !env_left.contains("MEMB_DATA_DIR"),
@@ -405,10 +444,8 @@ fn uninstall_lists_first_and_removes_everything_only_after_a_typed_word() {
         "DELETE\nDELETE-SECRETS\n",
     );
     assert_eq!(all.status.code(), Some(0), "{:?}", text(&all));
-    assert!(
-        !p.home().exists() && !old.exists(),
-        "nothing of memb is left"
-    );
+    assert!(!p.home().exists(), "nothing of memb is left");
+    assert_eq!(old.exists(), !cfg!(windows));
     let env_left = std::fs::read_to_string(p.fake_env()).unwrap();
     assert!(
         !env_left.contains("MEMB_SCROLL_CAPTURE")
@@ -430,7 +467,7 @@ fn a_custom_data_folder_is_reported_not_removed() {
     let out = command
         .args(["uninstall"])
         .env("MEMB_DATA_DIR", &custom)
-        .env("USERPROFILE", p.profile())
+        .env(PROFILE_VAR, p.profile())
         .env("LOCALAPPDATA", p.local())
         .env("MEMB_FAKE_USER_ENV", p.fake_env())
         .env("MEMB_NO_TASK_SETUP", "1")
@@ -448,8 +485,15 @@ fn a_custom_data_folder_is_reported_not_removed() {
 // ---------------------------------------------------------------------------------------------
 // Safety of `memb uninstall` (kb-qa rejection of T056): each test is one defect, temp profiles only.
 
-#[cfg(windows)]
 fn junction(link: &Path, target: &Path) {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    windows_junction(link, target);
+}
+
+#[cfg(windows)]
+fn windows_junction(link: &Path, target: &Path) {
     let status = Command::new("cmd")
         .args(["/C", "mklink", "/J"])
         .arg(link)
@@ -476,7 +520,6 @@ fn victim(p: &Profile) -> PathBuf {
     v
 }
 
-#[cfg(windows)]
 #[test]
 fn uninstall_never_follows_a_junction_even_when_it_runs_from_inside_the_folder() {
     for from_inside in [false, true] {
@@ -488,7 +531,7 @@ fn uninstall_never_follows_a_junction_even_when_it_runs_from_inside_the_folder()
         junction(&p.data(), &v);
         std::fs::create_dir_all(p.home().join("bin")).unwrap();
         let exe = if from_inside {
-            let copy = p.home().join("bin").join("memb.exe");
+            let copy = p.home().join("bin").join(EXE);
             std::fs::copy(env!("CARGO_BIN_EXE_memb"), &copy).unwrap();
             Some(copy)
         } else {
@@ -530,7 +573,6 @@ fn uninstall_never_follows_a_junction_even_when_it_runs_from_inside_the_folder()
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn a_junction_as_the_memb_folder_itself_is_removed_as_a_link() {
     let p = Profile::new("junc_home", false);
@@ -565,10 +607,13 @@ fn uninstall_refuses_empty_or_relative_profile_variables() {
     for envs in [
         vec![("LOCALAPPDATA", "")],
         vec![("LOCALAPPDATA", "memberBerries_rel")],
-        vec![("USERPROFILE", "")],
-        vec![("USERPROFILE", "profile_rel")],
-        vec![("LOCALAPPDATA", ""), ("USERPROFILE", "")],
+        vec![(PROFILE_VAR, "")],
+        vec![(PROFILE_VAR, "profile_rel")],
+        vec![("LOCALAPPDATA", ""), (PROFILE_VAR, "")],
     ] {
+        if !cfg!(windows) && !envs.iter().any(|(k, _)| *k == PROFILE_VAR) {
+            continue; // means nothing there
+        }
         for args in [vec!["uninstall"], vec!["uninstall", "--yes"]] {
             let out = p.run_with(&args, "DELETE\nDELETE-SECRETS\n", &envs, Some(&cwd), None);
             assert_eq!(
@@ -593,6 +638,24 @@ fn uninstall_refuses_empty_or_relative_profile_variables() {
 
 #[test]
 fn uninstall_refuses_the_profile_the_current_folder_and_their_ancestors() {
+    if cfg!(windows) {
+        uninstall_refuses_a_legacy_folder_around_the_profile();
+    }
+    // A normal profile, but the current folder is inside the memb folder (or is the old folder).
+    let q = Profile::new("danger2", false);
+    assert_eq!(q.run(&["doctor"], "").status.code(), Some(0));
+    for cwd in [q.data(), q.home()] {
+        let out = q.run_with(&["uninstall", "--yes"], "DELETE\n", &[], Some(&cwd), None);
+        assert_eq!(out.status.code(), Some(1), "{:?}", text(&out));
+        assert!(text(&out).1.contains("current folder"), "{}", text(&out).1);
+        assert!(
+            q.data().join("config.toml").is_file(),
+            "nothing was removed"
+        );
+    }
+}
+
+fn uninstall_refuses_a_legacy_folder_around_the_profile() {
     // The legacy folder is <LOCALAPPDATA>\memberBerries. Point it at the profile folder itself...
     let p = Profile::new("danger", false);
     let outer = p.root.join("outer");
@@ -604,7 +667,7 @@ fn uninstall_refuses_the_profile_the_current_folder_and_their_ancestors() {
         "DELETE\n",
         &[
             ("LOCALAPPDATA", outer.to_str().unwrap()),
-            ("USERPROFILE", profile_is_target.to_str().unwrap()),
+            (PROFILE_VAR, profile_is_target.to_str().unwrap()),
         ],
         Some(&p.root),
         None,
@@ -620,7 +683,7 @@ fn uninstall_refuses_the_profile_the_current_folder_and_their_ancestors() {
         "DELETE\n",
         &[
             ("LOCALAPPDATA", outer.to_str().unwrap()),
-            ("USERPROFILE", inner_profile.to_str().unwrap()),
+            (PROFILE_VAR, inner_profile.to_str().unwrap()),
         ],
         Some(&p.root),
         None,
@@ -632,19 +695,6 @@ fn uninstall_refuses_the_profile_the_current_folder_and_their_ancestors() {
         text(&out).1
     );
     assert!(profile_is_target.join("keep.txt").is_file());
-
-    // A normal profile, but the current folder is inside the memb folder (or is the old folder).
-    let q = Profile::new("danger2", false);
-    assert_eq!(q.run(&["doctor"], "").status.code(), Some(0));
-    for cwd in [q.data(), q.home()] {
-        let out = q.run_with(&["uninstall", "--yes"], "DELETE\n", &[], Some(&cwd), None);
-        assert_eq!(out.status.code(), Some(1), "{:?}", text(&out));
-        assert!(text(&out).1.contains("current folder"), "{}", text(&out).1);
-        assert!(
-            q.data().join("config.toml").is_file(),
-            "nothing was removed"
-        );
-    }
 }
 
 #[test]
@@ -796,7 +846,7 @@ fn h4_a_data_dir_with_dotdot_that_leaves_memb_folders_is_not_removed_and_one_tha
     let work = p.profile().join("Documents").join("Work");
     data_folder(&work);
     // <profile>\.memberBerries\..\Documents\Work: lexically "inside" the memb folder, really not.
-    let escaping = format!("{}\\..\\Documents\\Work", p.home().display());
+    let escaping = format!("{}{SEP}..{SEP}Documents{SEP}Work", p.home().display());
     std::fs::write(
         p.fake_env(),
         format!("MEMB_DATA_DIR={escaping}\nUNRELATED=keep\n"),
@@ -827,8 +877,12 @@ fn h4_a_data_dir_with_dotdot_that_leaves_memb_folders_is_not_removed_and_one_tha
     // Mixed case, a trailing separator and a `..` that stays inside the memb folder: removed with it.
     let q = Profile::new("dotdot_in", false);
     assert_eq!(q.run(&["doctor"], "").status.code(), Some(0));
-    let upper = q.profile().display().to_string().to_uppercase();
-    let inside = format!("{upper}\\.MEMBERBERRIES\\data\\..\\DATA\\");
+    let inside = if cfg!(windows) {
+        let upper = q.profile().display().to_string().to_uppercase();
+        format!("{upper}\\.MEMBERBERRIES\\data\\..\\DATA\\")
+    } else {
+        format!("{}/data/../data/", q.home().display())
+    };
     std::fs::write(
         q.fake_env(),
         format!("MEMB_DATA_DIR={inside}\nUNRELATED=keep\n"),
@@ -849,23 +903,22 @@ fn h4_dotdot_in_the_profile_variables_is_refused() {
     let p = Profile::new("dotdot_env", false);
     let cwd = p.root.join("cwd");
     std::fs::create_dir_all(&cwd).unwrap();
-    let profile = format!("{}\\..\\profile", p.profile().display());
+    let profile = format!("{}{SEP}..{SEP}profile", p.profile().display());
     let out = p.run_with(
         &["uninstall", "--yes"],
         "DELETE\n",
-        &[("USERPROFILE", &profile)],
+        &[(PROFILE_VAR, &profile)],
         Some(&cwd),
         None,
     );
     assert_eq!(out.status.code(), Some(1), "{:?}", text(&out));
     assert!(
-        text(&out).1.contains("USERPROFILE") && text(&out).1.contains(".."),
+        text(&out).1.contains(PROFILE_VAR) && text(&out).1.contains(".."),
         "{}",
         text(&out).1
     );
 }
 
-#[cfg(windows)]
 #[test]
 fn h5_a_custom_data_folder_that_is_a_junction_or_behind_one_is_never_written_through() {
     let p = Profile::new("junc_custom", false);
@@ -946,7 +999,7 @@ fn h5_a_custom_data_folder_that_is_a_junction_or_behind_one_is_never_written_thr
     // so memb acts on exactly that folder and never on the junction's target.
     let plain = p.root.join("plain");
     data_folder(&plain);
-    let sneaky = format!("{}\\..\\plain", link.display());
+    let sneaky = format!("{}{SEP}..{SEP}plain", link.display());
     let env = [("MEMB_DATA_DIR", sneaky.as_str())];
     let out = p.run_with(
         &["uninstall", "--yes", "--data-dir-too"],
@@ -962,10 +1015,15 @@ fn h5_a_custom_data_folder_that_is_a_junction_or_behind_one_is_never_written_thr
 
     // (4) The same folder reached by a plain path (trailing slash, mixed case, `.` and `..`
     // that stay in plain folders) is a normal custom folder: only memb's files go.
-    let direct = format!(
-        "{}\\.\\x\\..\\\\",
-        plain.display().to_string().to_uppercase()
-    );
+    let direct = if cfg!(windows) {
+        format!(
+            "{}\\.\\x\\..\\\\",
+            plain.display().to_string().to_uppercase()
+        )
+    } else {
+        std::fs::create_dir(plain.join("x")).unwrap();
+        format!("{}/./x/..//", plain.display())
+    };
     let env = [("MEMB_DATA_DIR", direct.as_str())];
     let out = p.run_with(
         &["uninstall", "--yes", "--data-dir-too"],
@@ -982,7 +1040,27 @@ fn h5_a_custom_data_folder_that_is_a_junction_or_behind_one_is_never_written_thr
     );
 }
 
-#[cfg(windows)]
+/// Off Windows `link/../plain` is the `plain` beside what the link points to, and that is where memb
+/// keeps its data then. The `plain` beside the link only looks like it and loses nothing.
+#[cfg(unix)]
+#[test]
+fn a_dotdot_behind_a_link_never_leads_to_the_folder_beside_the_link() {
+    let p = Profile::new("dotdot_link", false);
+    let real = p.root.join("elsewhere").join("target");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = p.root.join("link");
+    junction(&link, &real);
+    let (beside, used) = (p.root.join("plain"), p.root.join("elsewhere/plain"));
+    data_folder(&beside);
+    data_folder(&used);
+    let env = [("MEMB_DATA_DIR", &*format!("{}/../plain", link.display()))];
+    let args = ["uninstall", "--yes", "--data-dir-too"];
+    let out = p.run_with(&args, "DELETE\n", &env, Some(&p.root), None);
+    assert_eq!(out.status.code(), Some(1), "{:?}", text(&out));
+    assert!(text(&out).1.contains("behind a link"), "{:?}", text(&out));
+    assert!(intact(&beside) && intact(&used));
+}
+
 #[test]
 fn h5_a_junction_between_the_memb_folder_and_what_is_deleted_inside_it_is_removed_as_a_link() {
     // home\data\models is a junction to a folder outside; home\bin is a plain folder holding a
@@ -1013,7 +1091,7 @@ fn the_folder_holding_the_program_is_removed_a_few_seconds_after_it_exits_even_w
     assert_eq!(p.run(&["doctor"], "").status.code(), Some(0));
     let bin = p.home().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let copy = bin.join("memb.exe");
+    let copy = bin.join(EXE);
     std::fs::copy(env!("CARGO_BIN_EXE_memb"), &copy).unwrap();
     let out = p.run_with(
         &["uninstall", "--yes"],
@@ -1279,7 +1357,7 @@ fn a_foreign_task_with_a_memb_like_name_survives_uninstall_and_setup() {
         text(&first)
     );
     assert!(
-        !p.home().join("bin").join("memb.exe").exists(),
+        !p.home().join("bin").join(EXE).exists(),
         "nothing was copied for a refused name"
     );
     let xml_after = Command::new("schtasks")
@@ -1298,9 +1376,6 @@ fn a_foreign_task_with_a_memb_like_name_survives_uninstall_and_setup() {
 #[test]
 #[ignore = "registers a throwaway scheduled task"]
 fn first_run_registers_the_task_and_uninstall_removes_it() {
-    if !cfg!(windows) {
-        return;
-    }
     let p = Profile::new("task", true);
     assert!(!task_exists(&p.task));
     let out = p.run(&["doctor"], "");
@@ -1312,7 +1387,7 @@ fn first_run_registers_the_task_and_uninstall_removes_it() {
     );
     assert!(task_exists(&p.task), "the throwaway task is registered");
     assert!(
-        p.home().join("bin").join("memb.exe").is_file(),
+        p.home().join("bin").join(EXE).is_file(),
         "the stable copy was installed under the fake profile"
     );
     assert!(
@@ -1426,7 +1501,7 @@ fn an_identical_stable_program_is_left_alone_and_a_different_one_is_replaced() {
     let p = Profile::new("identical", false);
     let bin = p.root.join("stablebin");
     let envs = [("MEMB_BIN_DIR", bin.to_str().unwrap())];
-    let name = if cfg!(windows) { "memb.exe" } else { "memb" };
+    let name = EXE;
     let dest = bin.join(name);
     let first = p.run_with(&["daemon", "install-exe"], "", &envs, None, None);
     assert_eq!(first.status.code(), Some(0), "{:?}", text(&first));
@@ -1489,9 +1564,6 @@ fn an_identical_stable_program_is_left_alone_and_a_different_one_is_replaced() {
 #[test]
 #[ignore = "touches the Task Scheduler with a throwaway name"]
 fn an_existing_install_gets_no_task_and_no_copy_even_with_the_scheduler_on() {
-    if !cfg!(windows) {
-        return;
-    }
     let p = Profile::new("existtask", true);
     std::fs::create_dir_all(p.data()).unwrap();
     std::fs::write(
@@ -1645,7 +1717,7 @@ fn four_parallel_installs_of_the_stable_program_leave_one_identical_copy() {
         let p = Profile::new(&format!("parinstall{round}"), false);
         let bin = p.root.join("stablebin");
         let envs = [("MEMB_BIN_DIR", bin.to_str().unwrap())];
-        let name = if cfg!(windows) { "memb.exe" } else { "memb" };
+        let name = EXE;
         let codes: Vec<(Option<i32>, String)> = std::thread::scope(|s| {
             let handles: Vec<_> = (0..4)
                 .map(|_| {
@@ -1683,9 +1755,6 @@ fn four_parallel_installs_of_the_stable_program_leave_one_identical_copy() {
 #[test]
 #[ignore = "touches the Task Scheduler with a throwaway name"]
 fn four_parallel_first_runs_register_one_task_and_copy_one_program() {
-    if !cfg!(windows) {
-        return;
-    }
     let p = Profile::new("parsched", true);
     assert!(!task_exists(&p.task));
     let outputs: Vec<(Option<i32>, String)> = std::thread::scope(|s| {
@@ -1717,11 +1786,11 @@ fn four_parallel_first_runs_register_one_task_and_copy_one_program() {
         .collect();
     assert_eq!(
         names,
-        vec!["memb.exe".to_string()],
+        vec![EXE.to_string()],
         "one program and no temporary file: {names:?}"
     );
     assert_eq!(
-        std::fs::read(p.home().join("bin").join("memb.exe")).unwrap(),
+        std::fs::read(p.home().join("bin").join(EXE)).unwrap(),
         std::fs::read(env!("CARGO_BIN_EXE_memb")).unwrap()
     );
 }
@@ -1794,7 +1863,6 @@ fn a_lock_that_is_a_folder_is_reported_loudly_and_left_alone() {
 /// T059 / kb-qa F2: look-alike names in the stable program folder: a folder, junctions and names
 /// that are not exactly `<name>.old.<digits>` are never walked into, followed or removed; only an
 /// ordinary leftover file with an exact name goes; the install still works.
-#[cfg(windows)]
 #[test]
 fn look_alike_folders_and_links_in_the_program_folder_are_never_touched() {
     let p = Profile::new("binlookalike", false);
@@ -1804,21 +1872,21 @@ fn look_alike_folders_and_links_in_the_program_folder_are_never_touched() {
     let v2 = p.root.join("victim2");
     std::fs::create_dir_all(v2.join("deep")).unwrap();
     std::fs::write(v2.join("deep").join("other2.txt"), "must survive too").unwrap();
-    std::fs::create_dir_all(bin.join("memb.exe.old.123")).unwrap();
-    std::fs::write(bin.join("memb.exe.old.123").join("inner.txt"), "keep").unwrap();
-    junction(&bin.join("memb.exe.old.456"), &v1);
-    junction(&bin.join("memb.exe.new.789"), &v2);
-    std::fs::write(bin.join("memb.exe.old.55"), "an old copy").unwrap();
+    std::fs::create_dir_all(bin.join(format!("{EXE}.old.123"))).unwrap();
+    std::fs::write(bin.join(format!("{EXE}.old.123")).join("inner.txt"), "keep").unwrap();
+    junction(&bin.join(format!("{EXE}.old.456")), &v1);
+    junction(&bin.join(format!("{EXE}.new.789")), &v2);
+    std::fs::write(bin.join(format!("{EXE}.old.55")), "an old copy").unwrap();
     std::fs::write(
-        bin.join("memb.exe.new.66"),
+        bin.join(format!("{EXE}.new.66")),
         "a copy another process may be making",
     )
     .unwrap();
     for keep in [
-        "memb.exe.old.abc",
-        "memb.exe.oldx.1",
-        "memb.exe.old.",
-        "memb.exe.old.7.bak",
+        &format!("{EXE}.old.abc"),
+        &format!("{EXE}.oldx.1"),
+        &format!("{EXE}.old."),
+        &format!("{EXE}.old.7.bak"),
     ] {
         std::fs::write(bin.join(keep), "not ours").unwrap();
     }
@@ -1840,27 +1908,29 @@ fn look_alike_folders_and_links_in_the_program_folder_are_never_touched() {
         "the second junction target is untouched"
     );
     assert!(
-        bin.join("memb.exe.old.123").join("inner.txt").is_file(),
+        bin.join(format!("{EXE}.old.123"))
+            .join("inner.txt")
+            .is_file(),
         "a look-alike folder is not walked into or removed"
     );
     assert!(
-        std::fs::symlink_metadata(bin.join("memb.exe.old.456")).is_ok()
-            && std::fs::symlink_metadata(bin.join("memb.exe.new.789")).is_ok(),
+        std::fs::symlink_metadata(bin.join(format!("{EXE}.old.456"))).is_ok()
+            && std::fs::symlink_metadata(bin.join(format!("{EXE}.new.789"))).is_ok(),
         "look-alike links are left as they are"
     );
     assert!(
-        !bin.join("memb.exe.old.55").exists(),
+        !bin.join(format!("{EXE}.old.55")).exists(),
         "an ordinary leftover with an exact name is removed"
     );
     assert!(
-        bin.join("memb.exe.new.66").exists(),
+        bin.join(format!("{EXE}.new.66")).exists(),
         "a fresh half-copy may belong to another process: kept"
     );
     for keep in [
-        "memb.exe.old.abc",
-        "memb.exe.oldx.1",
-        "memb.exe.old.",
-        "memb.exe.old.7.bak",
+        &format!("{EXE}.old.abc"),
+        &format!("{EXE}.oldx.1"),
+        &format!("{EXE}.old."),
+        &format!("{EXE}.old.7.bak"),
     ] {
         assert!(
             bin.join(keep).exists(),
@@ -1868,24 +1938,23 @@ fn look_alike_folders_and_links_in_the_program_folder_are_never_touched() {
         );
     }
     assert_eq!(
-        std::fs::read(bin.join("memb.exe")).unwrap(),
+        std::fs::read(bin.join(EXE)).unwrap(),
         std::fs::read(env!("CARGO_BIN_EXE_memb")).unwrap()
     );
     // Take the junctions away as links (the targets are not touched) before the profile is removed.
-    for link in ["memb.exe.old.456", "memb.exe.new.789"] {
+    for link in [&format!("{EXE}.old.456"), &format!("{EXE}.new.789")] {
         let _ = std::fs::remove_dir(bin.join(link));
     }
 }
 
 /// T059 / kb-qa F2: a program folder that is a link, or that lies behind one, is refused and
 /// nothing is created or written through the link.
-#[cfg(windows)]
 #[test]
 fn a_program_folder_that_is_a_link_or_behind_one_is_refused() {
     let p = Profile::new("binlink", false);
     let v = victim(&p);
     let before = snapshot(&v);
-    let name = "memb.exe";
+    let name = EXE;
     let link_bin = p.root.join("linkbin");
     junction(&link_bin, &v);
     let out = p.run_with(

@@ -504,7 +504,7 @@ fn parse_vector(cell: &serde_json::Value) -> Result<Vec<f32>, String> {
     Ok(v)
 }
 
-/// Runs Windows' curl.exe with a one-off config file (so the token never appears on a
+/// Runs the system's curl with a one-off config file (so the token never appears on a
 /// command line) and returns the HTTP status and body.
 fn curl(
     url: &str,
@@ -514,22 +514,20 @@ fn curl(
     loopback: bool,
 ) -> Result<(u16, String), String> {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let root = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let curl_exe = root.join("System32").join("curl.exe");
-    if !curl_exe.is_file() {
-        return Err(format!(
-            "Windows' curl.exe was not found at {}",
-            curl_exe.display()
-        ));
-    }
+    let curl_exe = memb_win::system_curl()?;
     let dir = std::env::temp_dir().join(format!(
         "memb-sf-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create a temporary folder: {e}"))?;
+    // The token goes in here. The temp folder may be shared, so a folder that somebody else already
+    // made under this name is refused, and nobody else can enter ours.
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(&dir)
+        .map_err(|e| format!("cannot create a temporary folder: {e}"))?;
     let result = (|| {
         let escape = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
         let mut config = format!(
@@ -556,7 +554,7 @@ fn curl(
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
             .output()
-            .map_err(|e| format!("could not start curl.exe: {e}"))?;
+            .map_err(|e| format!("could not start curl: {e}"))?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let (body, code) = text.rsplit_once('\n').ok_or_else(|| {
             let err = String::from_utf8_lossy(&out.stderr);

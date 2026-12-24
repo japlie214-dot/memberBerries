@@ -1,6 +1,6 @@
 # Install and verify
 
-Windows x64 is the first target. The archives contain the same executable. Claude Cowork only needs `memb.plugin`. Use one Windows account and keep all clients on the same data directory; otherwise they cannot share nodes. No archive installs an API client. **The first time memb runs with its own data folder it sets itself up** (since 0.21.0): it creates `%USERPROFILE%\.memberBerries\data`, writes a commented `config.toml`, copies itself to `%USERPROFILE%\.memberBerries\bin`, registers the `MemberBerriesDaemon` task (a console window is that daemon's log; keep it open) and prints one notice saying what is on. Chat capture through the hooks is on, and daily curation is on when `agy` or `codex` is found (conversation text is sent to that model; every proposal waits for your approval); see [Hooks](Hooks.md) and [Operations](Operations.md). The embedding model (207 MB) is downloaded by the daemon's first routine, or now with `memb setup model`. A [configuration file](Configuration.md) changes any setting. Keep the executable in a stable directory; do not run it directly from the ZIP viewer.
+Windows x64 is the first target; [Linux](#linux) has its own section. The archives contain the same executable. Claude Cowork only needs `memb.plugin`. Use one Windows account and keep all clients on the same data directory; otherwise they cannot share nodes. No archive installs an API client. **The first time memb runs with its own data folder it sets itself up** (since 0.21.0): it creates `%USERPROFILE%\.memberBerries\data`, writes a commented `config.toml`, copies itself to `%USERPROFILE%\.memberBerries\bin`, registers the `MemberBerriesDaemon` task (a console window is that daemon's log; keep it open) and prints one notice saying what is on. Chat capture through the hooks is on, and daily curation is on when `agy` or `codex` is found (conversation text is sent to that model; every proposal waits for your approval); see [Hooks](Hooks.md) and [Operations](Operations.md). The embedding model (207 MB) is downloaded by the daemon's first routine, or now with `memb setup model`. A [configuration file](Configuration.md) changes any setting. Keep the executable in a stable directory; do not run it directly from the ZIP viewer.
 
 | Client | Package | Setup |
 |---|---|---|
@@ -70,6 +70,32 @@ Rehearsed with real older builds (`scripts/pocket-compat-rehearsal.py`, and the 
 3. In the second host, search for `orchard`. Confirm that the exact same ID and description are returned, including after a host restart.
 4. Retract the node after checking its ID and confirming. In either host, inspect the ID again; its status should be `retracted`. Retraction is a soft delete, not physical erasure.
 5. If no tools appear, verify the path, `memb.exe --version`, startup environment and workspace trust; if results are empty, compare `MEMB_DATA_DIR` in both hosts. Do not enable unauthenticated HTTP to troubleshoot.
+
+## Linux
+
+For x86-64 with glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40), and `curl`. The plugin `memb-linux` in the marketplace is the Claude Code plugin with the Linux program; inside Claude Code its name is `memb`. There is no Linux package for Codex or Antigravity yet; both can start `~/.memberBerries/bin/memb mcp` as a stdio server.
+
+To build and install it from a checkout:
+
+```bash
+cargo build --release --locked
+python3 scripts/package.py
+claude plugin marketplace add ./dist/linux-marketplace
+claude plugin install memb-linux@memberberries-local
+```
+
+`python3 scripts/smoke-packages.py` checks the package. What this wiki says about Windows holds with these differences:
+
+| Windows | Linux |
+|---|---|
+| `%USERPROFILE%\.memberBerries\data` and `\bin` | `~/.memberBerries/data` and `/bin`; new files are readable by you only |
+| the old `%LOCALAPPDATA%\memberBerries` folder, `memb setup migrate` | none |
+| the `MemberBerriesDaemon` scheduled task and its console window | the systemd user service of that name; `systemctl --user status MemberBerriesDaemon`, log: `journalctl --user -u MemberBerriesDaemon` |
+| 2 GiB cap on the daemon and the MCP server | 2 GiB cap on the daemon service; the MCP server has only its memory governor |
+| named pipe of the embedding service | a socket in `/run/user/<uid>`, else in `/tmp/memb-<uid>` |
+| `%VAR%` in `config.toml` | the same spelling, for example `%HOME%/vault` |
+
+The service keeps the `PATH` that memb was set up with, so that the daemon finds `agy`, `codex` or `opencode`. After installing one of them somewhere new, run `memb setup task` again.
 
 ## Cloud embeddings (Snowflake AI_EMBED)
 

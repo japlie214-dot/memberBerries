@@ -124,6 +124,7 @@ impl Env {
         c.env_clear()
             .envs(std::env::vars().filter(|(k, _)| !k.starts_with("MEMB_")))
             .env("USERPROFILE", &self.root)
+            .env("HOME", &self.root)
             .env("LOCALAPPDATA", self.root.join("local"))
             .env("MEMB_DATA_DIR", &self.data)
             .env(

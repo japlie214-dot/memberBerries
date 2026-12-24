@@ -1,5 +1,5 @@
 //! The shared embedding service: one resident model that every memb process (each host's
-//! MCP server, every hook) asks for vectors over a per-user named pipe.
+//! MCP server, every hook) asks for vectors over a per-user named pipe (a Unix socket on Linux).
 //!
 //! Frames are a 4-byte little-endian length followed by JSON. The pipe is local and limited
 //! to the current user (see `memb_win::pipe`); there is no network port. This module holds
@@ -26,13 +26,13 @@ pub enum Request {
 }
 
 /// The pipe name for one data directory: one service per data directory (and so per user),
-/// whatever the path's case or separators.
+/// on Windows whatever the path's case or separators.
 pub fn pipe_name(data_root: &std::path::Path) -> String {
     use sha2::{Digest, Sha256};
-    let key = data_root
-        .to_string_lossy()
-        .to_lowercase()
-        .replace('/', "\\");
+    let mut key = data_root.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        key = key.to_lowercase().replace('/', "\\");
+    }
     let hash = Sha256::digest(key.as_bytes());
     format!(
         "memb-embed-v1-{}",
@@ -114,7 +114,6 @@ impl std::fmt::Display for CallError {
 
 /// One request and its answer, with a deadline. A service that stops answering costs the
 /// caller `timeout`, never more (the stuck attempt is abandoned on its own thread).
-#[cfg(windows)]
 pub fn call(name: &str, request: &Request, timeout: Duration) -> Result<Response, CallError> {
     let payload = serde_json::to_vec(request).map_err(|e| CallError::Failed(e.to_string()))?;
     let name = name.to_owned();
@@ -161,7 +160,6 @@ pub fn call(name: &str, request: &Request, timeout: Duration) -> Result<Response
 /// Answers requests on the named pipe until nothing has asked for `idle` (and no request is
 /// running); then it returns, so the caller can exit and give all its memory back.
 /// `handler` is called on its own thread for every request.
-#[cfg(windows)]
 pub fn serve(
     name: &str,
     handler: Arc<dyn Fn(Request) -> Response + Send + Sync>,
@@ -216,7 +214,7 @@ pub fn serve(
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -267,11 +265,11 @@ mod tests {
             r"C:\Users\Me\AppData\Local\memberBerries",
         ));
         assert_eq!(
-            a,
-            pipe_name(std::path::Path::new(
+            a == pipe_name(std::path::Path::new(
                 "c:/users/me/appdata/local/memberberries"
             )),
-            "case and separators do not matter"
+            cfg!(windows),
+            "case and separators matter only where they make another folder"
         );
         assert_ne!(
             a,

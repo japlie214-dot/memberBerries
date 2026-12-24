@@ -282,7 +282,6 @@ impl Backend {
         // running after it exits (`start /B`) is stopped too. The process starts suspended
         // and joins the job before it runs, so nothing it starts can escape. Best effort:
         // without a job the process-tree stop below still applies.
-        #[cfg(windows)]
         let (mut child, mut job) = match memb_win::KillOnCloseJob::new() {
             Ok(j) => {
                 let (child, assigned) = j
@@ -297,10 +296,6 @@ impl Backend {
                 None,
             ),
         };
-        #[cfg(not(windows))]
-        let mut child = command
-            .spawn()
-            .map_err(|_| "could not start the curation command".to_string())?;
         // stderr is drained (a full pipe would stall the command) and its first bytes kept,
         // only to recognise a quota message.
         let stderr_text = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
@@ -398,7 +393,6 @@ impl Backend {
             if timed_out || overflow() || early_error {
                 // Out of time, or too much output: stop the command and everything it
                 // started (a wrapper such as `cmd /C` runs the real program as a child).
-                #[cfg(windows)]
                 if let Some(j) = &job {
                     j.terminate();
                 }
@@ -413,7 +407,6 @@ impl Backend {
         drop(writer);
         // The command has exited: close the job now so anything it left running dies and
         // releases the output pipe.
-        #[cfg(windows)]
         drop(job.take());
         if status.is_some() {
             while !reader.is_finished() && !overflow() {
@@ -1781,5 +1774,96 @@ mod tests {
         )
         .unwrap();
         assert!(flood.run("").unwrap_err().contains("too much output"));
+    }
+
+    /// The Unix twins of the two Windows tests above, with shell scripts for `cmd` lines.
+    #[cfg(unix)]
+    mod unix {
+        use super::*;
+
+        fn script(name: &str, body: &str) -> Backend {
+            let path =
+                std::env::temp_dir().join(format!("memb-oc-{}-{name}.sh", std::process::id()));
+            std::fs::write(&path, body).unwrap();
+            Backend::from_command(&format!("sh {}", path.display())).unwrap()
+        }
+
+        #[test]
+        fn the_command_gets_stdin_and_memb_internal_and_cannot_flood_or_hang() {
+            let echo = Backend::from_command("cat").unwrap();
+            assert_eq!(echo.run("hello\nworld\n").unwrap(), "hello\nworld\n");
+            assert_eq!(
+                script("env", "echo $MEMB_INTERNAL").run("").unwrap().trim(),
+                "1"
+            );
+            let sandbox = std::env::temp_dir().canonicalize().unwrap();
+            let shown = Backend::from_command("pwd")
+                .unwrap()
+                .with_cwd(sandbox.clone());
+            assert_eq!(shown.run("").unwrap().trim(), sandbox.to_str().unwrap());
+            assert!(script("fail", "exit 3")
+                .run("")
+                .unwrap_err()
+                .contains("exit 3"));
+            assert!(Backend::from_command("memb-no-such-program-xyz")
+                .unwrap()
+                .run("")
+                .is_err());
+            // The limit stops the command and what a wrapper started; the output pipe is let go.
+            for (name, body) in [
+                ("slow", "exec sleep 30"),
+                ("wrapped", "sleep 30; echo late"),
+            ] {
+                let started = Instant::now();
+                let slow = script(name, body).with_timeout(Duration::from_millis(600));
+                assert!(slow.run("").unwrap_err().contains("timed out"));
+                assert!(started.elapsed() < Duration::from_secs(8), "{name}");
+            }
+            let flood = script("flood", "yes 0123456789012345678901234567890123456789");
+            assert!(flood.run("").unwrap_err().contains("too much output"));
+        }
+
+        #[test]
+        fn a_program_the_command_leaves_running_is_stopped_with_it() {
+            let left = script("left", "sleep 37 & echo $!").with_timeout(Duration::from_secs(20));
+            let started = Instant::now();
+            let pid = left.run("").unwrap().trim().to_owned();
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(300));
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+            assert!(stat.map_or(true, |s| s.contains(") Z ")), "still running");
+        }
+
+        #[test]
+        fn an_opencode_run_is_isolated_read_and_stopped_early_on_a_quota_error() {
+            let home = std::env::temp_dir().join(format!("memb-oc-home-{}", std::process::id()));
+            let ok = script(
+                "ok",
+                r#"echo '{"type":"text","sessionID":"ses_t1","part":{"text":"HELLO '$OPENCODE_DISABLE_CLAUDE_CODE$OPENCODE_DISABLE_PROJECT_CONFIG$OPENCODE_DISABLE_EXTERNAL_SKILLS' '$HOME'"}}'"#,
+            )
+            .with_opencode(home.clone());
+            let (reply, info) = ok.run_with_info("p");
+            assert_eq!(
+                reply.unwrap().trim(),
+                format!("HELLO 111 {}", home.display())
+            );
+            assert_eq!(info.transcript.as_deref(), Some("opencode export ses_t1"));
+            for (name, said, quota) in [
+                ("hang", "Free usage limit reached. subscribe", true),
+                ("other", "model not found", false),
+            ] {
+                let body = format!(
+                    "echo 'level=ERROR message=\"stream error\" error.error=\"{said}\"' 1>&2\nsleep 30"
+                );
+                let run = script(name, &body)
+                    .with_opencode(home.clone())
+                    .with_timeout(Duration::from_secs(25));
+                let started = Instant::now();
+                let e = run.run_classified("p").unwrap_err();
+                assert_eq!(matches!(e, RunError::Quota(_)), quota, "{e:?}");
+                assert!(started.elapsed() < Duration::from_secs(12));
+            }
+            let _ = std::fs::remove_dir_all(&home);
+        }
     }
 }

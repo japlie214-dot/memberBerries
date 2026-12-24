@@ -1,6 +1,5 @@
 //! `memb curate` and `memb proposals` through the real binary, with a fake command-line
-//! model (`cmd /C type reply.json`) standing in for `codex exec`. Windows only, like memb.
-#![cfg(windows)]
+//! model (`cmd /C type reply.json`) standing in for `codex exec`.
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -9,6 +8,17 @@ use memb_core::{Draft, Form};
 use memb_scroll::{Role, ScrollLimits};
 use memb_store::Store;
 use serde_json::{json, Value};
+
+const ANSWERS: &str = if cfg!(windows) {
+    "cmd /C type reply.json"
+} else {
+    "cat reply.json"
+};
+const FAILS: &str = if cfg!(windows) {
+    "cmd /C exit 3"
+} else {
+    "awk BEGIN{exit(3)}"
+};
 
 const CHUNK: &str = "chk_sess1_0000";
 
@@ -21,7 +31,7 @@ impl Dir {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             root.join("config.toml"),
-            format!("[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"cmd /C type reply.json\"\n{extra_config}"),
+            format!("[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"{ANSWERS}\"\n{extra_config}"),
         )
         .unwrap();
         Self(root)
@@ -199,7 +209,8 @@ fn curation_end_to_end_makes_pending_proposals_and_applies_only_on_confirmation(
     assert_eq!(chunk[0].explicit_signal, Some(false));
     let stderr = text(&out.stderr);
     assert!(
-        stderr.contains("sending 1 chunk(s)") && stderr.contains("`cmd`"),
+        stderr.contains("sending 1 chunk(s)")
+            && stderr.contains(if cfg!(windows) { "`cmd`" } else { "`cat`" }),
         "{stderr}"
     );
     assert_eq!(
@@ -322,7 +333,13 @@ fn a_failing_or_unusable_command_changes_nothing_and_keeps_the_evidence() {
     // A command that fails, and a program that does not exist.
     let dir = Dir::new("exit", "");
     dir.seed();
-    std::fs::write(dir.0.join("config.toml"), "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"cmd /C exit 3\"\n").unwrap();
+    std::fs::write(
+        dir.0.join("config.toml"),
+        format!(
+            "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"{FAILS}\"\n"
+        ),
+    )
+    .unwrap();
     let out = dir.run(&["curate"], "");
     assert_eq!(out.status.code(), Some(1));
     assert!(
@@ -339,7 +356,7 @@ fn a_failing_or_unusable_command_changes_nothing_and_keeps_the_evidence() {
         text(&out.stderr)
     );
     // The evidence is still there for the next attempt.
-    std::fs::write(dir.0.join("config.toml"), "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"cmd /C type reply.json\"\n").unwrap();
+    std::fs::write(dir.0.join("config.toml"), format!("[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"{ANSWERS}\"\n")).unwrap();
     dir.reply(&json!([]));
     assert_eq!(
         json_line(&dir.run(&["curate"], "").stdout)["chunks_sent"],

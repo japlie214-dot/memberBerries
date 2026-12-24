@@ -268,11 +268,22 @@ fn scheduled_task_check() -> Check {
         )
     }
     #[cfg(not(windows))]
-    Check::new(
-        "scheduled task",
-        Status::Info,
-        format!("{name}: not applicable on this platform"),
-    )
+    {
+        const KIND: &str = "scheduled task";
+        if !crate::setup::task_exists(name) {
+            return Check::new(
+                KIND,
+                Status::Info,
+                format!("{name} is not installed (optional; `memb setup task` installs it)"),
+            );
+        }
+        match crate::systemd::state(name) {
+            Err(e) => Check::new(KIND, Status::Info, format!("could not ask systemd: {e}")),
+            Ok((state, exe)) if !exe.is_file() => Check::new(KIND, Status::Warn, format!("{name} ({state}) points at a program that does not exist; run `memb setup task`: {}", exe.display())),
+            Ok((state, _)) if state == "failed" => Check::new(KIND, Status::Warn, format!("{name} failed; `journalctl --user -u {name}` says why, `memb setup task` starts it again")),
+            Ok((state, exe)) => Check::new(KIND, Status::Ok, format!("{name}: {state}; runs {}", exe.display())),
+        }
+    }
 }
 
 fn hook_files_check(capture_cfg: bool) -> Check {
@@ -503,7 +514,7 @@ fn resource_check() -> Check {
         }
         #[cfg(not(windows))]
         {
-            "job objects not applicable"
+            "the daemon service has a 2 GiB cap, the MCP server only its own memory governor"
         }
     };
     let private = memb_win::process_private_mib().map_or("?".to_owned(), |m| m.to_string());

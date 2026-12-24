@@ -1,7 +1,6 @@
 //! `memb mcp --curator` through the real binary, driven by a scripted stub agent that speaks
 //! MCP over stdio. No model is involved: this checks the tool surface an agent gets, what it
-//! cannot do, and that every refusal is a sentence that names the field. Windows only, like memb.
-#![cfg(windows)]
+//! cannot do, and that every refusal is a sentence that names the field.
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};

@@ -32,12 +32,7 @@ fn wide(text: &str) -> Vec<u16> {
 /// `\\.\pipe\<name>`. The name is limited to letters, digits, `-` and `_`, so it cannot
 /// point anywhere else in the pipe namespace.
 pub fn pipe_path(name: &str) -> io::Result<String> {
-    if name.is_empty()
-        || name.len() > 100
-        || !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
+    if !crate::valid_pipe_name(name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "pipe names hold only letters, digits, - and _",

@@ -8,13 +8,33 @@ on:
 permissions:
   contents: write
 jobs:
-  release:
-    runs-on: windows-latest
+  linux:
+    # The oldest Ubuntu whose glibc has what the ONNX Runtime library needs.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
       - run: cargo build --release --locked
-      - run: python -I scripts/package.py --tag ${{ github.ref_name }}
+      - run: python3 -I scripts/package.py
+      - run: python3 -I scripts/smoke-packages.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/memb-*-linux-x64.zip
+          if-no-files-found: error
+  release:
+    needs: linux
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: linux
+      - run: rustup update stable
+      - run: cargo build --release --locked
+      - shell: pwsh
+        run: python -I scripts/package.py --tag ${{ github.ref_name }} --linux-zip (Get-Item linux/*.zip).FullName
       - run: python -I scripts/smoke-packages.py
       - name: Publish the release
         shell: pwsh
@@ -23,7 +43,7 @@ jobs:
         run: |
           $version = "${{ github.ref_name }}".TrimStart("v")
           gh release create "${{ github.ref_name }}" `
-            dist/memb.plugin "dist/memb-$version.zip" dist/memb-agy.zip dist/memb-codex.zip dist/SHA256SUMS.txt `
+            dist/memb.plugin "dist/memb-$version.zip" dist/memb-agy.zip dist/memb-codex.zip "dist/memb-$version-linux-x64.zip" dist/SHA256SUMS.txt `
             --title "memb $version" --notes-file dist/RELEASE.md --verify-tag
       - name: Point the marketplace at the release
         shell: pwsh

@@ -94,5 +94,33 @@ class CommittedFile(unittest.TestCase):
         package.check_committed()
 
 
+class LinuxPackage(unittest.TestCase):
+    def test_it_is_the_same_plugin_with_the_linux_program(self):
+        files = package.linux_entries(b"\x7fELF")
+        manifest = json.loads(files[".claude-plugin/plugin.json"])
+        self.assertEqual(manifest["name"], package.PLUGIN)
+        self.assertNotIn("Windows", manifest["description"])
+        server = json.loads(files[".mcp.json"])["mcpServers"]["memb"]
+        self.assertEqual((server["command"], server["args"]), ("sh", ["${CLAUDE_PLUGIN_ROOT}/server/memb.sh", "mcp"]))
+        hooks = json.loads(files["hooks/hooks.json"])["hooks"]
+        for event in hooks.values():
+            hook = event[0]["hooks"][0]
+            self.assertEqual((hook["command"], hook["args"][:2]), ("sh", ["${CLAUDE_PLUGIN_ROOT}/server/memb.sh", "hook"]))
+        self.assertIn(b"/server/memb`", files["hooks/memories.tsx"])
+
+    def test_its_entry_is_optional_and_checked_like_the_other(self):
+        version = package.workspace_version()
+        other = "b" * 64
+        doc = package.marketplace_doc(version, SHA, other)
+        package.verify_marketplace(doc, version, sha256=SHA, linux_sha256=other)
+        with self.assertRaises(ValueError):
+            package.verify_marketplace(doc, version, linux_sha256=SHA)
+        with self.assertRaises(ValueError):
+            package.verify_marketplace(package.marketplace_doc(version, SHA), version, linux_sha256=other)
+        doc["plugins"][1]["source"]["url"] = package.release_url(version)
+        with self.assertRaises(ValueError):
+            package.verify_marketplace(doc, version)
+
+
 if __name__ == "__main__":
     unittest.main()

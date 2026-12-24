@@ -35,7 +35,7 @@ const LOCK: &str = ".first-run-lock";
 pub enum Source {
     /// `MEMB_DATA_DIR` was set.
     Env,
-    /// `%USERPROFILE%\.memberBerries\data`, memb's own fixed per-user folder (Windows).
+    /// `%USERPROFILE%\.memberBerries\data` (`~/.memberBerries/data`), memb's own per-user folder.
     UserDefault,
     /// The old `%LOCALAPPDATA%\memberBerries` folder.
     Legacy,
@@ -47,15 +47,13 @@ pub struct Resolved {
     pub source: Source,
 }
 
-/// Pure resolution: `MEMB_DATA_DIR`, then (Windows) `<profile>\.memberBerries\data` when it
-/// exists, then the old `<localappdata>\memberBerries` folder when it holds a database, and
-/// otherwise the per-user folder (created on first run). Off Windows the old rule stays:
-/// `MEMB_DATA_DIR`, else `<localappdata>\memberBerries`.
+/// Pure resolution: `MEMB_DATA_DIR`, then `<profile>/.memberBerries/data` when it exists, then the
+/// old `<localappdata>\memberBerries` folder (Windows only) when it holds a database, and otherwise
+/// the per-user folder (created on first run).
 pub fn resolve(
     env_dir: Option<PathBuf>,
     profile: Option<PathBuf>,
     local: Option<PathBuf>,
-    windows: bool,
 ) -> Result<Resolved, String> {
     if let Some(root) = env_dir {
         return Ok(Resolved {
@@ -64,14 +62,6 @@ pub fn resolve(
         });
     }
     let legacy = local.map(|p| p.join("memberBerries"));
-    if !windows {
-        return legacy
-            .map(|root| Resolved {
-                root,
-                source: Source::Legacy,
-            })
-            .ok_or_else(|| "no local data directory".to_string());
-    }
     let Some(profile) = profile else {
         return legacy
             .map(|root| Resolved {
@@ -100,9 +90,8 @@ pub fn resolve_from_env() -> Result<Resolved, String> {
         env::var_os("MEMB_DATA_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from),
-        absolute_env("USERPROFILE"),
-        absolute_env("LOCALAPPDATA"),
-        cfg!(windows),
+        profile_folder(),
+        local_folder(),
     )
 }
 
@@ -115,12 +104,37 @@ fn absolute_env(name: &str) -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
-fn memb_home() -> Option<PathBuf> {
-    absolute_env("USERPROFILE").map(|p| p.join(".memberBerries"))
+/// The variable that names the user's own folder here.
+pub const PROFILE_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
+/// The variables `memb uninstall` must be able to trust.
+pub const PROFILE_VARS: &[&str] = if cfg!(windows) {
+    &["USERPROFILE", "LOCALAPPDATA"]
+} else {
+    &["HOME"]
+};
+
+/// The user's own folder. Off Windows a home that is reached through a link (`/home` is one on
+/// some systems) is taken by its real path, because memb refuses to write or delete through links.
+fn profile_folder() -> Option<PathBuf> {
+    let home = absolute_env(PROFILE_VAR)?;
+    if cfg!(windows) {
+        return Some(home);
+    }
+    Some(home.canonicalize().unwrap_or(home))
+}
+
+/// `%LOCALAPPDATA%`, which holds the data folder of old Windows versions of memb; nothing elsewhere.
+fn local_folder() -> Option<PathBuf> {
+    absolute_env("LOCALAPPDATA").filter(|_| cfg!(windows))
+}
+
+pub(crate) fn memb_home() -> Option<PathBuf> {
+    profile_folder().map(|p| p.join(".memberBerries"))
 }
 
 fn legacy_folder() -> Option<PathBuf> {
-    absolute_env("LOCALAPPDATA").map(|p| p.join("memberBerries"))
+    local_folder().map(|p| p.join("memberBerries"))
 }
 
 /// The only task names memb will register, re-point, start or unregister: exactly
@@ -177,9 +191,10 @@ fn task_ps(script: &str, name: &str) -> Result<(bool, String), String> {
     ps(script, &[("MEMB_PS_TASK", name)])
 }
 
-/// Tests set this so no Task Scheduler call is made at all.
+/// Tests set this so no Task Scheduler or systemd call is made at all.
 fn scheduler_off() -> bool {
-    env::var("MEMB_NO_TASK_SETUP").ok().as_deref() == Some("1") || !cfg!(windows)
+    env::var("MEMB_NO_TASK_SETUP").ok().as_deref() == Some("1")
+        || !cfg!(any(windows, target_os = "linux"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -640,8 +655,27 @@ pub fn drop_empty_table(text: &str, table: &str) -> String {
 /// The complete commented file memb writes on first run: the shipped example, with the
 /// embedding model download switched on (the daily routine fetches it when none is installed).
 pub fn generated_config() -> String {
-    set_key(EXAMPLE, "embeddings.auto_download", "true")
-        .expect("the shipped example is well formed")
+    let text = set_key(EXAMPLE, "embeddings.auto_download", "true")
+        .expect("the shipped example is well formed");
+    if cfg!(windows) {
+        return text;
+    }
+    // The commented example paths, as they are spelled here.
+    text.replace(
+        "%LOCALAPPDATA%\\\\memberBerries",
+        "%HOME%/.memberBerries/data",
+    )
+    .lines()
+    .map(|l| {
+        let l = l.replace("%USERPROFILE%", "%HOME%");
+        let path = l.contains("%HOME%");
+        (if path {
+            l.replace("\\\\", "/").replace('\\', "/")
+        } else {
+            l
+        }) + "\n"
+    })
+    .collect()
 }
 
 /// A file memb writes with a fixed name (a marker, the temporary config) must not be written
@@ -921,6 +955,9 @@ pub fn task_exists(name: &str) -> bool {
     if scheduler_off() {
         return false;
     }
+    if !cfg!(windows) {
+        return crate::systemd::exists(name);
+    }
     task_ps("if (Get-ScheduledTask -TaskName $env:MEMB_PS_TASK -ErrorAction SilentlyContinue) { 'yes' } else { 'no' }", name)
         .map(|(_, text)| text.lines().any(|l| l.trim() == "yes"))
         .unwrap_or(false)
@@ -931,10 +968,15 @@ pub fn task_exists(name: &str) -> bool {
 pub fn ensure_task(start: bool) -> Result<String, String> {
     let name = task_name()?;
     if scheduler_off() {
-        return Ok("skipped (the Task Scheduler is not used here)".into());
+        return Ok("skipped (no daemon task is used here)".into());
     }
     let bin = crate::stable_bin_dir()?;
-    let (exe, _) = crate::install_stable_exe(&bin)?;
+    let (exe, changed) = crate::install_stable_exe(&bin)?;
+    let start = start && env::var("MEMB_NO_TASK_START").ok().as_deref() != Some("1");
+    if !cfg!(windows) {
+        let done = crate::systemd::install(&name, &exe, changed, start)?;
+        return Ok(format!("{name} {done}, runs {}", exe.display()));
+    }
     let script = env::temp_dir().join(format!("memb-install-task-{}.ps1", std::process::id()));
     std::fs::write(&script, TASK_SCRIPT)
         .map_err(|e| format!("cannot write the task script: {e}"))?;
@@ -980,7 +1022,7 @@ pub fn ensure_task(start: bool) -> Result<String, String> {
     });
     let _ = std::fs::remove_file(&script);
     let registered = registered?;
-    let started = if start && env::var("MEMB_NO_TASK_START").ok().as_deref() != Some("1") {
+    let started = if start {
         match task_ps("Start-ScheduledTask -TaskName $env:MEMB_PS_TASK", &name) {
             Ok((true, _)) => "; started now (its console window is the daemon's log)",
             _ => "; starts at your next sign-in",
@@ -997,12 +1039,7 @@ pub fn ensure_task(start: bool) -> Result<String, String> {
 /// Whether the daemon task serves `root`: the task runs memb with no data folder setting, so it
 /// serves the user's default folder. A page that reads another folder must not restart it.
 pub fn daemon_serves(root: &Path) -> Result<(), String> {
-    let default = resolve(
-        None,
-        env::var_os("USERPROFILE").map(PathBuf::from),
-        env::var_os("LOCALAPPDATA").map(PathBuf::from),
-        cfg!(windows),
-    )?;
+    let default = resolve(None, profile_folder(), local_folder())?;
     let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
@@ -1022,12 +1059,14 @@ pub fn restart_daemon(root: &Path) -> Result<String, String> {
     daemon_serves(root)?;
     let name = task_name()?;
     if scheduler_off() {
-        return Err(
-            "the Task Scheduler is not used here, so memb has no daemon task to restart".into(),
-        );
+        return Err("no daemon task is used here, so there is none to restart".into());
     }
     if !task_exists(&name) {
         return Err("memb has no daemon task here; `memb setup task` registers it".into());
+    }
+    if !cfg!(windows) {
+        crate::systemd::restart(&name)?;
+        return Ok(format!("the daemon was restarted (service {name})"));
     }
     let bin = crate::stable_bin_dir()?;
     let exe = bin.join("memb.exe");
@@ -1318,10 +1357,11 @@ fn first_run_with(r: &Resolved, timing: &LockTiming) -> Option<String> {
         LockResult::Done => return None,
         LockResult::Busy => {
             return Some(format!(
-                "memb: another memb process has been setting up {0} for more than {1} s; continuing without waiting for it (if no other memb is running, delete {0}\\{2} and run memb again)",
+                "memb: another memb process has been setting up {0} for more than {1} s; continuing without waiting for it (if no other memb is running, delete {0}{3}{2} and run memb again)",
                 r.root.display(),
                 timing.wait.as_secs(),
-                LOCK
+                LOCK,
+                std::path::MAIN_SEPARATOR
             ));
         }
         LockResult::Failed(e) => {
@@ -1540,8 +1580,8 @@ pub fn run_setup(r: &Resolved, args: &[String]) -> i32 {
 /// Copy the old `%LOCALAPPDATA%` store (database, config.toml, models) into the per-user
 /// folder. Never overwrites a database there and leaves the old folder untouched.
 fn migrate(r: &Resolved) -> Result<(), String> {
-    let old = legacy_folder().ok_or("no LOCALAPPDATA")?;
-    let home = memb_home().ok_or("no USERPROFILE")?.join("data");
+    let old = legacy_folder().ok_or("there is no old data folder on this system")?;
+    let home = memb_home().ok_or(format!("no {PROFILE_VAR}"))?.join("data");
     if !old.join("memory.redb").is_file() {
         return Err(format!(
             "nothing to migrate: {} holds no memory.redb",
@@ -1593,9 +1633,10 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
 // The rules that keep it from deleting anything that is not memb's. They are enforced by ONE
 // path-safety layer (the next section); every comparison and every delete in `uninstall` goes
 // through it:
-//  * USERPROFILE and LOCALAPPDATA must be set to absolute folders without `..`, otherwise it refuses;
+//  * USERPROFILE and LOCALAPPDATA (Linux: HOME) must be set to absolute folders without `..`,
+//    otherwise it refuses;
 //  * every path is normalised first (`.`/`..` resolved, trailing separators and `\\?\` removed,
-//    compared case-insensitively) and, where it exists, also compared by its canonical form;
+//    compared case-insensitively on Windows and exactly elsewhere) and, where it exists, also compared by its canonical form;
 //  * it never deletes a drive root, the profile folder, the current folder or any folder that
 //    contains either of them (by either form);
 //  * it never follows a symbolic link or junction and never joins anything onto one: a link
@@ -1727,11 +1768,10 @@ pub struct Plan {
 
 /// `\\?\C:\x` becomes `C:\x`, `\\?\UNC\s\x` becomes `\\s\x`, and `/` becomes `\` on Windows.
 fn strip_verbatim(s: &str) -> String {
-    let s = if cfg!(windows) {
-        s.replace('/', "\\")
-    } else {
-        s.to_owned()
-    };
+    if !cfg!(windows) {
+        return s.to_owned();
+    }
+    let s = s.replace('/', "\\");
     if let Some(rest) = s.strip_prefix("\\\\?\\UNC\\") {
         format!("\\\\{rest}")
     } else if let Some(rest) = s.strip_prefix("\\\\?\\") {
@@ -1745,8 +1785,11 @@ fn strip_verbatim(s: &str) -> String {
 /// not absolute or a `..` would climb above its root. The result has no `..` in it.
 fn lexnorm(p: &Path) -> Option<PathBuf> {
     use std::path::Component;
-    let text = strip_verbatim(&p.display().to_string());
-    let path = Path::new(&text);
+    let path = if cfg!(windows) {
+        PathBuf::from(strip_verbatim(&p.display().to_string()))
+    } else {
+        p.to_path_buf()
+    };
     if !path.is_absolute() {
         return None;
     }
@@ -1775,11 +1818,16 @@ fn lexnorm(p: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
+/// Windows folder names differ only by more than case; elsewhere `Data` and `data` are two folders.
 fn fold(s: &str) -> String {
-    s.to_lowercase().trim_end_matches('\\').to_owned()
+    if cfg!(windows) {
+        s.to_lowercase().trim_end_matches('\\').to_owned()
+    } else {
+        s.trim_end_matches('/').to_owned()
+    }
 }
 
-/// The comparison key of the normalised path: lower case, no trailing separator.
+/// The comparison key of the normalised path: no trailing separator, lower case on Windows.
 fn lexkey(p: &Path) -> Option<String> {
     lexnorm(p).map(|n| fold(&n.display().to_string()))
 }
@@ -1792,7 +1840,10 @@ fn canon_key(p: &Path) -> Option<String> {
 }
 
 fn key_inside(path: &str, parent: &str) -> bool {
-    path == parent || path.starts_with(&format!("{parent}\\"))
+    path == parent
+        || path
+            .strip_prefix(parent)
+            .is_some_and(|rest| rest.starts_with(std::path::MAIN_SEPARATOR))
 }
 
 /// Every form of this path used by the "refuse" checks: normalised, and canonical if different.
@@ -1847,17 +1898,15 @@ fn is_link(path: &Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
     };
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const REPARSE_POINT: u32 = 0x400;
-        meta.file_attributes() & REPARSE_POINT != 0
+        if meta.file_attributes() & REPARSE_POINT != 0 {
+            return true;
+        }
     }
-    #[cfg(not(windows))]
-    false
+    meta.file_type().is_symlink()
 }
 
 pub(crate) fn is_plain_file(path: &Path) -> bool {
@@ -2204,6 +2253,11 @@ fn custom_refusal(folder: &Path) -> Option<String> {
             ));
         }
     }
+    // Off Windows the system follows a link before a `..` that comes after it, so the folder in use
+    // may be another one than the text says.
+    if canon_key(folder) != canon_key(&norm) {
+        return Some("has a `..` behind a link, so it is not the folder it seems to be".into());
+    }
     if !(is_plain_file(&norm.join("memory.redb")) || is_plain_file(&norm.join("config.toml"))) {
         // An empty reason means "fine, but it holds none of memb's files".
         return Some(String::new());
@@ -2408,9 +2462,35 @@ fn spawn_deferred_removal(folder: &Path) -> io::Result<()> {
         .or_else(|_| start(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW))
 }
 
+/// Never needed: elsewhere the file of a running program can be removed at once.
 #[cfg(not(windows))]
 fn spawn_deferred_removal(_folder: &Path) -> io::Result<()> {
     Ok(())
+}
+
+/// Stops the user's processes whose program lies in `folder`, except this one. `/proc` shows only
+/// the program of a process this user may stop anyway.
+fn stop_programs_in(folder: &Path) {
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return;
+    };
+    for process in processes.flatten() {
+        let Some(pid) = process
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+            .filter(|pid| *pid != std::process::id())
+        else {
+            continue;
+        };
+        // Compared by whole folder names, so a sibling such as `.memberBerries-old` never matches.
+        if std::fs::read_link(process.path().join("exe")).is_ok_and(|exe| exe.starts_with(folder)) {
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
 }
 
 /// `memb uninstall [--yes] [--also-env] [--data-dir-too]`. A dry run unless `--yes`, which then
@@ -2428,26 +2508,24 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
             }
         }
     }
-    let (Some(profile_raw), Some(local_raw)) =
-        (absolute_env("USERPROFILE"), absolute_env("LOCALAPPDATA"))
-    else {
-        return refuse(&format!(
-            "USERPROFILE and LOCALAPPDATA must both be set to absolute folders (USERPROFILE={:?}, LOCALAPPDATA={:?}); memb will not guess which folder to delete",
-            env::var("USERPROFILE").unwrap_or_default(),
-            env::var("LOCALAPPDATA").unwrap_or_default()
-        ));
-    };
-    for (name, raw) in [("USERPROFILE", &profile_raw), ("LOCALAPPDATA", &local_raw)] {
+    for name in PROFILE_VARS {
+        let Some(raw) = absolute_env(name) else {
+            return refuse(&format!(
+                "{} must be set to an absolute folder ({name}={:?}); memb will not guess which folder to delete",
+                PROFILE_VARS.join(" and "),
+                env::var(name).unwrap_or_default()
+            ));
+        };
         if raw
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
-            || lexnorm(raw).is_none()
+            || lexnorm(&raw).is_none()
         {
             return refuse(&format!("{name}={} contains `..` or cannot be normalised; memb will not guess which folder to delete", raw.display()));
         }
     }
-    let Some(profile) = lexnorm(&profile_raw) else {
-        return refuse("USERPROFILE cannot be normalised");
+    let Some(profile) = profile_folder().and_then(|p| lexnorm(&p)) else {
+        return refuse(&format!("{PROFILE_VAR} cannot be normalised"));
     };
     let Some(cwd) = env::current_dir().ok().and_then(|c| lexnorm(&c)) else {
         return refuse("the current folder cannot be determined");
@@ -2508,12 +2586,17 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
     let mut problems: Vec<String> = Vec::new();
 
     if let Some(task) = &plan.task {
-        match task_ps(
-            "Stop-ScheduledTask -TaskName $env:MEMB_PS_TASK -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName $env:MEMB_PS_TASK -Confirm:$false",
-            task,
-        ) {
-            Ok((true, _)) => println!("removed the scheduled task {task}"),
-            Ok((false, text)) => problems.push(format!("scheduled task {task}: {}", first_line(&text))),
+        let removed = if cfg!(windows) {
+            task_ps(
+                "Stop-ScheduledTask -TaskName $env:MEMB_PS_TASK -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName $env:MEMB_PS_TASK -Confirm:$false",
+                task,
+            )
+            .and_then(|(ok, text)| if ok { Ok(()) } else { Err(first_line(&text)) })
+        } else {
+            crate::systemd::remove(task)
+        };
+        match removed {
+            Ok(()) => println!("removed the scheduled task {task}"),
             Err(e) => problems.push(format!("scheduled task {task}: {e}")),
         }
     }
@@ -2523,6 +2606,9 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
         .into_iter()
         .flatten()
     {
+        if !cfg!(windows) && !scheduler_off() && !is_link(folder) {
+            stop_programs_in(folder);
+        }
         if cfg!(windows) && !scheduler_off() && !is_link(folder) {
             let pid = std::process::id().to_string();
             let _ = ps(
@@ -2561,7 +2647,7 @@ pub fn run_uninstall(resolved: &Resolved, args: &[String], input: &mut dyn BufRe
             }
             continue;
         }
-        let running_inside = exe.as_ref().is_some_and(|e| inside_any(e, folder));
+        let running_inside = cfg!(windows) && exe.as_ref().is_some_and(|e| inside_any(e, folder));
         if running_inside {
             // This program lives in the folder: remove everything else now, the rest after exit.
             if let Err(e) = guard(folder, folder) {
@@ -2715,33 +2801,28 @@ mod tests {
         std::fs::create_dir_all(&profile).unwrap();
         std::fs::create_dir_all(local.join("memberBerries")).unwrap();
         let env_dir = p("D:\\fixed");
-        let r = resolve(env_dir, Some(profile.clone()), Some(local.clone()), true).unwrap();
+        let r = resolve(env_dir, Some(profile.clone()), Some(local.clone())).unwrap();
         assert_eq!(
             (r.root.as_path(), r.source),
             (Path::new("D:\\fixed"), Source::Env)
         );
         // No database in the old folder: the per-user folder is chosen (and created on first run).
-        let r = resolve(None, Some(profile.clone()), Some(local.clone()), true).unwrap();
+        let r = resolve(None, Some(profile.clone()), Some(local.clone())).unwrap();
         assert_eq!(r.source, Source::UserDefault);
         assert_eq!(r.root, profile.join(".memberBerries").join("data"));
         // A database in the old folder and no per-user folder yet: keep using the old one.
         std::fs::write(local.join("memberBerries").join("memory.redb"), b"x").unwrap();
-        let r = resolve(None, Some(profile.clone()), Some(local.clone()), true).unwrap();
+        let r = resolve(None, Some(profile.clone()), Some(local.clone())).unwrap();
         assert_eq!(
             (r.root.clone(), r.source),
             (local.join("memberBerries"), Source::Legacy)
         );
         // Once the per-user folder exists it wins, so a migration is never undone by the old store.
         std::fs::create_dir_all(profile.join(".memberBerries").join("data")).unwrap();
-        let r = resolve(None, Some(profile.clone()), Some(local.clone()), true).unwrap();
+        let r = resolve(None, Some(profile.clone()), Some(local.clone())).unwrap();
         assert_eq!(r.source, Source::UserDefault);
-        // Off Windows nothing changes; with neither folder known it is an error.
-        let r = resolve(None, Some(profile), Some(local.clone()), false).unwrap();
-        assert_eq!(
-            (r.root, r.source),
-            (local.join("memberBerries"), Source::Legacy)
-        );
-        assert!(resolve(None, None, None, true).is_err());
+        // With neither folder known it is an error.
+        assert!(resolve(None, None, None).is_err());
         let _ = std::fs::remove_dir_all(tmp);
     }
 
@@ -3143,9 +3224,15 @@ x = 1
 
     #[test]
     fn a_delete_target_must_be_an_ordinary_absolute_folder_away_from_the_profile_and_cwd() {
-        let profile = Path::new(r"C:\Users\u");
-        let cwd = Path::new(r"C:\work\here");
-        let check = |t: &str| check_target(Path::new(t), profile, cwd);
+        let native = |t: &str| {
+            PathBuf::from(if cfg!(windows) {
+                t.to_owned()
+            } else {
+                t.trim_start_matches("C:").replace('\\', "/")
+            })
+        };
+        let (profile, cwd) = (native(r"C:\Users\u"), native(r"C:\work\here"));
+        let check = |t: &str| check_target(&native(t), &profile, &cwd);
         assert!(check(r"C:\Users\u\.memberBerries").is_ok());
         assert!(check(r"C:\Users\u\AppData\Local\memberBerries").is_ok());
         assert!(check("memberBerries")
@@ -3153,12 +3240,17 @@ x = 1
             .contains("not an absolute path"));
         assert!(check(r"C:\").unwrap_err().contains("drive root"));
         assert!(check(r"C:\Users\u").unwrap_err().contains("profile folder"));
-        assert!(
-            check(r"c:/users/U/")
-                .unwrap_err()
-                .contains("profile folder"),
-            "case and slashes do not matter"
-        );
+        if cfg!(windows) {
+            assert!(
+                check(r"c:/users/U/")
+                    .unwrap_err()
+                    .contains("profile folder"),
+                "case and slashes do not matter"
+            );
+        } else {
+            assert!(check("/Users/U").is_ok(), "another folder");
+            assert!(check("/Users/./u/").unwrap_err().contains("profile folder"));
+        }
         assert!(check(r"C:\Users")
             .unwrap_err()
             .contains("contains your profile folder"));

@@ -217,18 +217,9 @@ pub fn inspect(dir: &Path, manifest: &Manifest, hash: bool) -> Vec<(String, File
 }
 
 fn curl_exe() -> Result<PathBuf, String> {
-    let root = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let curl = root.join("System32").join("curl.exe");
-    if curl.is_file() {
-        Ok(curl)
-    } else {
-        Err(format!(
-            "Windows' curl.exe was not found at {}; download the files listed by `memb models status` into the model directory yourself",
-            curl.display()
-        ))
-    }
+    memb_win::system_curl().map_err(|e| {
+        format!("{e}; or download the files listed by `memb models status` into the model directory yourself")
+    })
 }
 
 fn download(curl: &Path, url: &str, part: &Path, progress: bool) -> Result<(), String> {
@@ -259,7 +250,7 @@ fn download(curl: &Path, url: &str, part: &Path, progress: bool) -> Result<(), S
     .stdin(Stdio::null());
     let status = cmd
         .status()
-        .map_err(|e| format!("could not start curl.exe: {e}"))?;
+        .map_err(|e| format!("could not start curl: {e}"))?;
     if status.success() {
         Ok(())
     } else {

@@ -5,6 +5,18 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.66.0 (2026-12-24)
+
+memb runs on Linux (x86-64), with the same memory, hooks, search, curation, Inspector and backups. Nothing changes on Windows.
+
+- **Its own plugin in the marketplace, `memb-linux`**, from the first release built with it: `claude plugin install memb-linux@memberberries`. Inside Claude Code it is `memb` like on Windows: the same tools, skills and `/memb-nodes`. `python3 scripts/package.py` on Linux builds the package, and a marketplace in `dist/linux-marketplace` to install that build from.
+- **Your data is in `~/.memberBerries`**, and only you can read what memb writes there. `memb uninstall` removes it under the same rules as on Windows. It compares names exactly, because `Data` and `data` are two folders on Linux, and it refuses a data folder whose path has a `..` behind a link.
+- **The daemon is a systemd user service**, `MemberBerriesDaemon`, that starts when you sign in and is capped at 2 GiB. Its log: `journalctl --user -u MemberBerriesDaemon`. `memb setup task` installs or repairs it, and `memb doctor` reports on it. Without systemd, start `memb daemon` yourself.
+- **The shared search model** answers over a Unix socket that only you can open, in place of the named pipe.
+- The model download and Snowflake use the `curl` of the system. Snowflake requests write their short-lived token to a folder nobody else can enter.
+- The Inspector hides Linux paths in health and settings texts as it hides Windows paths.
+- Different from Windows: the MCP server has no hard memory cap, only its own memory governor; there is no package for Codex or Antigravity on Linux yet; curation through `agy`, `codex` or `opencode` was tested with stand-ins, not with the real programs.
+
 ## 0.65.0 (2026-12-24)
 
 memb brings a few lessons of its own, in a pocket nobody can change: the Handbook.

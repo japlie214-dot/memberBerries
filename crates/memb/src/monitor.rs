@@ -178,7 +178,12 @@ mod tests {
             program("opencode run --pure -m azure/gpt-6-luna"),
             "opencode"
         );
-        assert_eq!(program(r"C:\tools\agy.exe --model x"), "agy");
+        let full = if cfg!(windows) {
+            r"C:\tools\agy.exe --model x"
+        } else {
+            "/opt/tools/agy --model x"
+        };
+        assert_eq!(program(full), "agy");
         assert_eq!(program(""), "");
     }
 

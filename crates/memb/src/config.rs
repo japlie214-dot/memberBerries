@@ -893,7 +893,7 @@ model = \"m;DROP\"
         let shown = Config::parse(&attention).unwrap().attention;
         assert_eq!(shown, Attention::default());
         let backup = format!("[backup]{}", backup.replace("\n# ", "\n"));
-        let backup = backup.replace("%USERPROFILE%", "C:");
+        let backup = backup.replace("%USERPROFILE%", if cfg!(windows) { "C:" } else { "/x" });
         let shown = Config::parse(&backup).unwrap().backup;
         assert!(shown.dir.is_some() && shown.github.is_some());
         let shown = Backup {
