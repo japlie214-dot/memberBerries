@@ -1172,3 +1172,18 @@ fn a_memory_said_in_other_words_is_shown_to_the_agent_before_it_is_queued() {
         "{told}"
     );
 }
+
+#[test]
+fn finishing_with_unanswered_chunks_is_held_back_once() {
+    let run = Run::new("finish", 8, 600_000);
+    let mut a = run.agent();
+    let (told, err) = a.tool("finish", json!({}));
+    assert!(
+        err && told.contains(CHUNK) && told.contains("defer"),
+        "{told}"
+    );
+    assert!(!memb_curator::agentic::Outcome::read(&run.events()).finished);
+    let (ok, err) = a.tool("finish", json!({}));
+    assert!(!err, "{ok}");
+    assert!(memb_curator::agentic::Outcome::read(&run.events()).finished);
+}

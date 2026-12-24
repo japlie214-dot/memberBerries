@@ -163,6 +163,8 @@ struct Curator {
     queued: Vec<Queued>,
     /// The names with a version it was asked about: each is questioned once.
     asked: Vec<String>,
+    /// Whether `finish` was held back once because chunks had no answer.
+    asked_to_finish: bool,
 }
 
 struct Queued {
@@ -375,6 +377,15 @@ impl Curator {
             "withdraw" => self.withdraw(args),
             "finish" => {
                 no_extra(args, &[])?;
+                // Finishing settles every packet, so what was passed over is named once.
+                let open = self.unanswered();
+                if !open.is_empty() && !self.asked_to_finish {
+                    self.asked_to_finish = true;
+                    return Err(format!(
+                        "no answer yet for: {}. Propose what is durable in them, or defer them with the reason; if they really need nothing, call finish again",
+                        open.join(", ")
+                    ));
+                }
                 Ok(("Run closed. Thank you.".into(), json!({})))
             }
             _ => Err("unknown tool".into()),
@@ -1065,6 +1076,19 @@ impl Curator {
         ))
     }
 
+    /// The chunks of this run with neither a proposal nor a defer.
+    fn unanswered(&self) -> Vec<String> {
+        let log =
+            std::fs::read_to_string(events_path(&self.root, &self.spec.run_id)).unwrap_or_default();
+        let seen = memb_curator::agentic::Outcome::read(&log);
+        self.spec
+            .chunks
+            .iter()
+            .map(|c| c.chunk_id.clone())
+            .filter(|c| !seen.cited.contains(c) && !seen.deferred.contains_key(c))
+            .collect()
+    }
+
     fn review(&self) -> Reply {
         let live = self.queued.iter().filter(|q| !q.withdrawn).count();
         let mut lines = vec![format!(
@@ -1094,16 +1118,7 @@ impl Curator {
                 if q.withdrawn { " (withdrawn)" } else { "" }
             ));
         }
-        let log =
-            std::fs::read_to_string(events_path(&self.root, &self.spec.run_id)).unwrap_or_default();
-        let seen = memb_curator::agentic::Outcome::read(&log);
-        let open: Vec<&str> = self
-            .spec
-            .chunks
-            .iter()
-            .map(|c| c.chunk_id.as_str())
-            .filter(|c| !seen.cited.contains(*c) && !seen.deferred.contains_key(*c))
-            .collect();
+        let open = self.unanswered();
         lines.push(if open.is_empty() {
             "every chunk has an answer (a proposal or a defer)".to_string()
         } else {
@@ -1325,6 +1340,7 @@ pub fn serve() -> Result<(), String> {
         spec,
         queued: already,
         asked: Vec::new(),
+        asked_to_finish: false,
     };
     let mut state = (false, false);
     let mut input = io::stdin().lock();

@@ -52,6 +52,34 @@ pub struct AgenticLaunch {
 const TOKEN_VAR: &str = "MEMB_CURATOR_TOKEN";
 
 impl AgenticLaunch {
+    /// Where Claude reads which MCP server to start. A file, because a command line of JSON does
+    /// not survive every way a Windows program is started.
+    fn claude_config_path(&self) -> std::path::PathBuf {
+        self.data_dir
+            .join("curator-run")
+            .join(format!("{}.mcp.json", self.run_id))
+    }
+
+    /// The token is only named in the file; Claude fills it in from its environment.
+    fn claude_config(&self) -> String {
+        let environment: serde_json::Map<String, Value> = self
+            .environment()
+            .into_iter()
+            .map(|(name, value)| {
+                let value = if name == TOKEN_VAR {
+                    format!("${{{TOKEN_VAR}}}")
+                } else {
+                    value
+                };
+                (name, value.into())
+            })
+            .collect();
+        serde_json::json!({"mcpServers": {"memb": {
+            "command": self.memb_exe.to_string_lossy(), "args": ["mcp", "--curator"],
+            "env": environment}}})
+        .to_string()
+    }
+
     /// The environment of the curator server the agent starts.
     fn environment(&self) -> Vec<(String, String)> {
         let mut vars: Vec<(String, String)> = [
@@ -79,62 +107,31 @@ impl AgenticLaunch {
 /// model has no tools and only answers), no MCP servers, no extra instruction files, no plugins.
 const OPENCODE_STERILE_CONFIG: &str = r#"{"autoupdate":false,"share":"disabled","permission":{"*":"deny"},"mcp":{},"instructions":[],"plugin":[]}"#;
 
-/// Claude Code flags memb sets itself, or that would undo the confinement: whatever the
-/// configured command says about them is dropped. True: the flag takes values.
-const CLAUDE_MANAGED_FLAGS: [(&str, bool); 26] = [
-    ("--tools", true),
-    ("--allowedTools", true),
-    ("--allowed-tools", true),
-    ("--disallowedTools", true),
-    ("--disallowed-tools", true),
-    ("--mcp-config", true),
-    ("--setting-sources", true),
-    ("--settings", true),
-    ("--permission-mode", true),
-    ("--permission-prompts", true),
-    ("--permission-prompt-tool", true),
-    ("--add-dir", true),
-    ("--plugin-dir", true),
-    ("--plugin-url", true),
-    ("--agents", true),
-    ("--input-format", true),
-    ("--output-format", true),
-    ("--resume", true),
-    ("--continue", false),
-    ("--strict-mcp-config", false),
-    ("--disable-slash-commands", false),
-    ("--no-session-persistence", false),
-    ("--dangerously-skip-permissions", false),
-    ("--allow-dangerously-skip-permissions", false),
-    ("--include-partial-messages", false),
-    ("--verbose", false),
-];
+/// What a configured `claude` command may say: which model, how hard it thinks, and which model
+/// answers when that one is overloaded. Everything else is left out, so a flag memb does not know
+/// cannot loosen the confinement either.
+const CLAUDE_FLAGS: [&str; 3] = ["--model", "--effort", "--fallback-model"];
 
 /// The MCP server name memb's curator tools have in an agentic Claude run.
 const CLAUDE_TOOL_PREFIX: &str = "mcp__memb__";
 
-/// The configured `claude` command without the flags memb manages.
+/// The configured `claude` command with only the words memb lets through.
 fn claude_words(argv: &[String]) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut dropping = false;
-    for (i, word) in argv.iter().enumerate() {
-        if i > 0 && word.starts_with('-') {
-            let (name, inline) = match word.split_once('=') {
-                Some((name, _)) => (name, true),
-                None => (word.as_str(), false),
-            };
-            if let Some((_, values)) = CLAUDE_MANAGED_FLAGS.iter().find(|(f, _)| *f == name) {
-                dropping = *values && !inline;
-                continue;
-            }
-            dropping = false;
-        } else if dropping {
+    let mut words = vec![argv[0].clone(), "-p".to_string()];
+    let mut rest = argv[1..].iter().peekable();
+    while let Some(word) = rest.next() {
+        let (name, inline) = match word.split_once('=') {
+            Some((name, _)) => (name, true),
+            None => (word.as_str(), false),
+        };
+        if !CLAUDE_FLAGS.contains(&name) {
             continue;
         }
-        words.push(word.clone());
-    }
-    if !words.iter().any(|w| w == "-p" || w == "--print") {
-        words.push("-p".into());
+        if inline {
+            words.push(word.clone());
+        } else if let Some(value) = rest.next_if(|v| !v.starts_with('-')) {
+            words.extend([word.clone(), value.clone()]);
+        }
     }
     words
 }
@@ -213,8 +210,8 @@ impl Backend {
 
     /// Speaks Claude Code's event stream and confines it: no built-in tools, no settings files,
     /// plugins, skills, hooks or MCP servers of the user, nothing kept on disk. The sign-in
-    /// stays the user's own. The flags memb manages are taken out of the configured command, so
-    /// they cannot be weakened there; the model and `--effort` are used as written.
+    /// stays the user's own. Of the configured command only the model and the effort are used (see
+    /// [`CLAUDE_FLAGS`]), so nothing in it can weaken this.
     pub fn with_claude(mut self) -> Self {
         self.argv = claude_words(&self.argv);
         self.claude = true;
@@ -236,21 +233,10 @@ impl Backend {
         .map(String::from)
         .to_vec();
         if let Some(a) = &self.agentic {
-            let mut environment = serde_json::Map::new();
-            for (name, value) in a.environment() {
-                // Command lines are readable by other programs, so the token is only named
-                // here; Claude fills it in from its environment.
-                let value = if name == TOKEN_VAR {
-                    format!("${{{TOKEN_VAR}}}")
-                } else {
-                    value
-                };
-                environment.insert(name, value.into());
-            }
-            let config = serde_json::json!({"mcpServers": {"memb": {
-                "command": a.memb_exe.to_string_lossy(), "args": ["mcp", "--curator"],
-                "env": environment}}});
-            flags.push(format!("--mcp-config={config}"));
+            flags.push(format!(
+                "--mcp-config={}",
+                a.claude_config_path().to_string_lossy()
+            ));
             flags.push("--allowedTools=mcp__memb".into());
         }
         flags
@@ -370,7 +356,24 @@ impl Backend {
         info.ephemeral |= self.claude;
         info.prompt_bytes = prompt.len();
         let started = Instant::now();
-        let result = self.run_inner(prompt, &mut info);
+        let config = self
+            .agentic
+            .as_ref()
+            .filter(|_| self.claude)
+            .map(|a| (a.claude_config_path(), a.claude_config()));
+        let ready = config.as_ref().is_none_or(|(path, text)| {
+            path.parent()
+                .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+                && std::fs::write(path, text).is_ok()
+        });
+        let result = if ready {
+            self.run_inner(prompt, &mut info)
+        } else {
+            Err("could not write the curator run".into())
+        };
+        if let Some((path, _)) = &config {
+            let _ = std::fs::remove_file(path);
+        }
         info.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         if let Ok(reply) = &result {
             info.reply_bytes = reply.len();
@@ -538,6 +541,7 @@ impl Backend {
             let mut buf = [0u8; 8192];
             // Claude: where the first line not looked at yet starts, until its init event.
             let mut unread = claude.then_some(0usize);
+            let mut searched = 0;
             loop {
                 match stdout.read(&mut buf) {
                     Ok(0) | Err(_) => break,
@@ -548,9 +552,12 @@ impl Backend {
                         }
                         out.extend_from_slice(&buf[..n]);
                         while let Some(start) = unread {
-                            let Some(end) = out[start..].iter().position(|b| *b == b'\n') else {
+                            let from = start.max(searched);
+                            let Some(end) = out[from..].iter().position(|b| *b == b'\n') else {
+                                searched = out.len();
                                 break;
                             };
+                            let end = from + end - start;
                             let line = String::from_utf8_lossy(&out[start..start + end]);
                             unread = match claude_init(&line, agentic) {
                                 Some(stray) => {
@@ -633,6 +640,21 @@ impl Backend {
         let out = reader
             .join()
             .map_err(|_| "curation command output failed".to_string())?;
+        if self.claude && status.is_some_and(|s| s.success()) {
+            // An answer without a tool list, or with one that came in a last line without its end,
+            // is not trusted either.
+            let text = String::from_utf8_lossy(&out);
+            let mut lists = text
+                .lines()
+                .filter_map(|line| claude_init(line, self.agentic.is_some()))
+                .peekable();
+            if lists.peek().is_none() || lists.any(|stray| stray) {
+                return Err(
+                    "the model did not show that it had memb's tools only, so its answer was not used"
+                        .into(),
+                );
+            }
+        }
         info.exit_code = status.and_then(|s| s.code());
         if let Ok(kept) = stderr_text.lock() {
             info.absorb(&out, &kept);
@@ -1750,10 +1772,14 @@ mod tests {
                 .join(" ")
         };
         assert_eq!(
-            words("claude --tools Bash Edit --model m --dangerously-skip-permissions --effort medium --mcp-config=a.json --settings s.json --add-dir / /etc -p"),
-            "claude --model m --effort medium -p"
+            words("claude --tools Bash Edit --model m --dangerously-skip-permissions --effort=medium --mcp-config=a.json --add-dir / /etc -p"),
+            "claude -p --model m --effort=medium"
         );
-        assert_eq!(words("claude --model m"), "claude --model m -p");
+        assert_eq!(
+            words("claude -r 1234 -c --chrome --debug-file /x --agent a --flag-of-next-year yes --model m go"),
+            "claude -p --model m"
+        );
+        assert_eq!(words("claude --model --verbose"), "claude -p");
         // The flags memb adds: no tools of any kind without a run, only memb's with one.
         let plain = Backend::from_command("claude -p").unwrap().with_claude();
         let flags = plain.claude_flags();
@@ -1770,7 +1796,9 @@ mod tests {
         );
         let flags = run.claude_flags().join("\n");
         assert!(flags.contains("--tools=\n") && flags.contains("--allowedTools=mcp__memb"));
-        assert!(flags.contains("${MEMB_CURATOR_TOKEN}") && !flags.contains("SECRET-TOKEN"));
+        assert!(!flags.contains("SECRET-TOKEN"));
+        let config = run.agentic.as_ref().unwrap().claude_config();
+        assert!(config.contains("${MEMB_CURATOR_TOKEN}") && !config.contains("SECRET-TOKEN"));
     }
 
     #[test]
@@ -1830,21 +1858,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_claude_run_with_a_stray_tool_is_stopped_before_it_can_go_on() {
-        let script = std::env::temp_dir().join(format!("memb-claude-{}.sh", std::process::id()));
-        let run = |tools: &str, rest: &str| {
-            std::fs::write(
-                &script,
-                format!(
-                    "echo '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\",\"model\":\"m\",\"tools\":{tools}}}'\n{rest}\n"
-                ),
-            )
-            .unwrap();
-            Backend::from_command(&format!("sh {}", script.display()))
+        use std::os::unix::fs::PermissionsExt;
+        let script = std::env::temp_dir().join(format!("memb-claude-{}", std::process::id()));
+        let started_with = |first: &str, rest: &str| {
+            std::fs::write(&script, format!("#!/bin/sh\n{first}\n{rest}\n")).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+            Backend::from_command(&script.display().to_string())
                 .unwrap()
                 .with_claude()
                 .with_timeout(std::time::Duration::from_secs(20))
                 .run_with_info("p")
         };
+        let init = |tools: &str| {
+            format!(
+                r#"{{"type":"system","subtype":"init","session_id":"s1","model":"m","tools":{tools}}}"#
+            )
+        };
+        let run = |tools: &str, rest: &str| started_with(&format!("echo '{}'", init(tools)), rest);
         let started = std::time::Instant::now();
         let (stopped, _) = run(r#"["Bash"]"#, "sleep 15");
         assert_eq!(
@@ -1861,6 +1891,23 @@ mod tests {
         assert_eq!(answer.unwrap(), "hello");
         assert_eq!((info.input_tokens, info.output_tokens), (Some(7), Some(3)));
         assert_eq!(info.model.as_deref(), Some("m"));
+        // The list may arrive in pieces.
+        let (head, tail) = (&init(r#"["Bash"]"#)[..40], &init(r#"["Bash"]"#)[40..]);
+        let started = std::time::Instant::now();
+        let (pieces, _) = started_with(
+            &format!("printf '%s' '{head}'; sleep 0.3; echo '{tail}'"),
+            "sleep 15",
+        );
+        assert!(pieces.is_err() && started.elapsed() < std::time::Duration::from_secs(8));
+        // No list, or one in a line that never ends: the answer is not used.
+        let answer = r#"{"type":"result","is_error":false,"result":"hello"}"#;
+        let (silent, _) = started_with(&format!("echo '{answer}'"), "");
+        assert!(silent.is_err());
+        let (cut, _) = started_with(
+            &format!("echo '{answer}'; printf '%s' '{}'", init(r#"["Bash"]"#)),
+            "",
+        );
+        assert!(cut.is_err());
         let _ = std::fs::remove_file(&script);
     }
 

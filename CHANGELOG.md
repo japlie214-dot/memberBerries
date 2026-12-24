@@ -12,6 +12,7 @@ adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the 
 - **memb catches repeats itself.** A new fact or claim is compared by meaning with those of the graph (lessons already were). An agent is shown the memories that may say it already and has to update one, set the evidence aside, or say that its own is different. A model that works from one prompt cannot be asked, so there a possible repeat waits for you, also with automatic saving on. The limit was checked on made-up memories of unrelated subjects in three languages (`repeat_probe`): it asked about all 12 repeats and about 1 of 14 different memories.
 - **The chain keeps its order.** The models that work as agents used to go first whatever their place; now each model takes its turn where you put it.
 - **opencode 2:** the documented commands are for it now (`--standalone`, and the effort after the model as `#high`). memb adds `--standalone` when a command has neither it nor `--pure`, because opencode 2 otherwise answers through a shared service that memb's isolation does not reach. With opencode 1 your command stays as it is.
+- **An agent that says it is finished while conversations have no answer** is told once which ones.
 - A model that sets something aside and says why is no longer reported as a skipped proposal.
 - agy still works from one prompt: whether it can be held to memb's tools has not been verified.
 

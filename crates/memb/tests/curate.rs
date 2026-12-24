@@ -1462,3 +1462,47 @@ fn a_possible_repeat_from_a_text_model_is_not_applied_by_itself() {
     assert_eq!(summary["held_for_review"], 1, "{err}");
     assert!(err.contains("may repeat a memory"), "{err}");
 }
+
+/// A model that answers from one prompt, an agent and another such model take their turns in the
+/// configured order, each on what is still open, and what was judged is not sent again.
+#[cfg(unix)]
+#[test]
+fn a_mixed_chain_is_tried_in_order_and_a_packet_is_judged_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("mixed", "");
+    let topic = dir.seed();
+    let agent = dir.0.join("claude");
+    std::fs::write(
+        &agent,
+        "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"system\",\"subtype\":\"init\",\"tools\":[]}'\necho '{\"type\":\"result\",\"is_error\":false,\"result\":\"done\"}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(
+        dir.0.join("config.toml"),
+        format!(
+            "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"{FAILS}\"\nfallback_command = \"{}\"\nfallback_command_2 = \"{ANSWERS}\"\n",
+            agent.display()
+        ),
+    )
+    .unwrap();
+    dir.reply(&json!([
+        {"action":"KNOWLEDGE_UPSERT","title":"Release checklist","desc":"Run the gate before tagging","parents":[topic],"source_chunks":[CHUNK]}
+    ]));
+    let out = dir.run(&["curate"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(json_line(&out.stdout)["proposals"], json!([1]));
+    let calls = || -> Vec<u64> {
+        std::fs::read_to_string(dir.0.join("logs").join("agent-calls.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|v| v["purpose"] == "curate")
+            .map(|v| v["slot"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(calls(), [0, 1, 2], "{}", text(&out.stderr));
+    let again = dir.run(&["curate"], "");
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert_eq!(calls(), [0, 1, 2], "a judged packet is not sent again");
+}
