@@ -29,7 +29,7 @@ memb's curator is an **agent that memb starts itself**: a coding program that is
 
 **Good to know**
 - memb adds what it needs to the command: its tools, the limits and the way the answer comes back (no `--input-format`, `--output-format` or the like). Of a `claude` command it keeps only `--model`, `--effort` and `--fallback-model`, of an `agy` command `--model` and `--effort`. Do not start `memb mcp --curator` yourself.
-- opencode's own free models (`opencode/...-free`) do not work: opencode serves them only while its built-in tools are on, and memb switches those off to keep the user's chats safe. Choose another model; do not loosen memb's limits for it.
+- opencode's own free models (`opencode/...-free`) work when the command names one with `-m`. The curator reads the user's chats, and some of these models collect what they are sent: look the model up at https://opencode.ai/docs/zen/ and tell the user before you set it.
 - The next model gets what the one before it left: when it failed, its quota was used up, or it ended too early.
 - `curator.protocol` has no effect any more; `memb config unset curator.protocol` removes it.
 - The daemon reads the setting at its next run. If `memb` is not on the search path, it is in `~/.memberBerries/bin`.

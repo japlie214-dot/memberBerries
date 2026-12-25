@@ -114,7 +114,16 @@ impl Profile {
         if let Some(dir) = cwd {
             command.current_dir(dir);
         }
-        let mut child = command.spawn().unwrap();
+        // Another test that starts a program at this moment holds a program just copied open for
+        // writing until its own has begun, and Linux does not run a file that is open for writing.
+        let mut child = loop {
+            match command.spawn() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                started => break started.unwrap(),
+            }
+        };
         // A refusal can end memb before it reads its input, and then the pipe is gone: that is no
         // failure here, the caller checks what memb said and its exit code.
         match child.stdin.take().unwrap().write_all(stdin.as_bytes()) {

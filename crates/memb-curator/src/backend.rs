@@ -324,6 +324,11 @@ impl Backend {
     /// opencode keeps this session in its own store: `opencode export <session id>` shows it.
     pub fn with_opencode(mut self, home: std::path::PathBuf) -> Self {
         self.opencode_home = Some(home);
+        // What is asked for has to be refused, so nothing may say yes in the user's place.
+        self.argv.retain(|a| {
+            let flag = a.split('=').next().unwrap_or(a);
+            !["--auto", "--yolo", "--dangerously-skip-permissions"].contains(&flag)
+        });
         // memb reads the answer from the events and a used-up quota from the log.
         let has = |argv: &[String], name: &str| {
             argv.iter()
@@ -441,9 +446,14 @@ impl Backend {
             .into_iter()
             .map(|(name, value)| (name, value.into()))
             .collect();
+        let mut permission = serde_json::json!({"*": "deny", "memb_*": "allow"});
+        if self.is_free_opencode() {
+            // Shown to the model, and every use refused: `opencode run` has nobody to ask.
+            permission["read"] = "ask".into();
+        }
         serde_json::json!({
             "autoupdate": false, "share": "disabled", "instructions": [], "plugin": [],
-            "permission": {"*": "deny", "memb_*": "allow"},
+            "permission": permission,
             "mcp": {"memb": {"type": "local", "enabled": true,
                 "command": [a.memb_exe.to_string_lossy(), "mcp", "--curator"],
                 "environment": environment}},
@@ -843,9 +853,14 @@ impl Backend {
                     String::from_utf8_lossy(&kept).into_owned()
                 });
             }
-            // Its message begins with "Free usage limit reached", though waiting does not help.
+            // The same sentence stands for "a tool of opencode has to be on" and for a free allowance
+            // that is used up. Where memb left one on, it can only be the second.
             if opencode && says_refused(&all) {
-                return Some(RunError::Refused);
+                return Some(if self.is_free_opencode() {
+                    RunError::Quota(opencode_retry_after(&String::from_utf8_lossy(&out)))
+                } else {
+                    RunError::Refused
+                });
             }
             quota::is_quota_error(&all).then(|| {
                 let now = std::time::SystemTime::now()
@@ -1158,11 +1173,13 @@ pub enum RunError {
 }
 
 /// Why one of opencode's free models does not work here, for every place that says so.
-pub const REFUSED: &str = "opencode does not serve its free models to memb, because memb switches off opencode's own tools; set another model with `memb config set curator.cli_command \"<command>\"`, or `curator.fallback_command` where it is a fallback";
+pub const REFUSED: &str = "opencode did not serve this free model, or chose one itself because the command names none and no provider is signed in; name a model with `-m`, or set another model with `memb config set curator.cli_command \"<command>\"`, or `curator.fallback_command` where it is a fallback";
 
 /// Whether a command names a free model of opencode's own service. That service answers them only
-/// while opencode's built-in tools are on, and memb switches those off: the curator reads private
-/// chats, and a text in one must not be able to start a command. Seen with opencode 2.6.7.
+/// while a tool of opencode's own is on. For them memb leaves `read` visible, and opencode refuses
+/// each use of it; everything else is off as always. Seen with opencode 2.6.7.
+/// A command that names no model does not count: some free models are there to collect data, so
+/// chats go to one only when the person chose it.
 pub fn free_opencode_model(argv: &[&str]) -> bool {
     let is_opencode = argv.first().is_some_and(|p| {
         let name = p.rsplit(['/', '\\']).next().unwrap_or(p).to_lowercase();
@@ -1386,6 +1403,16 @@ fn opencode_error_lines(stderr: &[u8]) -> String {
         .filter(|l| l.contains("level=ERROR"))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// When opencode says that a request may be made again: `retryAfterMs` of its `error` event.
+fn opencode_retry_after(stream: &str) -> Option<Duration> {
+    stream
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|v| v["type"] == "error")
+        .find_map(|v| v["error"]["retryAfterMs"].as_u64())
+        .map(Duration::from_millis)
 }
 
 /// What opencode's service says when it does not serve a free model.
@@ -1751,6 +1778,42 @@ mod tests {
     }
 
     #[test]
+    fn only_a_free_model_that_is_named_sees_a_tool_of_opencode_and_may_not_use_it() {
+        let launch = |c: &str| {
+            Backend::from_command(c)
+                .unwrap()
+                .with_opencode("/h".into())
+                .with_agentic(
+                    AgenticLaunch {
+                        memb_exe: "/m/memb".into(),
+                        data_dir: "/d".into(),
+                        run_id: "r1".into(),
+                        token: "t".into(),
+                        tools: Vec::new(),
+                    },
+                    DEFAULT_TIMEOUT,
+                )
+        };
+        let permission = |c: &str| {
+            serde_json::from_str::<Value>(&launch(c).opencode_config()).unwrap()["permission"]
+                .clone()
+        };
+        let closed = serde_json::json!({"*": "deny", "memb_*": "allow"});
+        assert_eq!(permission("opencode run -m azure/x"), closed);
+        assert_eq!(permission("opencode run"), closed);
+        let free = "opencode run --auto -m opencode/deepseek-v4.1-flash-free --yolo=true";
+        assert_eq!(
+            permission(free),
+            serde_json::json!({"*": "deny", "memb_*": "allow", "read": "ask"})
+        );
+        let argv = launch(free).argv.join(" ");
+        assert!(
+            !argv.contains("--auto") && !argv.contains("--yolo"),
+            "{argv}"
+        );
+    }
+
+    #[test]
     fn a_free_model_of_opencode_is_known_by_its_name() {
         let free = |c: &str| Backend::from_command(c).unwrap().is_free_opencode();
         for c in [
@@ -1885,6 +1948,24 @@ mod tests {
             assert_eq!(refused.unwrap_err(), RunError::Refused, "{then}");
             assert!(started.elapsed() < Duration::from_secs(12), "{then}");
         }
+        // The same words to a free model that was named, and so had its tool: the allowance is used up.
+        let script = dir.join("opencode");
+        std::fs::write(&script, "#!/bin/sh\necho '{\"type\":\"error\",\"error\":{\"type\":\"provider.free-limit\",\"status\":429,\"retryAfterMs\":3869000}}'\necho 'level=ERROR cause=\"AI.Error: Free usage limit reached. Free models work in OpenCode\"' >&2\nexit 1\n").unwrap();
+        let named = Backend::from_command(&format!(
+            "{} run --standalone -m opencode/x-free",
+            script.display()
+        ))
+        .unwrap()
+        .with_opencode(dir.clone());
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        assert_eq!(
+            named
+                .with_timeout(Duration::from_secs(25))
+                .run_classified("p")
+                .unwrap_err(),
+            RunError::Quota(Some(Duration::from_millis(3_869_000)))
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2219,6 +2300,8 @@ mod tests {
             "{words:?}"
         );
         assert!(has("features.shell_tool=false") && has(r#"web_search="disabled""#));
+        // Every run, also one with a command of the user's own, goes without an AGENTS.md.
+        assert!(has("project_doc_max_bytes=0"), "{words:?}");
         assert!(words
             .iter()
             .any(|w| w.starts_with("mcp_servers.memb.env={")

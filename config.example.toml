@@ -83,8 +83,8 @@ cli_command = "agy --model gemini-4-hydrogen-medium"
                              # fallback. "" turns it off. Without -m opencode takes a model of a provider you are
                              # signed in to; to name one: "opencode run --standalone --print-logs --format json -m azure/gpt-6-luna#high"
                              # (opencode 2; opencode 1 takes --pure and --variant <effort> instead of --standalone and
-                             # #<effort>). opencode's own free models (opencode/...-free) do not work: opencode serves
-                             # them only while its built-in tools are on, and memb switches those off.
+                             # #<effort>). A free model of opencode (opencode/...-free) works when you name it. Some of
+                             # them collect what they are sent: see https://opencode.ai/docs/zen/ first.
                              # A model that reports its quota used up is not called again until the time it
                              # named (or 15 min, doubling to 6 h); see wiki/Operations.md.
 # fallback_command_2 = "claude -p --model claude-haiku-5-5 --effort medium"

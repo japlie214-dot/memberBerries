@@ -1176,9 +1176,9 @@ fn a_new_model_does_not_inherit_the_wait_of_the_one_before() {
 }
 
 /// Real `opencode run` (sterilized by memb) on synthetic chunks. Opt-in: it uses the signed-in
-/// opencode and costs tokens. Of a free model of opencode memb has to say that it is refused, at once.
+/// opencode and costs tokens.
 /// `cargo test -p memb --test curate real_opencode -- --ignored --nocapture --test-threads=1`
-fn real_opencode(tag: &str, model: &str, variant: &str, free: bool) {
+fn real_opencode(tag: &str, model: &str, variant: &str) {
     let dir = Dir::new(tag, "");
     let _ = dir.seed();
     std::fs::write(
@@ -1197,15 +1197,6 @@ fn real_opencode(tag: &str, model: &str, variant: &str, free: bool) {
         text(&out.stdout)
     );
     let err = text(&out.stderr);
-    if free {
-        assert!(
-            !out.status.success() && err.contains("was refused"),
-            "{err}"
-        );
-        assert!(!err.contains("has used up its quota"), "{err}");
-        assert!(started.elapsed().as_secs() < 60, "it stops early");
-        return;
-    }
     assert!(out.status.success(), "{err}");
     assert!(
         err.contains("agent call [summary]") && err.contains("opencode"),
@@ -1227,13 +1218,13 @@ fn real_opencode(tag: &str, model: &str, variant: &str, free: bool) {
 #[test]
 #[ignore]
 fn real_opencode_azure_gpt_6_luna_summarizes_through_memb_curate() {
-    real_opencode("realocluna", "azure/gpt-6-luna", "#high", false);
+    real_opencode("realocluna", "azure/gpt-6-luna", "#high");
 }
 
 #[test]
 #[ignore]
-fn real_opencode_says_that_a_free_model_is_refused() {
-    real_opencode("realocds", "opencode/deepseek-v4.1-flash-free", "", true);
+fn real_opencode_curates_with_a_free_model() {
+    real_opencode("realocds", "opencode/deepseek-v4.1-flash-free", "");
 }
 
 /// The durability gate on a real model: two sessions that both open with a standing-sounding

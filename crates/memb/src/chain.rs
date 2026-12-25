@@ -42,13 +42,6 @@ fn stem(word: &str) -> String {
 pub fn way(command: &str) -> Way {
     let words: Vec<&str> = command.split_whitespace().collect();
     let program = words.first().map(|w| stem(w)).unwrap_or_default();
-    if memb_curator::backend::free_opencode_model(&words) {
-        return Way {
-            agent: true,
-            doubtful: true,
-            text: format!("does not work: {}", memb_curator::backend::REFUSED),
-        };
-    }
     if AGENTS.contains(&program.as_str()) {
         return Way {
             agent: true,
@@ -289,7 +282,7 @@ mod tests {
             assert!(!way.agent && way.doubtful, "{command}: {way:?}");
         }
         let free = way("opencode run -m opencode/deepseek-v4.1-flash-free");
-        assert!(free.doubtful && free.text.contains("free models"));
+        assert!(free.agent && !free.doubtful, "{free:?}");
         assert!(!way("curl -H key:SECRET1 x").text.contains("SECRET1"));
     }
 

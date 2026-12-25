@@ -1,9 +1,9 @@
 //! `memb curate` and `memb proposals`: the explicit, user-run curation commands.
 //!
 //! `memb curate` is the only place memb starts a model, and only the command the user
-//! configured (`[curator] cli_command`). It sends staged conversation chunks to that
-//! command, turns the answer into pending proposals and changes no node. A proposal
-//! only changes a node when the user types its confirmation in `proposals apply`.
+//! configured (`[curator] cli_command`), as an agent with memb's tools. With them it reads the
+//! staged chunks and saves summaries and proposals; its answer is not read for a result. A proposal
+//! only changes a node when the user types its confirmation in `proposals apply`, or auto-apply is on.
 use crate::config::Config;
 use memb_curator::backend::{self, Backend};
 use memb_curator::ledger::{self, Status, StoredProposal};
@@ -361,17 +361,19 @@ impl Models {
         let _ = self.record_call(
             (purpose, slot),
             now,
-            &format!("skipped: {} until {}", waits_for(model), utc_stamp(until)),
+            &format!(
+                "skipped: waits after a used-up quota or a refusal until {}",
+                utc_stamp(until)
+            ),
             &skipped,
             "",
             None,
         );
         let _ = writeln!(
             notice,
-            "memb: agent call [{purpose}] skipped `{}` ({}): {} until {}",
+            "memb: agent call [{purpose}] skipped `{}` ({}): waits after a used-up quota or a refusal until {}",
             model.program(),
             if slot == 0 { "primary" } else { "fallback" },
-            waits_for(model),
             utc_stamp(until)
         );
         Ok(Some(until))
@@ -813,15 +815,6 @@ fn come_back(at: u64, now: u64) -> String {
 
 /// Said when no configured program can work as an agent.
 pub const NO_AGENT: &str = "none of the curator's models can work as an agent with memb's tools, so nothing is curated and every chat stays saved; set one with `memb config set curator.cli_command \"claude -p --model claude-haiku-5-5 --effort medium\"`, or name opencode, agy or codex there";
-
-/// What a model that is not called now is waiting for.
-fn waits_for(model: &Backend) -> &'static str {
-    if model.is_free_opencode() {
-        "wait after a refusal"
-    } else {
-        "quota wait"
-    }
-}
 
 fn after_limit(why: &backend::RunError) -> String {
     match why {
