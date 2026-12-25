@@ -28,6 +28,7 @@ memb's curator is an **agent that memb starts itself**: a coding program that is
 
 **Good to know**
 - memb adds what it needs to the command: its tools, the limits and the way the answer comes back (no `--input-format`, `--output-format` or the like). Of a `claude` command it keeps only `--model`, `--effort` and `--fallback-model`. Do not start `memb mcp --curator` yourself.
+- opencode's own free models (`opencode/...-free`) do not work: opencode serves them only while its built-in tools are on, and memb switches those off to keep the user's chats safe. Choose another model; do not loosen memb's limits for it.
 - The next model is tried only when one fails or its quota is used up.
 - Leave `curator.protocol` at `agentic`; `text` makes every model answer one prompt.
 - The daemon reads the setting at its next run. If `memb` is not on the search path, it is in `~/.memberBerries/bin`.

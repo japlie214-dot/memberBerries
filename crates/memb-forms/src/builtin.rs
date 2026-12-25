@@ -68,6 +68,7 @@ const LESSON: &str = r#"{
     { "name": "when", "type": "text", "required": true, "max_bytes": 240, "description": "The situation, recognisable before the mistake" },
     { "name": "aim", "type": "text", "required": true, "max_bytes": 240, "description": "What the person really wants with it" },
     { "name": "unless", "type": "text", "required": false, "max_bytes": 240, "description": "When it does not apply" },
+    { "name": "details", "type": "text", "required": false, "max_bytes": 4096, "description": "Steps, examples, what was tried, pitfalls. A chat reads them only when it opens the lesson, so the rule itself belongs in desc" },
     { "name": "triggers", "type": "list", "items": "string", "max_items": 12, "description": "Phrases of 4 characters to 60 bytes the person writes when the lesson is needed or was just broken; no two lessons share one" },
     { "name": "start", "type": "boolean", "required": false, "description": "True for the few lessons a session starts with; the curator keeps the choice" }
   ],

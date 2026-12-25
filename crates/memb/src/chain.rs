@@ -78,7 +78,13 @@ fn stem(word: &str) -> String {
 pub fn way(command: &str, protocol: &str) -> Way {
     let words: Vec<&str> = command.split_whitespace().collect();
     let program = words.first().map(|w| stem(w)).unwrap_or_default();
-    let (agent, doubtful, text) = if AGENTS.contains(&program.as_str()) {
+    let (agent, doubtful, text) = if memb_curator::backend::free_opencode_model(&words) {
+        (
+            protocol == "agentic",
+            true,
+            format!("does not work: {}", memb_curator::backend::REFUSED),
+        )
+    } else if AGENTS.contains(&program.as_str()) {
         if protocol == "agentic" {
             (
                 true,
@@ -341,6 +347,11 @@ mod tests {
             let way = way(command, "agentic");
             assert!(!way.agent && way.doubtful, "{command}: {way:?}");
         }
+        let free = way(
+            "opencode run -m opencode/deepseek-v4.1-flash-free",
+            "agentic",
+        );
+        assert!(free.doubtful && free.text.contains("free models"));
         // Nothing is wrong with these; they are only no agents.
         for command in ["codex exec", "agy --model x", "ollama run llama"] {
             let way = way(command, "agentic");

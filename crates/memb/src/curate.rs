@@ -15,7 +15,8 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
-const MAX_CHUNK_TEXT_BYTES: usize = 12 * 1024;
+/// More than a chunk holds. Only one from before 0.69.0, when chunks had no size, can be longer.
+const MAX_CHUNK_TEXT_BYTES: usize = 88 * 1024;
 const MAX_CHUNKS_PER_RUN: usize = 100;
 /// Most chunks summarized (one model call each) in one run.
 const MAX_SUMMARIES_PER_RUN: usize = 20;
@@ -165,6 +166,25 @@ fn utc_stamp(ms: u64) -> String {
     )
 }
 
+/// An empty file by which agy knows that somebody signed in; the sign-in itself is in the keyring of the
+/// system. Without it agy does not look there (1.6.4, Linux) and every call ends with "authentication
+/// failed". Nothing is copied: only whether the file is there is made the same in memb's own home.
+fn follow_agy_sign_in(real: &std::path::Path, home: &std::path::Path) {
+    let mark = |home: &std::path::Path| home.join(".gemini").join("antigravity-unified-session");
+    let (theirs, ours) = (mark(real), mark(home));
+    if theirs == ours {
+        return;
+    }
+    // Best effort: when it fails, agy says that nobody is signed in, as before.
+    if theirs.is_file() {
+        if !ours.is_file() && std::fs::create_dir_all(home.join(".gemini")).is_ok() {
+            let _ = std::fs::write(&ours, "");
+        }
+    } else {
+        let _ = std::fs::remove_file(&ours);
+    }
+}
+
 fn build_backend(command: &str, data_root: &std::path::Path) -> Result<Backend, String> {
     // Started in an empty sandbox directory under the data directory so the model session
     // has no project files to read or change.
@@ -181,6 +201,9 @@ fn build_backend(command: &str, data_root: &std::path::Path) -> Result<Backend, 
         let home = data_root.join("curator-home");
         std::fs::create_dir_all(&home)
             .map_err(|_| "could not create the curator home directory")?;
+        if let Some(real) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+            follow_agy_sign_in(std::path::Path::new(&real), &home);
+        }
         return Ok(backend.with_agy_stream(home));
     }
     let is_opencode = std::path::Path::new(backend.program())
@@ -377,16 +400,17 @@ impl Models {
                 let _ = self.record_call(
                     (purpose, slot),
                     now,
-                    &format!("skipped: quota wait until {}", utc_stamp(until)),
+                    &format!("skipped: {} until {}", waits_for(model), utc_stamp(until)),
                     &skipped,
                     "",
                     None,
                 );
                 let _ = writeln!(
                     notice,
-                    "memb: agent call [{purpose}] skipped `{}` ({}): quota wait until {}",
+                    "memb: agent call [{purpose}] skipped `{}` ({}): {} until {}",
                     model.program(),
                     if slot == 0 { "primary" } else { "fallback" },
+                    waits_for(model),
                     utc_stamp(until)
                 );
                 continue;
@@ -395,6 +419,7 @@ impl Models {
             let outcome = match &result {
                 Ok(_) => "ok".to_string(),
                 Err(backend::RunError::Quota(_)) => "quota used up".to_string(),
+                Err(backend::RunError::Refused) => format!("refused: {}", backend::REFUSED),
                 Err(backend::RunError::Other(r)) => format!("failed: {r}"),
             };
             let copy = self.record_call(
@@ -422,8 +447,9 @@ impl Models {
                     }
                     return Ok(reply);
                 }
-                Err(backend::RunError::Quota(wait)) => {
-                    let wait = wait
+                Err(ref why @ (backend::RunError::Quota(_) | backend::RunError::Refused)) => {
+                    let wait = why
+                        .wait()
                         .unwrap_or_else(|| quota::default_backoff(strikes))
                         .clamp(quota::MIN_BACKOFF, quota::MAX_BACKOFF);
                     let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
@@ -433,8 +459,9 @@ impl Models {
                     })?;
                     let _ = writeln!(
                         notice,
-                        "memb: `{}` has used up its quota; not calling it for {}",
+                        "memb: `{}` {}; not calling it for {}",
                         model.program(),
+                        after_limit(why),
                         in_words(wait_ms)
                     );
                     resume_at = Some(resume_at.map_or(until, |r| r.min(until)));
@@ -448,7 +475,7 @@ impl Models {
         match (failure, resume_at) {
             (Some(reason), _) => Err(reason),
             (None, Some(at)) => Err(format!(
-                "the model quota is used up; curation can resume in about {} (`memb curate --retry-now` tries anyway)",
+                "the model quota is used up, or the model refused; curation can resume in about {} (`memb curate --retry-now` tries anyway)",
                 in_words(at.saturating_sub(now))
             )),
             (None, None) => Err("no model command is configured".into()),
@@ -491,16 +518,17 @@ impl Models {
                 let _ = self.record_call(
                     ("curate", slot),
                     now,
-                    &format!("skipped: quota wait until {}", utc_stamp(until)),
+                    &format!("skipped: {} until {}", waits_for(model), utc_stamp(until)),
                     &skipped,
                     "",
                     None,
                 );
                 let _ = writeln!(
                     notice,
-                    "memb: agent call [curate] skipped `{}` ({}): quota wait until {}",
+                    "memb: agent call [curate] skipped `{}` ({}): {} until {}",
                     model.program(),
                     if slot == 0 { "primary" } else { "fallback" },
+                    waits_for(model),
                     utc_stamp(until)
                 );
                 continue;
@@ -604,6 +632,7 @@ impl Models {
                         Ok(_) if !first || pass.unsettled.is_empty() => "done",
                         Ok(_) => "no_terminal_action",
                         Err(backend::RunError::Quota(_)) => "quota",
+                        Err(backend::RunError::Refused) => "refused",
                         Err(backend::RunError::Other(_)) => "process_failed",
                     },
                 }));
@@ -612,6 +641,7 @@ impl Models {
                     Ok(_) if pass.unsettled.is_empty() => "ok".to_string(),
                     Ok(_) => format!("ended with {} packet(s) unsettled", pass.unsettled.len()),
                     Err(backend::RunError::Quota(_)) => "quota used up".to_string(),
+                    Err(backend::RunError::Refused) => format!("refused: {}", backend::REFUSED),
                     Err(backend::RunError::Other(r)) => format!("failed: {r}"),
                 };
                 let copy = self.record_call(
@@ -662,8 +692,9 @@ impl Models {
                             ));
                         }
                     }
-                    Err(backend::RunError::Quota(wait)) => {
-                        let wait = wait
+                    Err(ref why @ (backend::RunError::Quota(_) | backend::RunError::Refused)) => {
+                        let wait = why
+                            .wait()
                             .unwrap_or_else(|| quota::default_backoff(strikes))
                             .clamp(quota::MIN_BACKOFF, quota::MAX_BACKOFF);
                         let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
@@ -673,8 +704,9 @@ impl Models {
                         })?;
                         let _ = writeln!(
                             notice,
-                            "memb: `{}` has used up its quota; not calling it for {}",
+                            "memb: `{}` {}; not calling it for {}",
                             model.program(),
+                            after_limit(why),
                             in_words(wait_ms)
                         );
                         if first {
@@ -702,6 +734,22 @@ impl Models {
             store.with_db(|db| links::set_quota_backoff(db, slot, 0, 0))?;
         }
         Ok(())
+    }
+}
+
+/// What a model that is not called now is waiting for.
+fn waits_for(model: &Backend) -> &'static str {
+    if model.is_free_opencode() {
+        "wait after a refusal"
+    } else {
+        "quota wait"
+    }
+}
+
+fn after_limit(why: &backend::RunError) -> String {
+    match why {
+        backend::RunError::Refused => format!("was refused: {}", backend::REFUSED),
+        _ => "has used up its quota".into(),
     }
 }
 
@@ -847,7 +895,7 @@ fn flatten(messages: &[memb_scroll::ScrollMessage]) -> String {
         text.push_str(": ");
         if m.content.starts_with(memb_scroll::COMPACTED) {
             // It retells the whole conversation and would leave no room for what was said.
-            text.extend(m.content.chars().take(3_000));
+            text.extend(m.content.chars().take(memb_scroll::COMPACTED_CHARS));
         } else {
             text.push_str(&m.content);
         }
@@ -1141,7 +1189,7 @@ pub fn run_curate(
                 .or_else(|| {
                     pass.resume_at.map(|at| {
                         format!(
-                            "the model quota is used up; curation can resume in about {} (`memb curate --retry-now` tries anyway)",
+                            "the model quota is used up, or the model refused; curation can resume in about {} (`memb curate --retry-now` tries anyway)",
                             in_words(at.saturating_sub(now))
                         )
                     })
@@ -2788,6 +2836,25 @@ mod tests {
         assert!(!threshold_due(&store, now + 2 * THRESHOLD_COOLDOWN_MS).unwrap());
         drop(store);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn memb_knows_whether_somebody_is_signed_in_to_agy() {
+        let root = std::env::temp_dir().join(format!("memb-agy-mark-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (real, home) = (root.join("real"), root.join("ours"));
+        let mark = |at: &std::path::Path| at.join(".gemini/antigravity-unified-session");
+        std::fs::create_dir_all(real.join(".gemini")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        follow_agy_sign_in(&real, &home);
+        assert!(!mark(&home).exists());
+        std::fs::write(mark(&real), "whatever it may hold one day").unwrap();
+        follow_agy_sign_in(&real, &home);
+        assert_eq!(std::fs::read(mark(&home)).unwrap(), b"", "never a copy");
+        std::fs::remove_file(mark(&real)).unwrap();
+        follow_agy_sign_in(&real, &home);
+        assert!(!mark(&home).exists(), "signed out");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

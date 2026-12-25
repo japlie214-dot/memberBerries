@@ -887,7 +887,7 @@ impl Store {
                     after.properties.insert(k, v);
                 }
             }
-            validate_properties(&after.properties).map_err(|e| e.to_string())?;
+            validate_properties(after.form, &after.properties).map_err(|e| e.to_string())?;
         }
         memb_core::validate_lesson(after.form, &after.desc, &after.properties)
             .map_err(|e| e.to_string())?;
@@ -943,6 +943,20 @@ impl Store {
             both.truncate(memb_core::MAX_TRIGGERS);
             if !both.is_empty() {
                 props.insert("triggers".into(), serde_json::json!(both));
+            }
+        }
+        // Nothing worked out is lost with the lesson that goes, unless both do not fit.
+        if !props.contains_key(memb_core::DETAILS) {
+            let (ours, theirs) = (memb_core::details(&kept), memb_core::details(&old));
+            let both = match (ours, theirs) {
+                (Some(a), Some(b)) if a != b => format!("{a}\n\n{b}"),
+                (a, b) => a.or(b).unwrap_or_default().to_owned(),
+            };
+            if both.len() > memb_core::MAX_LESSON_DETAILS_BYTES {
+                return Err("the details of the two lessons do not fit in one: give the merged text in patch.properties.details".into());
+            }
+            if !both.is_empty() {
+                props.insert(memb_core::DETAILS.into(), Value::String(both));
             }
         }
         let mut from = list(&kept, "merged_from");
@@ -1349,7 +1363,7 @@ impl Store {
                 .properties
                 .entry("projects".into())
                 .or_insert(projects);
-            validate_properties(&draft.properties).map_err(|e| e.to_string())?;
+            validate_properties(draft.form, &draft.properties).map_err(|e| e.to_string())?;
         }
 
         let ts = now_ms();
@@ -4238,9 +4252,19 @@ mod edge_store_tests {
         let mut words = patch(json!({"triggers": ["you said so", "try it"]}));
         words.edges = Some(vec![EdgeSpec::to(other)]);
         store.update(two, words).unwrap();
-        let own = json!({"triggers": ["Try it!", "it broke"]});
+        let long = "y".repeat(memb_core::MAX_LESSON_DETAILS_BYTES);
+        let own = json!({"triggers": ["Try it!", "it broke"], "details": long});
         store.update(waiting, patch(own)).unwrap();
+        store
+            .update(two, patch(json!({"details": "1. Run it"})))
+            .unwrap();
         let merge = |p: Value, commit| store.merge_lessons(two, waiting, patch(p), &[], commit);
+        assert!(merge(json!({"projects": ["pier"]}), false)
+            .unwrap_err()
+            .contains("do not fit"));
+        store
+            .update(waiting, patch(json!({"details": "2. Look"})))
+            .unwrap();
         assert!(merge(json!({}), true)
             .unwrap_err()
             .contains("different projects"));
@@ -4249,6 +4273,7 @@ mod edge_store_tests {
         assert_eq!(last(), mark, "a trial writes nothing");
         let done = merge(json!({"projects": ["pier"]}), true).unwrap();
         assert_eq!(seen.properties, done.properties);
+        assert_eq!(done.properties["details"], json!("1. Run it\n\n2. Look"));
         assert_eq!(done.properties["start"], json!(true));
         assert_eq!(done.properties["merged_from"], json!([waiting]));
         assert_eq!(

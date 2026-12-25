@@ -294,10 +294,10 @@ impl Default for Scroll {
     fn default() -> Self {
         Self {
             capture: true,
-            max_messages: 90,
-            retain_tail: 10,
+            max_messages: memb_scroll::SCROLL_MAX_MESSAGES,
+            retain_tail: memb_scroll::SCROLL_RETAIN_TAIL,
             min_prompt_chars: memb_scroll::MIN_PROMPT_CHARS_FOR_RETRIEVAL,
-            dedup_reset_every_n_chunks: 7,
+            dedup_reset_every_n_chunks: memb_scroll::DEFAULT_DEDUP_RESET_CHUNKS,
             ignore_dirs: Vec::new(),
         }
     }
@@ -326,13 +326,9 @@ pub const AGY_COMMAND: &str = "agy --model gemini-4-hydrogen-medium --disable-sl
 /// Codex plugins, skills, hooks, memories and AGENTS.md.
 pub const CODEX_COMMAND: &str = "codex exec -m gpt-6-luna -c model_reasoning_effort=high -s read-only --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -c project_doc_max_bytes=0 --disable apps --disable plugins --disable hooks --disable goals --disable multi_agent --disable in_app_browser --disable browser_use --disable computer_use --disable tool_suggest --disable skill_search --disable skill_mcp_dependency_install --disable view_image --disable sleep_tool --disable remote_plugin --disable plugin_sharing --disable memories";
 
-/// opencode, `opencode/deepseek-v4.1-flash-free`, for `curator.cli_command`.
-/// memb adds the isolation (an empty config directory, permissions denied, no plugins) itself.
-/// Only documented (config.example.toml, wiki/Operations.md); a test keeps the text in step.
-#[cfg(test)]
-pub const OPENCODE_DEEPSEEK_COMMAND: &str =
-    "opencode run --standalone --print-logs --format json -m opencode/deepseek-v4.1-flash-free";
-/// opencode, `azure/gpt-6-luna` at high variant.
+/// opencode, `azure/gpt-6-luna` at high variant, for `curator.cli_command`. memb adds the isolation
+/// (an empty config directory, permissions denied, no plugins) itself. Only documented
+/// (config.example.toml, wiki/Operations.md); a test keeps the text in step.
 #[cfg(test)]
 pub const OPENCODE_LUNA_COMMAND: &str =
     "opencode run --standalone --print-logs --format json -m azure/gpt-6-luna#high";
@@ -386,7 +382,7 @@ impl Default for Scheduler {
             routine_wib_minute: 45,
             cooldown_hours: 20,
             idle_sweep_hours: 24,
-            idle_sweep_min_messages: 45,
+            idle_sweep_min_messages: memb_scroll::IDLE_SWEEP_MIN_MESSAGES,
             obsidian_mirror_dir: None,
         }
     }
@@ -453,7 +449,7 @@ fn within<T: PartialOrd + std::fmt::Display>(key: &str, v: T, lo: T, hi: T) -> R
 
 impl Config {
     pub fn parse(text: &str) -> Result<Self, String> {
-        let config: Config = toml::from_str(text).map_err(|e| {
+        let mut config: Config = toml::from_str(text).map_err(|e| {
             let at = e
                 .span()
                 .map(|s| format!(" at line {}", line_of(text, s.start)))
@@ -463,6 +459,18 @@ impl Config {
                 safe_message(e.message())
             )
         })?;
+        // These two were larger before 0.69.0. A file that names only `retain_tail` was right with them,
+        // and must not stop memb now.
+        let said: toml::Table = text.parse().unwrap_or_default();
+        let names = |part: &str, key: &str| said.get(part).is_some_and(|t| t.get(key).is_some());
+        let tail = config.scroll.retain_tail;
+        if !names("scroll", "max_messages") {
+            config.scroll.max_messages = config.scroll.max_messages.max(tail.saturating_mul(2));
+        }
+        if !names("scheduler", "idle_sweep_min_messages") {
+            let least = &mut config.scheduler.idle_sweep_min_messages;
+            *least = (*least).max(tail.saturating_add(1));
+        }
         config.validate()?;
         Ok(config)
     }
@@ -879,7 +887,7 @@ model = \"m;DROP\"
     #[test]
     fn defaults_match_the_kit_example() {
         let kit = Config::parse(
-            "[storage]\nmax_nodes = 50000\n[scroll]\nmax_messages = 90\nretain_tail = 10\nmin_prompt_chars = 20\ndedup_reset_every_n_chunks = 7\nignore_dirs = [\"*/tmp/*\", \"*/playground/*\"]\n[curator]\nbackend = \"cli\"\ncli_command = \"agy --model gemini-4-hydrogen-medium --disable-slash-commands --input-format stream-json --output-format stream-json --print-timeout 150s\"\nchunk_to_chunk_threshold = 0.72\nchunk_to_node_threshold = 0.70\nstaging_ttl_days = 30\n[scheduler]\nroutine_wib_hour = 15\nroutine_wib_minute = 45\ncooldown_hours = 20\nidle_sweep_hours = 24\nidle_sweep_min_messages = 45\n",
+            "[storage]\nmax_nodes = 50000\n[scroll]\nmax_messages = 30\nretain_tail = 4\nmin_prompt_chars = 20\ndedup_reset_every_n_chunks = 40\nignore_dirs = [\"*/tmp/*\", \"*/playground/*\"]\n[curator]\nbackend = \"cli\"\ncli_command = \"agy --model gemini-4-hydrogen-medium --disable-slash-commands --input-format stream-json --output-format stream-json --print-timeout 150s\"\nchunk_to_chunk_threshold = 0.72\nchunk_to_node_threshold = 0.70\nstaging_ttl_days = 30\n[scheduler]\nroutine_wib_hour = 15\nroutine_wib_minute = 45\ncooldown_hours = 20\nidle_sweep_hours = 24\nidle_sweep_min_messages = 15\n",
         )
         .unwrap();
         assert_eq!(kit.scroll.ignore_dirs.len(), 2);
@@ -980,10 +988,14 @@ model = \"m;DROP\"
             "[scheduler]\ncooldown_hours = 169\n",
             "[scheduler]\nidle_sweep_hours = 0\n",
             "[scheduler]\nidle_sweep_min_messages = 0\n",
-            "[scheduler]\nidle_sweep_min_messages = 10\n",
+            "[scheduler]\nidle_sweep_min_messages = 4\n",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }
+        // Right before 0.69.0, when 90 and 45 were the defaults of the two it leaves out.
+        let old = Config::parse("[scroll]\nretain_tail = 40\n").unwrap();
+        assert_eq!(old.scroll.max_messages, 80);
+        assert_eq!(old.scheduler.idle_sweep_min_messages, 41);
         assert!(Config::parse("[scroll]\nmax_messages = 20\nretain_tail = 10\n[scheduler]\nidle_sweep_min_messages = 11\n").is_ok());
         assert!(
             Config::parse("[scheduler]\nroutine_wib_hour = 0\nroutine_wib_minute = 0\n").is_ok()
@@ -1286,16 +1298,17 @@ score_floor = 0.5
         // The documented opencode commands are the ones the tests and the docs name.
         let example = include_str!("../../../config.example.toml");
         let ops = include_str!("../../../wiki/Operations.md");
-        for command in [OPENCODE_DEEPSEEK_COMMAND, OPENCODE_LUNA_COMMAND] {
-            assert!(example.contains(command), "{command}");
+        assert!(example.contains(OPENCODE_LUNA_COMMAND) && ops.contains(OPENCODE_LUNA_COMMAND));
+        // Nothing recommends a model that opencode refuses to serve to memb.
+        for text in [example, ops] {
+            assert!(!text.contains("-m opencode/"));
         }
-        assert!(ops.contains(OPENCODE_DEEPSEEK_COMMAND));
         // 0.33.0: Codex at medium answered `[]` to curation in every measured run; the default is high.
         assert!(CODEX_COMMAND.contains("model_reasoning_effort=high"));
         assert!(example.contains(CODEX_COMMAND));
         // The chain (0.32.0): the first fallback, then fallback_command_2 and _3; empty ones are skipped.
         let chain = Config::parse(&format!(
-            "[curator]\ncli_command = \"{OPENCODE_DEEPSEEK_COMMAND}\"\nfallback_command = \"{OPENCODE_LUNA_COMMAND}\"\nfallback_command_2 = \"{CODEX_COMMAND}\"\nfallback_command_3 = \"{AGY_COMMAND}\"\n"
+            "[curator]\ncli_command = \"mymodel -p\"\nfallback_command = \"{OPENCODE_LUNA_COMMAND}\"\nfallback_command_2 = \"{CODEX_COMMAND}\"\nfallback_command_3 = \"{AGY_COMMAND}\"\n"
         ))
         .unwrap();
         assert_eq!(

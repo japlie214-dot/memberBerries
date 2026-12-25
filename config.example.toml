@@ -31,10 +31,10 @@
 
 [scroll]                     # chat capture through the host hooks (see wiki/Hooks.md)
 capture = true              # on by default: that is what memb is for. MEMB_SCROLL_CAPTURE=0 (or false here) turns it off; MEMB_NO_MEMORY=1 and ignore_dirs still apply
-max_messages = 90            # 10..=1000: a scroll that reaches this many messages becomes a chunk
-retain_tail = 10             # 1..=max_messages/2: messages kept as overlap after a rollover
+max_messages = 30            # 10..=1000: a scroll that reaches this many messages, or 24 KB of text, becomes a chunk
+retain_tail = 4              # 1..=max_messages/2: messages (at most 3 KB) kept as overlap after a rollover
 min_prompt_chars = 20        # prompts shorter than this never trigger node retrieval
-dedup_reset_every_n_chunks = 7   # besides after a compaction, a node may be shown again once the chunk count crosses a multiple of this
+dedup_reset_every_n_chunks = 40  # besides after a compaction, a node may be shown again once the chunk count crosses a multiple of this
 ignore_dirs = []             # patterns such as "*/tmp/*": matching working directories are never captured
 
 [embeddings]
@@ -87,11 +87,12 @@ cli_command = "agy --model gemini-4-hydrogen-medium --disable-slash-commands --i
 # fallback_command_3 = "..."   # 0.32.0: tried last. A memb from before 0.32.0 refuses a config.toml that names these two keys.
                              # A four-model chain, opencode first (memb isolates opencode itself: an empty home and
                              # config directory, every permission denied, no plugins, MCP servers, rules or skills):
-                             #   cli_command        = "opencode run --standalone --print-logs --format json -m opencode/deepseek-v4.1-flash-free"
-                             #   fallback_command   = "opencode run --standalone --print-logs --format json -m azure/gpt-6-luna#high"
+                             #   cli_command        = "opencode run --standalone --print-logs --format json -m azure/gpt-6-luna#high"
+                             #   fallback_command   = "claude -p --model claude-haiku-5-5 --effort medium"
                              #   fallback_command_2 = the codex command above
-                             #   fallback_command_3 = the agy command above, or Claude Code:
-                             #                        "claude -p --model claude-haiku-5-5 --effort medium"
+                             #   fallback_command_3 = the agy command above
+                             # opencode's own free models (opencode/...-free) do not work: opencode serves them only
+                             # while its built-in tools are on, and memb switches those off.
                              # These are for opencode 2; opencode 1 takes --pure and --variant <effort> instead of
                              # --standalone and #<effort>.
                              # The next model is tried only when one FAILS or reports its quota used up; a model
@@ -120,7 +121,7 @@ routine_wib_hour = 15        # 0..=23, Western Indonesia Time (UTC+7)
 routine_wib_minute = 45      # 0..=59
 cooldown_hours = 20          # 1..=168: minimum time between successful runs
 idle_sweep_hours = 24        # 1..=720: scrolls idle longer than this are chunked
-idle_sweep_min_messages = 45 # shorter chats are saved too, once idle for 72 hours (0.67.0); must exceed scroll.retain_tail
+idle_sweep_min_messages = 15 # shorter chats are saved too, once idle for 72 hours (0.67.0); must exceed scroll.retain_tail
 # obsidian_mirror_dir = "%LOCALAPPDATA%\\memberBerries\\vault"   # absolute, existing; `daemon --mirror-out` overrides
 
 # [backup]                   # used by `memb daemon` (0.62.0). Commented out: a memb from before 0.62.0 refuses a file that has it

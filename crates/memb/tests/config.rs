@@ -290,7 +290,7 @@ fn invalid_config_stops_startup_with_a_message_that_never_echoes_values() {
         ),
         ("[curator]\ncli_command = \"  \"\n", "curator.cli_command"),
         (
-            "[scheduler]\nidle_sweep_min_messages = 5\n",
+            "[scheduler]\nidle_sweep_min_messages = 4\n",
             "must exceed scroll.retain_tail",
         ),
     ] {

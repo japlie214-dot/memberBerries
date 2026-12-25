@@ -1176,11 +1176,41 @@ fn real_codex_summarizes_and_proposes_through_memb_curate() {
     let _ = topic;
 }
 
+#[test]
+fn a_new_model_does_not_inherit_the_wait_of_the_one_before() {
+    let dir = Dir::new("newmodel", "");
+    let waits = |set: Option<u64>| {
+        let store = dir.store();
+        if let Some(until) = set {
+            store
+                .with_db(|db| memb_curator::links::set_quota_backoff(db, 0, until, 3))
+                .unwrap();
+        }
+        store
+            .with_db(|db| memb_curator::links::quota_backoff(db, 0))
+            .unwrap()
+    };
+    assert_eq!(waits(Some(u64::MAX)).1, 3);
+    let out = dir.run(&["config", "set", "scroll.capture", "true"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(waits(None).1, 3, "another setting leaves it");
+    let out = dir.run(
+        &[
+            "config",
+            "set",
+            "curator.cli_command",
+            "claude -p --model claude-haiku-5-5",
+        ],
+        "",
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(waits(None), (0, 0));
+}
+
 /// Real `opencode run` (sterilized by memb) on synthetic chunks. Opt-in: it uses the signed-in
-/// opencode and costs tokens. The free DeepSeek model may answer with its usage limit; that is
-/// accepted if memb names it as a used-up quota and returns at once.
+/// opencode and costs tokens. Of a free model of opencode memb has to say that it is refused, at once.
 /// `cargo test -p memb --test curate real_opencode -- --ignored --nocapture --test-threads=1`
-fn real_opencode(tag: &str, model: &str, variant: &str, may_hit_quota: bool) {
+fn real_opencode(tag: &str, model: &str, variant: &str, free: bool) {
     let dir = Dir::new(tag, "");
     let _ = dir.seed();
     std::fs::write(
@@ -1199,11 +1229,13 @@ fn real_opencode(tag: &str, model: &str, variant: &str, may_hit_quota: bool) {
         text(&out.stdout)
     );
     let err = text(&out.stderr);
-    if may_hit_quota && !out.status.success() && err.contains("quota") {
+    if free {
         assert!(
-            started.elapsed().as_secs() < 60,
-            "a quota error must stop the run early"
+            !out.status.success() && err.contains("was refused"),
+            "{err}"
         );
+        assert!(!err.contains("has used up its quota"), "{err}");
+        assert!(started.elapsed().as_secs() < 60, "it stops early");
         return;
     }
     assert!(out.status.success(), "{err}");
@@ -1235,7 +1267,7 @@ fn real_opencode_azure_gpt_6_luna_summarizes_through_memb_curate() {
 
 #[test]
 #[ignore]
-fn real_opencode_deepseek_free_summarizes_or_reports_its_quota() {
+fn real_opencode_says_that_a_free_model_is_refused() {
     real_opencode("realocds", "opencode/deepseek-v4.1-flash-free", "", true);
 }
 

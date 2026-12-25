@@ -6,12 +6,21 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCROLL_MAX_MESSAGES: usize = 90;
-pub const SCROLL_RETAIN_TAIL: usize = 10;
+pub const SCROLL_MAX_MESSAGES: usize = 30;
+pub const SCROLL_RETAIN_TAIL: usize = 4;
+/// The most text in one chunk, so that its summary is made from all of it. By number alone a chunk held
+/// 138 KB in the middle of nine real chats, and the summary read the first 12. Of 24 decisions spread
+/// over 157 KB it then kept 3; with chunks of this size all 24. A single longer message is a chunk alone.
+pub const MOST_CHUNK_BYTES: usize = 24 * 1024;
+/// The most of it that is repeated at the beginning of the next one.
+const MOST_TAIL_BYTES: usize = 3 * 1024;
+/// How much of the agent's summary of a compacted chat goes to the model: it retells everything.
+pub const COMPACTED_CHARS: usize = 3_000;
 /// Short commands ("commit and push the change") are where a standing rule matters most; what
 /// keeps small talk quiet is `memb_rag::recall`, not the length.
 pub const MIN_PROMPT_CHARS_FOR_RETRIEVAL: usize = 20;
-pub const DEFAULT_DEDUP_RESET_CHUNKS: u32 = 7;
+/// About as many messages as before chunks had a size: they are smaller now.
+pub const DEFAULT_DEDUP_RESET_CHUNKS: u32 = 40;
 
 pub const SCROLLS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("scrolls_v1");
 pub const CHUNKS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("scroll_chunks_v1");
@@ -28,7 +37,7 @@ pub const EVIDENCE_TABLE: TableDefinition<&str, &[u8]> =
 /// are never evidence: no chunk, summary, vector or curator prompt holds or reads them.
 pub const TITLES_TABLE: TableDefinition<&str, &str> = TableDefinition::new("session_titles_v1");
 pub const MAX_SESSION_TITLE_CHARS: usize = 120;
-pub const IDLE_SWEEP_MIN_MESSAGES: usize = 45;
+pub const IDLE_SWEEP_MIN_MESSAGES: usize = 15;
 pub const DEFAULT_IDLE_MS: u64 = 24 * 60 * 60 * 1000;
 pub const MAX_CHUNK_LIST: usize = 100;
 
@@ -245,6 +254,72 @@ pub fn is_memory_disabled(cwd: Option<&str>, ignore_dirs: &[String]) -> bool {
     false
 }
 
+/// What a message takes of a chunk's room: its text as the model is given it, and its role.
+fn weight(m: &ScrollMessage) -> usize {
+    let text = if m.content.starts_with(COMPACTED) {
+        let end = m.content.char_indices().nth(COMPACTED_CHARS);
+        end.map_or(m.content.len(), |(at, _)| at)
+    } else {
+        m.content.len()
+    };
+    text + "assistant: \n".len()
+}
+
+/// How many messages at the end of `messages` are kept for the next chunk.
+fn tail_of(messages: &[ScrollMessage], most: usize) -> usize {
+    let mut used = 0;
+    messages
+        .iter()
+        .rev()
+        .take(most.min(messages.len().saturating_sub(1)))
+        .take_while(|m| {
+            used += weight(m);
+            used <= MOST_TAIL_BYTES
+        })
+        .count()
+}
+
+/// Takes full chunks off the beginning of a chat: each ends before the message that would make it
+/// longer than [`MOST_CHUNK_BYTES`], or with its `max_messages`th. What stays is less than a chunk and
+/// begins with the end of the last one. With `all` the rest becomes a chunk too.
+fn take_chunks(
+    messages: &mut Vec<ScrollMessage>,
+    max_messages: usize,
+    retain_tail: usize,
+    all: bool,
+) -> Vec<Vec<ScrollMessage>> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    loop {
+        let (mut end, mut used) = (start, 0);
+        while end < messages.len() && end - start < max_messages {
+            used += weight(&messages[end]);
+            if used > MOST_CHUNK_BYTES && end > start {
+                break;
+            }
+            end += 1;
+        }
+        let is_full = end < messages.len() || end - start >= max_messages;
+        if end == start || !(is_full || all) {
+            break;
+        }
+        parts.push(messages[start..end].to_vec());
+        let is_last = end == messages.len();
+        start = end - tail_of(&messages[start..end], retain_tail);
+        if is_last {
+            break;
+        }
+        // The next message must fit beside what is repeated, or nothing would move on.
+        while start < end
+            && messages[start..=end].iter().map(weight).sum::<usize>() > MOST_CHUNK_BYTES
+        {
+            start += 1;
+        }
+    }
+    messages.drain(..start);
+    parts
+}
+
 pub fn append_message(
     db: &Database,
     session_id: &str,
@@ -343,14 +418,21 @@ pub fn append_message_at(
             .unwrap_or_default();
         meta.last_active_ms = meta.last_active_ms.max(ts);
 
-        let emitted = if scroll.messages.len() >= limits.max_messages {
+        // More than one only for a chat from before chunks had a size.
+        let mut emitted = None;
+        for messages in take_chunks(
+            &mut scroll.messages,
+            limits.max_messages,
+            limits.retain_tail,
+            false,
+        ) {
             let chunk_index = meta.total_chunks;
             let chunk_id = format!("chk_{session_id}_{chunk_index:04}");
             let chunk = ScrollChunk {
                 chunk_id: chunk_id.clone(),
                 session_id: session_id.to_string(),
                 chunk_index,
-                messages: scroll.messages.clone(),
+                messages,
                 summary: None,
                 created_at_ms: ts,
                 curated: false,
@@ -361,14 +443,9 @@ pub fn append_message_at(
             chunks
                 .insert(chunk_id.as_str(), cbytes.as_slice())
                 .map_err(|e| e.to_string())?;
-
-            let keep_from = scroll.messages.len().saturating_sub(limits.retain_tail);
-            scroll.messages = scroll.messages.split_off(keep_from);
             meta.total_chunks += 1;
-            Some(chunk)
-        } else {
-            None
-        };
+            emitted = Some(chunk);
+        }
 
         let sbytes = serde_json::to_vec(&scroll).map_err(|e| e.to_string())?;
         let mbytes = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
@@ -384,8 +461,8 @@ pub fn append_message_at(
     Ok(rolled_chunk)
 }
 
-/// Flush at most 100 idle sessions atomically. The last ten messages overlap the chunk.
-/// Strictly more than `idle_ms` must have elapsed, and 45 messages are required.
+/// Flush at most 100 idle sessions atomically. The last few messages overlap the chunk.
+/// Strictly more than `idle_ms` must have elapsed, and 15 messages are required.
 pub fn sweep_idle_scrolls(
     db: &Database,
     now_ms: u64,
@@ -519,44 +596,43 @@ fn sweep_where(
                 })
                 .transpose()?
                 .ok_or("missing session metadata")?;
-            let index = meta.total_chunks;
-            let next = index.checked_add(1).ok_or("chunk counter overflow")?;
-            let chunk_id = format!("chk_{session}_{index:04}");
-            if chunks
-                .get(chunk_id.as_str())
-                .map_err(|e| e.to_string())?
-                .is_some()
-            {
-                return Err("chunk already exists".into());
+            for messages in take_chunks(&mut scroll.messages, usize::MAX, retain_tail, true) {
+                let index = meta.total_chunks;
+                let next = index.checked_add(1).ok_or("chunk counter overflow")?;
+                let chunk_id = format!("chk_{session}_{index:04}");
+                if chunks
+                    .get(chunk_id.as_str())
+                    .map_err(|e| e.to_string())?
+                    .is_some()
+                {
+                    return Err("chunk already exists".into());
+                }
+                let chunk = ScrollChunk {
+                    chunk_id: chunk_id.clone(),
+                    session_id: session.clone(),
+                    chunk_index: index,
+                    messages,
+                    summary: None,
+                    created_at_ms: now_ms,
+                    curated: false,
+                    explicit_signal: None,
+                    summary_vec: None,
+                };
+                meta.total_chunks = next;
+                let cb = serde_json::to_vec(&chunk).map_err(|e| e.to_string())?;
+                chunks
+                    .insert(chunk_id.as_str(), cb.as_slice())
+                    .map_err(|e| e.to_string())?;
+                result.push(chunk);
             }
-            let chunk = ScrollChunk {
-                chunk_id: chunk_id.clone(),
-                session_id: session.clone(),
-                chunk_index: index,
-                messages: scroll.messages.clone(),
-                summary: None,
-                created_at_ms: now_ms,
-                curated: false,
-                explicit_signal: None,
-                summary_vec: None,
-            };
-            scroll.messages = scroll
-                .messages
-                .split_off(scroll.messages.len().saturating_sub(retain_tail));
-            meta.total_chunks = next;
-            let cb = serde_json::to_vec(&chunk).map_err(|e| e.to_string())?;
             let sb = serde_json::to_vec(&scroll).map_err(|e| e.to_string())?;
             let mb = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
-            chunks
-                .insert(chunk_id.as_str(), cb.as_slice())
-                .map_err(|e| e.to_string())?;
             scrolls
                 .insert(session.as_str(), sb.as_slice())
                 .map_err(|e| e.to_string())?;
             metas
                 .insert(session.as_str(), mb.as_slice())
                 .map_err(|e| e.to_string())?;
-            result.push(chunk);
         }
         result
     };
@@ -1135,7 +1211,7 @@ pub fn read_scroll(db: &Database, session_id: &str) -> Result<Option<ChatScroll>
 /// Phase 4 storage hygiene: deletes scrolls with fewer than `thin_below` messages that
 /// have not changed for `older_than_ms` (what is left of a session after its chunks were
 /// saved, or a chat in which next to nothing was said). One in which the person wrote
-/// [`SHORT_CHAT_MIN_BYTES`] or more that no chunk holds stays until [`sweep_short_scrolls`] has saved
+/// `SHORT_CHAT_MIN_BYTES` or more that no chunk holds stays until [`sweep_short_scrolls`] has saved
 /// it; a shorter one goes unsaved. Chunks and nodes are never touched, and the
 /// per-session chunk counter is kept while the session has chunks (a new chunk must not
 /// reuse an old chunk id). Returns how many scrolls were removed.
@@ -1661,17 +1737,17 @@ mod tests {
     }
 
     #[test]
-    fn idle_sweep_leaves_a_scroll_of_44_messages_and_chunks_one_of_45() {
+    fn idle_sweep_leaves_a_scroll_of_14_messages_and_chunks_one_of_15() {
         let path = std::env::temp_dir().join(format!("memb_scroll_idle_floor_{}.redb", now_ms()));
         let db = Database::create(&path).unwrap();
-        for i in 0..44 {
+        for i in 0..14 {
             assert!(
                 append_message(&db, "small", "cc", Role::User, format!("m{i}"), true)
                     .unwrap()
                     .is_none()
             );
         }
-        for i in 0..45 {
+        for i in 0..15 {
             assert!(
                 append_message(&db, "big", "cc", Role::User, format!("m{i}"), true)
                     .unwrap()
@@ -1687,11 +1763,11 @@ mod tests {
         assert_eq!(swept.len(), 1);
         assert_eq!(
             (swept[0].session_id.as_str(), swept[0].messages.len()),
-            ("big", 45)
+            ("big", 15)
         );
         assert_eq!(
             read_scroll(&db, "small").unwrap().unwrap().messages.len(),
-            44
+            14
         );
         assert_eq!(
             read_scroll(&db, "big").unwrap().unwrap().messages.len(),
@@ -2093,8 +2169,8 @@ mod tests {
                 append_message_with(&db, "x", "cc", Role::User, "hi".into(), true, &bad).is_err()
             );
         }
-        // Sweep: threshold and retained tail are parameters; 30 messages idle since `old`.
-        for i in 0..30 {
+        // Sweep: threshold and retained tail are parameters; 25 messages idle since `old`.
+        for i in 0..25 {
             append_message_with(
                 &db,
                 "idle",
@@ -2107,16 +2183,16 @@ mod tests {
             .unwrap();
         }
         let now = read_scroll(&db, "idle").unwrap().unwrap().updated_at_ms + 10_000;
-        assert!(sweep_idle_scrolls_with(&db, now, 5_000, 31, 3)
+        assert!(sweep_idle_scrolls_with(&db, now, 5_000, 26, 3)
             .unwrap()
             .is_empty()); // below threshold
-        assert!(sweep_idle_scrolls_with(&db, now, 20_000, 30, 3)
+        assert!(sweep_idle_scrolls_with(&db, now, 20_000, 25, 3)
             .unwrap()
             .is_empty()); // not idle long enough
         assert!(sweep_idle_scrolls_with(&db, now, 5_000, 3, 3).is_err()); // threshold must exceed the tail
-        let swept = sweep_idle_scrolls_with(&db, now, 5_000, 30, 3).unwrap();
+        let swept = sweep_idle_scrolls_with(&db, now, 5_000, 25, 3).unwrap();
         assert_eq!(swept.len(), 1);
-        assert_eq!(swept[0].messages.len(), 30);
+        assert_eq!(swept[0].messages.len(), 25);
         assert_eq!(read_scroll(&db, "idle").unwrap().unwrap().messages.len(), 3);
         drop(db);
         std::fs::remove_file(&p).unwrap();
@@ -2299,38 +2375,87 @@ mod tests {
         std::fs::remove_file(&p).unwrap();
     }
 
+    /// Every message once, in order, beside what a chunk repeats of the one before it.
     #[test]
-    fn rollover_at_90_retains_last_10_and_resets_dedup_at_7_chunks() {
+    fn a_chunk_ends_before_it_is_too_long_and_nothing_is_lost() {
+        let say = |i: usize, bytes: usize| ScrollMessage {
+            role: Role::User,
+            content: format!("{i:04}{}", "x".repeat(bytes)),
+            ts_ms: i as u64,
+        };
+        let size = |c: &[ScrollMessage]| c.iter().map(weight).sum::<usize>();
+        let whole = |parts: &[Vec<ScrollMessage>], rest: &[ScrollMessage], n: usize| {
+            let mut next = 0;
+            for m in parts.iter().flatten().chain(rest) {
+                assert!(m.ts_ms <= next, "{next} is missing");
+                next = next.max(m.ts_ms + 1);
+            }
+            assert_eq!(next, n as u64);
+        };
+        // As it was before chunks had a size: a long chat, cut up at once.
+        let sizes = [300, 9_000, 40, 16_000, 2_000, 700, 15_900, 16_000, 5, 1_200];
+        let mut chat: Vec<_> = (0..200).map(|i| say(i, sizes[i % 10])).collect();
+        let parts = take_chunks(&mut chat, 90, 10, false);
+        whole(&parts, &chat, 200);
+        assert!(parts.len() > 30);
+        for p in &parts {
+            assert!(size(p) <= MOST_CHUNK_BYTES && p.len() <= 90);
+        }
+        // The chat goes on from there message by message, and an idle one is saved to its end.
+        let again = take_chunks(&mut chat, 90, 10, false);
+        assert!(again.is_empty(), "less than a chunk stays");
+        let last = take_chunks(&mut chat, usize::MAX, 10, true);
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0].last().unwrap().ts_ms, 199);
+        // A message longer than a chunk is one alone, the first and the last too.
+        let mut chat = vec![say(0, 50_000), say(1, 10), say(2, 50_000), say(3, 50_000)];
+        let parts = take_chunks(&mut chat, 30, 4, true);
+        whole(&parts, &chat, 4);
+        assert_eq!(
+            parts.iter().filter(|p| size(p) > MOST_CHUNK_BYTES).count(),
+            3
+        );
+        assert!(take_chunks(&mut Vec::new(), 30, 4, true).is_empty());
+        // A summary the agent wrote counts for the part of it that is read.
+        let retold = ScrollMessage {
+            content: format!("{COMPACTED}{}", "x".repeat(60_000)),
+            ..say(0, 0)
+        };
+        assert!(weight(&retold) < 3_100);
+    }
+
+    #[test]
+    fn rollover_at_30_retains_the_last_4_and_resets_dedup_after_7_chunks() {
         let p = std::env::temp_dir().join(format!("memb_scroll_{}.redb", now_ms()));
         let db = Database::create(&p).unwrap();
         let mut chunks = 0;
         assert!(append_message(&db, "s1", "cc", Role::User, "disabled".into(), false).is_err());
         assert!(should_inject_and_mark(&db, "s1", 42, 7).unwrap());
-        for i in 0..570 {
+        for i in 0..186 {
             let emitted =
                 append_message(&db, "s1", "cc", Role::User, format!("msg {i}"), true).unwrap();
             if let Some(chunk) = emitted {
                 chunks += 1;
-                assert_eq!(chunk.messages.len(), 90);
+                assert_eq!(chunk.messages.len(), 30);
                 if chunks < 7 {
                     assert!(!should_inject_and_mark(&db, "s1", 42, 7).unwrap());
                 }
             }
-            if i == 88 {
+            if i == 28 {
                 assert_eq!(chunks, 0);
             }
         }
         assert_eq!(chunks, 7);
         assert!(should_inject_and_mark(&db, "s1", 42, 7).unwrap());
         assert!(!should_inject_and_mark(&db, "s1", 42, 7).unwrap());
-        let page = read_chunk(&db, "chk_s1_0000", 85, 100).unwrap().unwrap();
+        let page = read_chunk(&db, "chk_s1_0000", 25, 100).unwrap().unwrap();
         assert_eq!(page["messages"].as_array().unwrap().len(), 5);
         let r = db.begin_read().unwrap();
         let table = r.open_table(SCROLLS_TABLE).unwrap();
         let raw = table.get("s1").unwrap().unwrap();
         let scroll: ChatScroll = serde_json::from_slice(raw.value()).unwrap();
-        assert_eq!(scroll.messages.len(), 10);
-        assert_eq!(scroll.messages[0].content, "msg 560");
+        assert_eq!(scroll.messages.len(), 4);
+        assert_eq!(scroll.messages[0].content, "msg 182");
         drop(raw);
         drop(table);
         drop(r);

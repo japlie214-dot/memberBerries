@@ -539,8 +539,16 @@ pub fn validate_desc(desc: &str) -> Result<String, ValidationError> {
     Ok(trimmed.to_string())
 }
 
-pub fn validate_properties(props: &BTreeMap<String, Value>) -> Result<(), ValidationError> {
-    let serialized = serde_json::to_string(props)
+/// The `details` of a lesson have room of their own and do not count here.
+pub fn validate_properties(
+    form: Form,
+    props: &BTreeMap<String, Value>,
+) -> Result<(), ValidationError> {
+    let counted: BTreeMap<&String, &Value> = props
+        .iter()
+        .filter(|(k, _)| form != Form::Lesson || *k != DETAILS)
+        .collect();
+    let serialized = serde_json::to_string(&counted)
         .map_err(|e| ValidationError(format!("invalid properties JSON: {e}")))?;
     if serialized.len() > MAX_PROPERTIES_BYTES {
         return Err(ValidationError(format!(
@@ -555,6 +563,10 @@ pub const MOST_AT_START: usize = 7;
 /// A lesson is read at the start of every session it counts for, so its texts are short.
 pub const MAX_LESSON_DESC_BYTES: usize = 500;
 pub const MAX_LESSON_FIELD_BYTES: usize = 240;
+/// The property with the second layer of a lesson: steps, examples, what was tried, pitfalls. A chat is
+/// given the rule and told that there is more; only a lesson of the Handbook brings its details along.
+pub const DETAILS: &str = "details";
+pub const MAX_LESSON_DETAILS_BYTES: usize = 4096;
 
 /// Most trigger phrases of one lesson, and how long one may be.
 pub const MAX_TRIGGERS: usize = 12;
@@ -592,6 +604,20 @@ pub fn validate_lesson(
                 )))
             }
         }
+    }
+    let is_text = |v: &Value| {
+        v.as_str().is_some_and(|t| {
+            !t.trim().is_empty()
+                && t.len() <= MAX_LESSON_DETAILS_BYTES
+                && !t
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        })
+    };
+    if props.get(DETAILS).is_some_and(|v| !is_text(v)) {
+        return Err(ValidationError(format!(
+            "lesson property details must be text of 1 to {MAX_LESSON_DETAILS_BYTES} bytes"
+        )));
     }
     if props.get("start").is_some_and(|v| !v.is_boolean()) {
         return Err(ValidationError(
@@ -659,6 +685,15 @@ pub fn triggers(node: &Node) -> Vec<&str> {
         .and_then(Value::as_array)
         .map(|all| all.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default()
+}
+
+/// The second layer of a lesson, when it has one.
+pub fn details(node: &Node) -> Option<&str> {
+    let text = node
+        .properties
+        .get(DETAILS)
+        .filter(|_| node.form == Form::Lesson)?;
+    text.as_str().map(str::trim).filter(|t| !t.is_empty())
 }
 
 /// How many letters of the text's words the lesson's triggers cover, 0 when none is in it: two
@@ -826,7 +861,7 @@ impl Draft {
         let title = validate_title(&self.title)?;
         let desc = validate_desc(&self.desc)?;
         let edges = normalize_edges(self.form, &self.edges)?;
-        validate_properties(&self.properties)?;
+        validate_properties(self.form, &self.properties)?;
         validate_lesson(self.form, &desc, &self.properties)?;
         Ok(ValidDraft {
             title,
@@ -1063,6 +1098,31 @@ mod tests {
 mod edge_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_details_of_a_lesson_have_room_of_their_own() {
+        let check = |form: Form, details: Value, other: usize| {
+            let props = BTreeMap::from([
+                ("when".to_string(), json!("w")),
+                ("aim".to_string(), json!("a")),
+                ("details".to_string(), details),
+                ("source".to_string(), json!("s".repeat(other))),
+            ]);
+            validate_properties(form, &props).and_then(|()| validate_lesson(form, "d", &props))
+        };
+        let full = json!("x".repeat(MAX_LESSON_DETAILS_BYTES));
+        assert!(check(Form::Lesson, full.clone(), 4000).is_ok());
+        assert!(check(Form::Lesson, json!("1. Do\n2. Look"), 0).is_ok());
+        assert!(check(Form::Lesson, full.clone(), MAX_PROPERTIES_BYTES).is_err());
+        assert!(check(Form::Fact, full, 4000).is_err(), "only a lesson");
+        for bad in [
+            json!("x".repeat(MAX_LESSON_DETAILS_BYTES + 1)),
+            json!(" "),
+            json!(["a"]),
+        ] {
+            assert!(check(Form::Lesson, bad, 0).is_err());
+        }
+    }
 
     #[test]
     fn triggers_are_a_short_list_of_short_phrases() {

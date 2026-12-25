@@ -8,6 +8,9 @@ use std::path::Path;
 pub const MOST_PER_MESSAGE: usize = 2;
 /// Room for the lessons a session starts with, apart from `retrieval.max_inject_tokens`.
 const MOST_BYTES: usize = 5000;
+/// The longest line a lesson of the person can make: `desc`, three parts and the words between.
+pub const MOST_LINE: usize =
+    memb_core::MAX_LESSON_DESC_BYTES + 3 * memb_core::MAX_LESSON_FIELD_BYTES + 130;
 /// They are the one thing in memb an agent is asked to follow, so it says where they come from and
 /// what goes before them.
 const HEADING: &str = "Lessons from memb: how this person wants work done, learned from what they had to correct. \
@@ -77,6 +80,17 @@ fn line(n: &Node) -> String {
     if let Some(unless) = part("unless") {
         text += &format!(" Not when: {unless}.");
     }
+    match memb_core::details(n) {
+        // Whoever reads these cannot have opened them before, and there are few.
+        Some(details) if n.pocket == memb_core::handbook::POCKET => {
+            text += &format!(
+                " Details: {}",
+                details.split_whitespace().collect::<Vec<_>>().join(" ")
+            );
+        }
+        Some(_) => text += &format!(" Details: `inspect` {} before you do it.", n.id),
+        None => {}
+    }
     text
 }
 
@@ -134,6 +148,34 @@ mod tests {
             "{text}"
         );
         assert_eq!(list(&[]).0, "");
+    }
+
+    #[test]
+    fn details_are_pointed_at_and_those_of_the_handbook_are_given() {
+        let (_, mut own) = lesson(2, true, &[]);
+        own.properties
+            .insert("details".into(), json!("1. Start it\n2. Look"));
+        let (text, _) = list(&[&own]);
+        assert!(
+            text.ends_with("Details: `inspect` 2 before you do it.") && !text.contains("Start it"),
+            "{text}"
+        );
+        // All of the Handbook at once, whole, leaves half of what a hook may add to the rest.
+        let book = memb_core::handbook::nodes(true);
+        let (text, shown) = list_under(HANDBOOK_HEADING, &book.values().collect::<Vec<_>>());
+        assert_eq!(shown.len(), book.len());
+        assert!(text.len() < 4000, "{}", text.len());
+        for n in book.values() {
+            let details = memb_core::details(n).expect("each has details");
+            assert!(text.contains(details), "#{}", n.id);
+        }
+        let long = "x".repeat(memb_core::MAX_LESSON_FIELD_BYTES);
+        for part in ["when", "aim", "unless"] {
+            own.properties.insert(part.into(), json!(long));
+        }
+        own.desc = "x".repeat(memb_core::MAX_LESSON_DESC_BYTES);
+        own.id = u64::from(u32::MAX);
+        assert!(line(&own).len() <= MOST_LINE);
     }
 
     #[test]

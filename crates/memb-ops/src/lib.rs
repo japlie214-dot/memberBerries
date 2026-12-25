@@ -323,7 +323,7 @@ pub fn write_obsidian_mirror(nodes: &BTreeMap<u64, Node>, dir: &Path) -> Result<
         return Err("mirror destination must be an existing directory".into());
     }
     for node in nodes.values().filter(|n| n.status == NodeStatus::Active) {
-        memb_core::validate_properties(&node.properties).map_err(|e| e.to_string())?;
+        memb_core::validate_properties(node.form, &node.properties).map_err(|e| e.to_string())?;
     }
     let mut count = 0;
     for node in nodes.values().filter(|n| n.status == NodeStatus::Active) {

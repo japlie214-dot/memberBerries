@@ -331,6 +331,11 @@ impl Backend {
         self
     }
 
+    /// See [`free_opencode_model`].
+    pub fn is_free_opencode(&self) -> bool {
+        free_opencode_model(&self.argv.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
     /// The program name only (never the arguments), for status messages.
     pub fn program(&self) -> &str {
         &self.argv[0]
@@ -690,6 +695,10 @@ impl Backend {
                     String::from_utf8_lossy(&kept).into_owned()
                 });
             }
+            // Its message begins with "Free usage limit reached", though waiting does not help.
+            if opencode && says_refused(&all) {
+                return Some(RunError::Refused);
+            }
             quota::is_quota_error(&all).then(|| {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -986,7 +995,41 @@ fn clip(s: &str) -> String {
 pub enum RunError {
     /// The model's usage quota or rate limit is used up; the wait it asked for, if it said.
     Quota(Option<Duration>),
+    /// opencode's service does not serve this free model to memb (see [`free_opencode_model`]).
+    Refused,
     Other(String),
+}
+
+/// Why one of opencode's free models does not work here, for every place that says so.
+pub const REFUSED: &str = "opencode does not serve its free models to memb, because memb switches off opencode's own tools; set another model with `memb config set curator.cli_command \"<command>\"`, or `curator.fallback_command` where it is a fallback";
+
+/// Whether a command names a free model of opencode's own service. That service answers them only
+/// while opencode's built-in tools are on, and memb switches those off: the curator reads private
+/// chats, and a text in one must not be able to start a command. Seen with opencode 2.6.7.
+pub fn free_opencode_model(argv: &[&str]) -> bool {
+    let is_opencode = argv.first().is_some_and(|p| {
+        let name = p.rsplit(['/', '\\']).next().unwrap_or(p).to_lowercase();
+        name.split('.').next() == Some("opencode")
+    });
+    let named = argv.iter().enumerate().find_map(|(i, a)| match *a {
+        "-m" | "--model" => argv.get(i + 1).copied(),
+        _ => a.strip_prefix("--model=").or_else(|| a.strip_prefix("-m=")),
+    });
+    is_opencode
+        && named
+            .and_then(|m| m.strip_prefix("opencode/"))
+            .map(|m| m.split('#').next().unwrap_or(m))
+            .is_some_and(|m| m.ends_with("-free") || m == "big-pickle")
+}
+
+impl RunError {
+    /// The wait that the model asked for, if it said.
+    pub fn wait(&self) -> Option<Duration> {
+        match self {
+            Self::Quota(wait) => *wait,
+            _ => None,
+        }
+    }
 }
 
 impl From<String> for RunError {
@@ -1005,6 +1048,7 @@ impl From<RunError> for String {
     fn from(e: RunError) -> Self {
         match e {
             RunError::Quota(_) => "the model's usage quota is used up".into(),
+            RunError::Refused => REFUSED.into(),
             RunError::Other(s) => s,
         }
     }
@@ -1162,11 +1206,16 @@ fn opencode_error_lines(stderr: &[u8]) -> String {
         .join("\n")
 }
 
-/// opencode logged a failed model request (it then waits instead of exiting).
+/// What opencode's service says when it does not serve a free model.
+fn says_refused(text: &str) -> bool {
+    text.to_lowercase().contains("free models work in opencode")
+}
+
+/// opencode logged a failed model request (it may then wait instead of exiting).
 fn opencode_stream_failed(stderr: &[u8]) -> bool {
     String::from_utf8_lossy(stderr)
         .lines()
-        .any(|l| l.contains("level=ERROR") && l.contains("stream error"))
+        .any(|l| l.contains("level=ERROR") && (l.contains("stream error") || says_refused(l)))
 }
 
 /// Stops the command and, on Windows, the processes it started.
@@ -1318,7 +1367,7 @@ pub fn build_packet_prompt(
 }
 
 /// Largest conversation text accepted for one summary prompt.
-pub const MAX_SUMMARY_INPUT_BYTES: usize = 24 * 1024;
+pub const MAX_SUMMARY_INPUT_BYTES: usize = 89 * 1024;
 const MAX_SUMMARY_BULLETS: usize = 10;
 const MAX_SUMMARY_BULLET_CHARS: usize = 300;
 
@@ -1988,6 +2037,28 @@ mod tests {
     }
 
     #[test]
+    fn a_free_model_of_opencode_is_known_by_its_name() {
+        let free = |c: &str| Backend::from_command(c).unwrap().is_free_opencode();
+        for c in [
+            "opencode run -m opencode/deepseek-v4.1-flash-free",
+            "opencode run --model=opencode/hy4-flash-free#high",
+            "/usr/bin/opencode run --model opencode/big-pickle",
+        ] {
+            assert!(free(c), "{c}");
+        }
+        for c in [
+            "opencode run -m azure/gpt-6-luna#high",
+            "opencode run -m other/some-free",
+            "opencode run -m opencode/some-paid",
+            "opencode run",
+            "opencode run -m",
+            "claude -p --model opencode/x-free",
+        ] {
+            assert!(!free(c), "{c}");
+        }
+    }
+
+    #[test]
     fn opencode_never_answers_through_its_shared_service() {
         let of = |c: &str| Backend::from_command(c).unwrap().with_opencode("/h".into());
         let adds = |c: &str, version| of(c).needs_standalone(|| version);
@@ -2165,6 +2236,28 @@ mod tests {
         Backend::from_command(&format!("cmd /C {}", path.display())).unwrap()
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn a_free_model_that_opencode_refuses_is_no_quota_and_stops_the_run() {
+        let dir = std::env::temp_dir().join(format!("memb-oc-refused-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The line is what opencode 2.6.7 wrote, without its stack. It ended by itself then; one that
+        // stays is stopped at once too.
+        for then in ["exit 1", "sleep 30"] {
+            let script = dir.join("opencode.sh");
+            std::fs::write(&script, format!("echo 'timestamp=2026-12-25T10:47:38.374Z level=ERROR run=804a8ca6 message=\"Failed to drain Session\" cause=\"AI.Error: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going\"' >&2\n{then}\n")).unwrap();
+            let started = std::time::Instant::now();
+            let refused = Backend::from_command(&format!("sh {}", script.display()))
+                .unwrap()
+                .with_opencode(dir.clone())
+                .with_timeout(Duration::from_secs(25))
+                .run_classified("p");
+            assert_eq!(refused.unwrap_err(), RunError::Refused, "{then}");
+            assert!(started.elapsed() < Duration::from_secs(12), "{then}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn an_opencode_run_is_isolated_read_and_stopped_early_on_a_quota_error() {
@@ -2195,6 +2288,27 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+        // opencode 2 refuses its free models without its own tools: no quota, and waiting does not
+        // help. The line is what opencode 2.6.7 wrote, without its stack. It ended by itself then; one
+        // that stays is stopped at once too.
+        for (name, then) in [
+            ("refused", "exit /b 1"),
+            ("refused-stays", "ping -n 30 127.0.0.1 >nul"),
+        ] {
+            let refused = stub_script(
+                name,
+                &format!("echo timestamp=2026-12-25T10:47:38.374Z level=ERROR run=804a8ca6 message=\"Failed to drain Session\" cause=\"AI.Error: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going\" 1>&2\r\n{then}"),
+            )
+            .with_opencode(home.clone())
+            .with_timeout(Duration::from_secs(25));
+            let started = Instant::now();
+            assert_eq!(
+                refused.run_classified("p").unwrap_err(),
+                RunError::Refused,
+                "{name}"
+            );
+            assert!(started.elapsed() < Duration::from_secs(12), "{name}");
+        }
         // A failed request that is not a quota message is an ordinary failure, also stopped early.
         let other = stub_script(
             "other",
