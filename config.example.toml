@@ -87,11 +87,12 @@ cli_command = "agy --model gemini-4-hydrogen-medium --disable-slash-commands --i
 # fallback_command_3 = "..."   # 0.32.0: tried last. A memb from before 0.32.0 refuses a config.toml that names these two keys.
                              # A four-model chain, opencode first (memb isolates opencode itself: an empty home and
                              # config directory, every permission denied, no plugins, MCP servers, rules or skills):
-                             #   cli_command        = "opencode run --standalone --print-logs --format json -m opencode/deepseek-v4.1-flash-free"
-                             #   fallback_command   = "opencode run --standalone --print-logs --format json -m azure/gpt-6-luna#high"
+                             #   cli_command        = "opencode run --standalone --print-logs --format json -m azure/gpt-6-luna#high"
+                             #   fallback_command   = "claude -p --model claude-haiku-5-5 --effort medium"
                              #   fallback_command_2 = the codex command above
-                             #   fallback_command_3 = the agy command above, or Claude Code:
-                             #                        "claude -p --model claude-haiku-5-5 --effort medium"
+                             #   fallback_command_3 = the agy command above
+                             # opencode's own free models (opencode/...-free) do not work: opencode serves them only
+                             # while its built-in tools are on, and memb switches those off.
                              # These are for opencode 2; opencode 1 takes --pure and --variant <effort> instead of
                              # --standalone and #<effort>.
                              # The next model is tried only when one FAILS or reports its quota used up; a model

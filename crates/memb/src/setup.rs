@@ -872,6 +872,22 @@ pub fn config_unset(root: &Path, key: &str, write: bool) -> Result<(String, bool
     Ok((format!("{key}: back to the default"), older))
 }
 
+/// A wait belongs to a place in the curator's chain, so a model that is put there would inherit the
+/// one of the model before it. Where the store cannot be opened, says how to end it by hand.
+fn forget_waits(root: &Path) {
+    if !root.join("memory.redb").is_file() {
+        return;
+    }
+    let done = memb_store::Store::open(root).and_then(|store| {
+        (0..4).try_for_each(|slot| {
+            store.with_db(|db| memb_curator::links::set_quota_backoff(db, slot, 0, 0))
+        })
+    });
+    if done.is_err() {
+        println!("A model that waits after a used-up quota or a refusal goes on waiting: the database is in use. `memb curate --retry-now` ends the wait.");
+    }
+}
+
 pub fn run_config(root: &Path, args: &[String]) -> i32 {
     let path = root.join("config.toml");
     let effective = || Config::load(root);
@@ -899,6 +915,7 @@ pub fn run_config(root: &Path, args: &[String]) -> i32 {
             let (key, shown, older) = config_set(root, key, value, true)?;
             println!("{key} = {shown}");
             if crate::chain::KEYS.contains(&key.as_str()) {
+                forget_waits(root);
                 println!("The curator's chain, in the order it is tried:");
                 for line in crate::chain::lines(&effective()?) {
                     println!("{line}");
@@ -913,6 +930,9 @@ pub fn run_config(root: &Path, args: &[String]) -> i32 {
         [cmd, key] if cmd == "unset" => {
             let (message, older) = config_unset(root, key, true)?;
             println!("{message}");
+            if crate::chain::KEYS.contains(&canonical_key(key)) {
+                forget_waits(root);
+            }
             if older {
                 println!("{}", older_memb(key));
             }

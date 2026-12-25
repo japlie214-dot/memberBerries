@@ -377,16 +377,17 @@ impl Models {
                 let _ = self.record_call(
                     (purpose, slot),
                     now,
-                    &format!("skipped: quota wait until {}", utc_stamp(until)),
+                    &format!("skipped: {} until {}", waits_for(model), utc_stamp(until)),
                     &skipped,
                     "",
                     None,
                 );
                 let _ = writeln!(
                     notice,
-                    "memb: agent call [{purpose}] skipped `{}` ({}): quota wait until {}",
+                    "memb: agent call [{purpose}] skipped `{}` ({}): {} until {}",
                     model.program(),
                     if slot == 0 { "primary" } else { "fallback" },
+                    waits_for(model),
                     utc_stamp(until)
                 );
                 continue;
@@ -395,6 +396,7 @@ impl Models {
             let outcome = match &result {
                 Ok(_) => "ok".to_string(),
                 Err(backend::RunError::Quota(_)) => "quota used up".to_string(),
+                Err(backend::RunError::Refused) => format!("refused: {}", backend::REFUSED),
                 Err(backend::RunError::Other(r)) => format!("failed: {r}"),
             };
             let copy = self.record_call(
@@ -422,8 +424,9 @@ impl Models {
                     }
                     return Ok(reply);
                 }
-                Err(backend::RunError::Quota(wait)) => {
-                    let wait = wait
+                Err(ref why @ (backend::RunError::Quota(_) | backend::RunError::Refused)) => {
+                    let wait = why
+                        .wait()
                         .unwrap_or_else(|| quota::default_backoff(strikes))
                         .clamp(quota::MIN_BACKOFF, quota::MAX_BACKOFF);
                     let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
@@ -433,8 +436,9 @@ impl Models {
                     })?;
                     let _ = writeln!(
                         notice,
-                        "memb: `{}` has used up its quota; not calling it for {}",
+                        "memb: `{}` {}; not calling it for {}",
                         model.program(),
+                        after_limit(why),
                         in_words(wait_ms)
                     );
                     resume_at = Some(resume_at.map_or(until, |r| r.min(until)));
@@ -448,7 +452,7 @@ impl Models {
         match (failure, resume_at) {
             (Some(reason), _) => Err(reason),
             (None, Some(at)) => Err(format!(
-                "the model quota is used up; curation can resume in about {} (`memb curate --retry-now` tries anyway)",
+                "the model quota is used up, or the model refused; curation can resume in about {} (`memb curate --retry-now` tries anyway)",
                 in_words(at.saturating_sub(now))
             )),
             (None, None) => Err("no model command is configured".into()),
@@ -491,16 +495,17 @@ impl Models {
                 let _ = self.record_call(
                     ("curate", slot),
                     now,
-                    &format!("skipped: quota wait until {}", utc_stamp(until)),
+                    &format!("skipped: {} until {}", waits_for(model), utc_stamp(until)),
                     &skipped,
                     "",
                     None,
                 );
                 let _ = writeln!(
                     notice,
-                    "memb: agent call [curate] skipped `{}` ({}): quota wait until {}",
+                    "memb: agent call [curate] skipped `{}` ({}): {} until {}",
                     model.program(),
                     if slot == 0 { "primary" } else { "fallback" },
+                    waits_for(model),
                     utc_stamp(until)
                 );
                 continue;
@@ -604,6 +609,7 @@ impl Models {
                         Ok(_) if !first || pass.unsettled.is_empty() => "done",
                         Ok(_) => "no_terminal_action",
                         Err(backend::RunError::Quota(_)) => "quota",
+                        Err(backend::RunError::Refused) => "refused",
                         Err(backend::RunError::Other(_)) => "process_failed",
                     },
                 }));
@@ -612,6 +618,7 @@ impl Models {
                     Ok(_) if pass.unsettled.is_empty() => "ok".to_string(),
                     Ok(_) => format!("ended with {} packet(s) unsettled", pass.unsettled.len()),
                     Err(backend::RunError::Quota(_)) => "quota used up".to_string(),
+                    Err(backend::RunError::Refused) => format!("refused: {}", backend::REFUSED),
                     Err(backend::RunError::Other(r)) => format!("failed: {r}"),
                 };
                 let copy = self.record_call(
@@ -662,8 +669,9 @@ impl Models {
                             ));
                         }
                     }
-                    Err(backend::RunError::Quota(wait)) => {
-                        let wait = wait
+                    Err(ref why @ (backend::RunError::Quota(_) | backend::RunError::Refused)) => {
+                        let wait = why
+                            .wait()
                             .unwrap_or_else(|| quota::default_backoff(strikes))
                             .clamp(quota::MIN_BACKOFF, quota::MAX_BACKOFF);
                         let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
@@ -673,8 +681,9 @@ impl Models {
                         })?;
                         let _ = writeln!(
                             notice,
-                            "memb: `{}` has used up its quota; not calling it for {}",
+                            "memb: `{}` {}; not calling it for {}",
                             model.program(),
+                            after_limit(why),
                             in_words(wait_ms)
                         );
                         if first {
@@ -702,6 +711,22 @@ impl Models {
             store.with_db(|db| links::set_quota_backoff(db, slot, 0, 0))?;
         }
         Ok(())
+    }
+}
+
+/// What a model that is not called now is waiting for.
+fn waits_for(model: &Backend) -> &'static str {
+    if model.is_free_opencode() {
+        "wait after a refusal"
+    } else {
+        "quota wait"
+    }
+}
+
+fn after_limit(why: &backend::RunError) -> String {
+    match why {
+        backend::RunError::Refused => format!("was refused: {}", backend::REFUSED),
+        _ => "has used up its quota".into(),
     }
 }
 
@@ -1141,7 +1166,7 @@ pub fn run_curate(
                 .or_else(|| {
                     pass.resume_at.map(|at| {
                         format!(
-                            "the model quota is used up; curation can resume in about {} (`memb curate --retry-now` tries anyway)",
+                            "the model quota is used up, or the model refused; curation can resume in about {} (`memb curate --retry-now` tries anyway)",
                             in_words(at.saturating_sub(now))
                         )
                     })

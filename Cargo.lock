@@ -3673,7 +3673,7 @@ dependencies = [
 
 [[package]]
 name = "memb"
-version = "0.68.1"
+version = "0.68.2"
 dependencies = [
  "flate2",
  "kingfisher-scanner",
@@ -3699,7 +3699,7 @@ dependencies = [
 
 [[package]]
 name = "memb-core"
-version = "0.68.1"
+version = "0.68.2"
 dependencies = [
  "regex",
  "serde",
@@ -3708,7 +3708,7 @@ dependencies = [
 
 [[package]]
 name = "memb-curator"
-version = "0.68.1"
+version = "0.68.2"
 dependencies = [
  "memb-core",
  "memb-embed",
@@ -3723,7 +3723,7 @@ dependencies = [
 
 [[package]]
 name = "memb-embed"
-version = "0.68.1"
+version = "0.68.2"
 dependencies = [
  "memb-win",
  "ort",
@@ -3737,7 +3737,7 @@ dependencies = [
 
 [[package]]
 name = "memb-forms"
-version = "0.68.1"
+version = "0.68.2"
 dependencies = [
  "memb-core",
  "memb-store",
@@ -3748,7 +3748,7 @@ dependencies = [
 
 [[package]]
 name = "memb-ops"
-version = "0.68.1"
+version = "0.68.2"
 dependencies = [
  "memb-core",
  "memb-store",
@@ -3759,7 +3759,7 @@ dependencies = [
 
 [[package]]
 name = "memb-rag"
-version = "0.68.1"
+version = "0.68.2"
 dependencies = [
  "memb-core",
  "memb-embed",
@@ -3770,7 +3770,7 @@ dependencies = [
 
 [[package]]
 name = "memb-scroll"
-version = "0.68.1"
+version = "0.68.2"
 dependencies = [
  "redb",
  "serde",
@@ -3779,7 +3779,7 @@ dependencies = [
 
 [[package]]
 name = "memb-store"
-version = "0.68.1"
+version = "0.68.2"
 dependencies = [
  "memb-core",
  "redb",
@@ -3790,7 +3790,7 @@ dependencies = [
 
 [[package]]
 name = "memb-win"
-version = "0.68.1"
+version = "0.68.2"
 dependencies = [
  "libc",
  "windows-sys 0.59.0",

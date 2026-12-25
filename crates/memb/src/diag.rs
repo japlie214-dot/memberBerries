@@ -726,7 +726,7 @@ pub fn doctor(
                         if until > now_ms {
                             let mins = (until - now_ms).div_ceil(60_000);
                             curation.push_str(&format!(
-                                "; model {} waits for its quota ~{mins} min (hit {strikes}x)",
+                                "; model {} waits ~{mins} min after a used-up quota or a refusal (hit {strikes}x)",
                                 slot + 1
                             ));
                         }
