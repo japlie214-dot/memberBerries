@@ -199,17 +199,32 @@ impl Backend {
     /// opencode keeps this session in its own store: `opencode export <session id>` shows it.
     pub fn with_opencode(mut self, home: std::path::PathBuf) -> Self {
         self.opencode_home = Some(home);
-        // opencode 2 answers through a background service that is shared with the user's own
-        // sessions and never sees this isolation, unless it is told to run on its own.
-        // `--pure` is the mark of a command written for opencode 1, which has no such service.
-        if !self
-            .argv
-            .iter()
-            .any(|a| a == "--standalone" || a == "--pure")
-        {
-            self.argv.push("--standalone".into());
+        // memb reads the answer from the events and a used-up quota from the log.
+        let has = |argv: &[String], name: &str| {
+            argv.iter()
+                .any(|a| a == name || a.starts_with(&format!("{name}=")))
+        };
+        if !has(&self.argv, "--format") {
+            self.argv.extend(["--format".into(), "json".into()]);
+        }
+        if !has(&self.argv, "--print-logs") {
+            self.argv.push("--print-logs".into());
         }
         self
+    }
+
+    /// Whether `--standalone` has to be added. opencode 2 answers through a background service that
+    /// is shared with the user's own sessions and never sees memb's isolation, unless it is told to
+    /// run on its own. opencode 1 has no such service and refuses the flag; `--pure` is the mark of a
+    /// command written for it, and without either flag `version` is asked. One that says nothing
+    /// counts as opencode 2: then the run fails rather than leaving the isolation.
+    fn needs_standalone(&self, version: impl FnOnce() -> Option<u32>) -> bool {
+        self.opencode_home.is_some()
+            && !self
+                .argv
+                .iter()
+                .any(|a| a == "--standalone" || a == "--pure")
+            && version().is_none_or(|major| major >= 2)
     }
 
     /// Speaks Claude Code's event stream and confines it: no built-in tools, no settings files,
@@ -413,6 +428,9 @@ impl Backend {
         }
         let mut command = Command::new(resolve_program(&self.argv[0]));
         command.args(&self.argv[1..]).env("MEMB_INTERNAL", "1");
+        if self.needs_standalone(|| major_version(&self.argv[0])) {
+            command.arg("--standalone");
+        }
         if let Some(home) = &self.agy_home {
             command.env("USERPROFILE", home).env("HOME", home);
         }
@@ -1034,6 +1052,35 @@ fn resolve_program(program: &str) -> std::ffi::OsString {
         }
     }
     program.into()
+}
+
+/// The first number of what `<program> --version` prints; `None` when it does not say within ten seconds.
+fn major_version(program: &str) -> Option<u32> {
+    let mut child = Command::new(resolve_program(program))
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut said = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut said).ok()?;
+    major(&said)
+}
+
+/// `1.19.6`, `v2.0.1` or `opencode 2.0.1`.
+fn major(said: &str) -> Option<u32> {
+    let last = said.split_whitespace().last()?;
+    last.trim_start_matches('v').split('.').next()?.parse().ok()
 }
 
 /// The answer of an `opencode run --format json` run: the `text` parts, in order.
@@ -1942,18 +1989,28 @@ mod tests {
 
     #[test]
     fn opencode_never_answers_through_its_shared_service() {
-        let has = |c: &str| {
-            Backend::from_command(c)
-                .unwrap()
-                .with_opencode("/h".into())
-                .argv
-                .iter()
-                .filter(|a| *a == "--standalone")
-                .count()
-        };
-        assert_eq!(has("opencode run -m a/b"), 1);
-        assert_eq!(has("opencode run --standalone -m a/b"), 1);
-        assert_eq!(has("opencode run --pure -m a/b"), 0);
+        let of = |c: &str| Backend::from_command(c).unwrap().with_opencode("/h".into());
+        let adds = |c: &str, version| of(c).needs_standalone(|| version);
+        assert!(adds("opencode run -m a/b", Some(2)));
+        assert!(adds("opencode run -m a/b", None), "in doubt it is isolated");
+        assert!(!adds("opencode run -m a/b", Some(1)), "it refuses the flag");
+        assert!(!adds("opencode run --standalone -m a/b", Some(2)));
+        assert!(!adds("opencode run --pure -m a/b", Some(1)));
+        // What opencode 1.19.6 prints, and other ways to say it.
+        for (said, want) in [
+            ("1.19.6\n", Some(1)),
+            ("opencode v2.0.1", Some(2)),
+            ("", None),
+        ] {
+            assert_eq!(super::major(said), want, "{said}");
+        }
+        // What memb reads the answer with is there once, whoever wrote it.
+        for c in ["opencode run", "opencode run --print-logs --format json"] {
+            let words = of(c).argv;
+            for flag in ["--format", "--print-logs"] {
+                assert_eq!(words.iter().filter(|a| *a == flag).count(), 1, "{c}");
+            }
+        }
     }
 
     #[test]

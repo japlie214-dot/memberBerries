@@ -80,7 +80,7 @@ class SkillHeaders(unittest.TestCase):
 
     def test_every_skill_header_is_plain_yaml(self):
         files = sorted((HERE.parent / "packages" / "cowork" / "skills").glob("*/SKILL.md"))
-        self.assertGreaterEqual(len(files), 3)
+        self.assertGreaterEqual(len(files), 4)
         for path in files:
             lines = path.read_text(encoding="utf-8").split("---")[1].strip().splitlines()
             keys = dict(line.split(": ", 1) for line in lines)

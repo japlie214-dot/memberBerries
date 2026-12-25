@@ -1899,7 +1899,7 @@ fn parse_status(name: &str) -> Option<Status> {
 }
 
 pub const CURATE_USAGE: &str =
-    "Usage: memb curate [--dry-run | --retry-now] | memb curate report [--since <N>d|<N>h]";
+    "Usage: memb curate [--dry-run | --retry-now | --test] | memb curate report [--since <N>d|<N>h]";
 pub const PROPOSALS_USAGE: &str = "Usage: memb proposals [--status pending|applying|applied|rejected|expired] [--limit <1-200>] | memb proposals show <id> | memb proposals apply <id> | memb proposals reject <id> | memb proposals rollback <id> | memb proposals rollback --run <run> | memb proposals --run <run> | memb proposals audit [<limit>] | memb proposals pause | memb proposals resume";
 
 /// What a `proposals` command line asks for.

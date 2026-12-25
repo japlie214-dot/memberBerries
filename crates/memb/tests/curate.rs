@@ -1653,3 +1653,60 @@ fn a_second_look_that_cannot_start_loses_nothing() {
     assert!(again.status.success(), "{}", text(&again.stderr));
     assert_eq!(curate_calls(&dir), [0], "it was judged");
 }
+
+#[test]
+fn a_changed_chain_says_how_each_model_runs_and_a_try_out_leaves_nothing_behind() {
+    let dir = Dir::new("chain", "");
+    let set = |command: &str| {
+        let out = dir.run(&["config", "set", "curator.cli_command", command], "");
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    assert!(set("claude -p --model x").contains("1 claude: runs as an agent"));
+    let wrapped = set("cmd /C claude -p --model x");
+    assert!(
+        wrapped.contains("1 CHECK cmd:") && wrapped.contains("before `claude`"),
+        "{wrapped}"
+    );
+    // A setting of something else says nothing about models.
+    let other = dir.run(&["config", "set", "curator.staging_ttl_days", "20"], "");
+    assert!(!text(&other.stdout).contains("chain"));
+
+    let answer = dir.0.join("answer.json");
+    let body = json!({"summary": ["A bullet"], "explicit_signal": true, "proposals": [
+        {"action":"KNOWLEDGE_UPSERT","title":"Grace period","desc":"Ten seconds","parents":[1],"source_chunks":["chk_cc_try-out_0000"]}]});
+    std::fs::write(&answer, body.to_string()).unwrap();
+    let node = dir.seed();
+    let print = if cfg!(windows) { "cmd /C type" } else { "cat" };
+    set(&format!("{print} {}", answer.display()));
+    let out = dir.run(&["curate", "--test"], "");
+    let said = text(&out.stdout);
+    assert!(out.status.success(), "{said}{}", text(&out.stderr));
+    assert!(
+        said.contains("answered one prompt, not as an agent, 1 proposed"),
+        "{said}"
+    );
+    set(FAILS);
+    let out = dir.run(&["curate", "--test"], "");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stdout).contains("DID NOT WORK"));
+
+    let left = std::fs::read_dir(&dir.0).unwrap().flatten();
+    assert!(
+        !left
+            .into_iter()
+            .any(|e| e.file_name().to_string_lossy().starts_with("curator-try")),
+        "the folder of the try-out is gone"
+    );
+    let store = dir.store();
+    assert_eq!(store.load_all_nodes().unwrap().len(), 1, "only node {node}");
+    let proposals = dir_proposals(&store);
+    assert_eq!(proposals, 0, "nothing was queued for the real memories");
+}
+
+fn dir_proposals(store: &Store) -> usize {
+    store
+        .with_db(|db| memb_curator::ledger::list(db, None, 10))
+        .unwrap()
+        .len()
+}

@@ -898,6 +898,13 @@ pub fn run_config(root: &Path, args: &[String]) -> i32 {
         [cmd, key, value] if cmd == "set" => {
             let (key, shown, older) = config_set(root, key, value, true)?;
             println!("{key} = {shown}");
+            if crate::chain::KEYS.contains(&key.as_str()) {
+                println!("The curator's chain, in the order it is tried:");
+                for line in crate::chain::lines(&effective()?) {
+                    println!("{line}");
+                }
+                println!("`memb curate --test` tries each of them on a made-up chat.");
+            }
             if older {
                 println!("{}", older_memb(&key));
             }
