@@ -10,6 +10,7 @@ adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the 
 - **A lesson can hold details.** The rule stays short, because chats are given it by themselves. The new property `details` has 4,096 bytes of its own for steps, examples, what was tried and pitfalls. A chat is told that there is more and opens the lesson when it needs it. A lesson stays one memory. The curator and the skill `remember` know it, and two lessons that become one keep the details of both.
 - **The lessons built into memb come with their details at once,** and both have some now: an example of the mark, and what a good commit message looks like.
 - **What memb adds to a chat always arrives whole.** Claude Code shows an agent only the beginning of a hook's answer of more than 10,000 characters. Many long lessons together with a high `retrieval.max_inject_tokens` could pass that; memb now stays below it.
+- **Antigravity (`agy`) works as curator on Linux.** memb runs it with a home folder of its own, and there agy did not look for your sign-in in the system's keyring: every call ended with "authentication failed". memb now tells it that you are signed in; the sign-in itself is neither read nor copied.
 - **An older memb** can import and show a lesson with details, but refuses to change its properties when they are over 4,096 bytes together. Update memb there first.
 
 ## 0.68.2 (2026-12-25)

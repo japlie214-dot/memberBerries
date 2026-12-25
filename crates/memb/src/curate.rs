@@ -165,6 +165,25 @@ fn utc_stamp(ms: u64) -> String {
     )
 }
 
+/// An empty file by which agy knows that somebody signed in; the sign-in itself is in the keyring of the
+/// system. Without it agy does not look there (1.6.4, Linux) and every call ends with "authentication
+/// failed". Nothing is copied: only whether the file is there is made the same in memb's own home.
+fn follow_agy_sign_in(real: &std::path::Path, home: &std::path::Path) {
+    let mark = |home: &std::path::Path| home.join(".gemini").join("antigravity-unified-session");
+    let (theirs, ours) = (mark(real), mark(home));
+    if theirs == ours {
+        return;
+    }
+    // Best effort: when it fails, agy says that nobody is signed in, as before.
+    if theirs.is_file() {
+        if !ours.is_file() && std::fs::create_dir_all(home.join(".gemini")).is_ok() {
+            let _ = std::fs::write(&ours, "");
+        }
+    } else {
+        let _ = std::fs::remove_file(&ours);
+    }
+}
+
 fn build_backend(command: &str, data_root: &std::path::Path) -> Result<Backend, String> {
     // Started in an empty sandbox directory under the data directory so the model session
     // has no project files to read or change.
@@ -181,6 +200,9 @@ fn build_backend(command: &str, data_root: &std::path::Path) -> Result<Backend, 
         let home = data_root.join("curator-home");
         std::fs::create_dir_all(&home)
             .map_err(|_| "could not create the curator home directory")?;
+        if let Some(real) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+            follow_agy_sign_in(std::path::Path::new(&real), &home);
+        }
         return Ok(backend.with_agy_stream(home));
     }
     let is_opencode = std::path::Path::new(backend.program())
@@ -2813,6 +2835,25 @@ mod tests {
         assert!(!threshold_due(&store, now + 2 * THRESHOLD_COOLDOWN_MS).unwrap());
         drop(store);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn memb_knows_whether_somebody_is_signed_in_to_agy() {
+        let root = std::env::temp_dir().join(format!("memb-agy-mark-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (real, home) = (root.join("real"), root.join("ours"));
+        let mark = |at: &std::path::Path| at.join(".gemini/antigravity-unified-session");
+        std::fs::create_dir_all(real.join(".gemini")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        follow_agy_sign_in(&real, &home);
+        assert!(!mark(&home).exists());
+        std::fs::write(mark(&real), "whatever it may hold one day").unwrap();
+        follow_agy_sign_in(&real, &home);
+        assert_eq!(std::fs::read(mark(&home)).unwrap(), b"", "never a copy");
+        std::fs::remove_file(mark(&real)).unwrap();
+        follow_agy_sign_in(&real, &home);
+        assert!(!mark(&home).exists(), "signed out");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
