@@ -331,6 +331,11 @@ impl Backend {
         self
     }
 
+    /// See [`free_opencode_model`].
+    pub fn is_free_opencode(&self) -> bool {
+        free_opencode_model(&self.argv.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
     /// The program name only (never the arguments), for status messages.
     pub fn program(&self) -> &str {
         &self.argv[0]
@@ -690,6 +695,10 @@ impl Backend {
                     String::from_utf8_lossy(&kept).into_owned()
                 });
             }
+            // Its message begins with "Free usage limit reached", though waiting does not help.
+            if opencode && all.to_lowercase().contains("free models work in opencode") {
+                return Some(RunError::Refused);
+            }
             quota::is_quota_error(&all).then(|| {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -986,7 +995,41 @@ fn clip(s: &str) -> String {
 pub enum RunError {
     /// The model's usage quota or rate limit is used up; the wait it asked for, if it said.
     Quota(Option<Duration>),
+    /// opencode's service does not serve this free model to memb (see [`free_opencode_model`]).
+    Refused,
     Other(String),
+}
+
+/// Why one of opencode's free models does not work here, for every place that says so.
+pub const REFUSED: &str = "opencode does not serve its free models to memb, because memb switches off opencode's own tools; choose another model";
+
+/// Whether a command names a free model of opencode's own service. That service answers them only
+/// while opencode's built-in tools are on, and memb switches those off: the curator reads private
+/// chats, and a text in one must not be able to start a command. Seen with opencode 2.6.7.
+pub fn free_opencode_model(argv: &[&str]) -> bool {
+    let is_opencode = argv.first().is_some_and(|p| {
+        let name = p.rsplit(['/', '\\']).next().unwrap_or(p).to_lowercase();
+        name.split('.').next() == Some("opencode")
+    });
+    let named = argv.iter().enumerate().find_map(|(i, a)| match *a {
+        "-m" | "--model" => argv.get(i + 1).copied(),
+        _ => a.strip_prefix("--model=").or_else(|| a.strip_prefix("-m=")),
+    });
+    is_opencode
+        && named
+            .and_then(|m| m.strip_prefix("opencode/"))
+            .map(|m| m.split('#').next().unwrap_or(m))
+            .is_some_and(|m| m.ends_with("-free") || m == "big-pickle")
+}
+
+impl RunError {
+    /// The wait that the model asked for, if it said.
+    pub fn wait(&self) -> Option<Duration> {
+        match self {
+            Self::Quota(wait) => *wait,
+            _ => None,
+        }
+    }
 }
 
 impl From<String> for RunError {
@@ -1005,6 +1048,7 @@ impl From<RunError> for String {
     fn from(e: RunError) -> Self {
         match e {
             RunError::Quota(_) => "the model's usage quota is used up".into(),
+            RunError::Refused => REFUSED.into(),
             RunError::Other(s) => s,
         }
     }
@@ -1988,6 +2032,28 @@ mod tests {
     }
 
     #[test]
+    fn a_free_model_of_opencode_is_known_by_its_name() {
+        let free = |c: &str| Backend::from_command(c).unwrap().is_free_opencode();
+        for c in [
+            "opencode run -m opencode/deepseek-v4.1-flash-free",
+            "opencode run --model=opencode/hy4-flash-free#high",
+            "/usr/bin/opencode run --model opencode/big-pickle",
+        ] {
+            assert!(free(c), "{c}");
+        }
+        for c in [
+            "opencode run -m azure/gpt-6-luna#high",
+            "opencode run -m other/some-free",
+            "opencode run -m opencode/some-paid",
+            "opencode run",
+            "opencode run -m",
+            "claude -p --model opencode/x-free",
+        ] {
+            assert!(!free(c), "{c}");
+        }
+    }
+
+    #[test]
     fn opencode_never_answers_through_its_shared_service() {
         let of = |c: &str| Backend::from_command(c).unwrap().with_opencode("/h".into());
         let adds = |c: &str, version| of(c).needs_standalone(|| version);
@@ -2195,6 +2261,13 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+        // opencode 2 refuses its free models without its own tools: no quota, and waiting does not help.
+        let refused = stub_script(
+            "refused",
+            "echo level=ERROR message=\"Failed to drain Session\" cause=\"AI.Error: Free usage limit reached. Free models work in OpenCode (https://opencode.ai)\" 1>&2\r\nexit /b 1",
+        )
+        .with_opencode(home.clone());
+        assert_eq!(refused.run_classified("p").unwrap_err(), RunError::Refused);
         // A failed request that is not a quota message is an ordinary failure, also stopped early.
         let other = stub_script(
             "other",
