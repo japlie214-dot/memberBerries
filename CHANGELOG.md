@@ -5,6 +5,21 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.70.0 (2026-12-25)
+
+The curator works only with memb's tools. memb reads no result out of a model's answer any more.
+
+- **Summaries are saved with a tool.** The agent reads a chunk page by page to its end, long messages included, and saves the summary with `save_summary`; memb refuses one of a chunk that was read only in part. Before, every model wrote its summaries into its answer and memb took them out of the text.
+- **`agy` and `codex` work as agents too.** Until now they got one prompt and memb read proposals out of their reply. This follows their documentation and has not been tried with a real model yet: `memb curate --test` shows whether it works on your machine. When one does not work, the next model takes over.
+- **The default curators are `agy`, then opencode, then Claude Haiku.** Before, they were `agy` and Codex. A `config.toml` that names its models keeps them; Codex is used where you name it.
+- **Searching by meaning is ready from the start.** The daemon gets the model right after the first installation, loads it at every sign-in and keeps it loaded. Before, it was downloaded with the daily routine, loaded at the first search and gone after 15 idle minutes. It takes about 290 MB of memory; `memb config set embeddings.keep_loaded false` brings the old way back.
+- **Your setup stays out of the curator.** memb switches off the program's own tools, and your plugins, hooks, skills, MCP servers, instruction files and memories, as far as each program allows. For Codex it does so now also with a command of your own.
+- **opencode's free models work** when the command names one, for example `opencode run -m opencode/deepseek-v4.1-flash-free`. opencode serves them only while a tool of its own is on, so memb leaves `read` visible for them, and opencode refuses every use of it. Some of these models collect what they are sent: see <https://opencode.ai/docs/zen/>.
+- **A script or a web API does not curate any more.** `memb config set`, `memb doctor` and `memb curate` say so and name what works. Nothing is lost meanwhile: no chat expires while nobody can curate.
+- **`curator.protocol` has no effect.** A `config.toml` that names it still loads, and `memb doctor` says which line to remove.
+- **An agent can read a long message to its end.** While judging it saw the first 6,000 characters of what you wrote and 2,500 of a reply, and the rest was out of reach.
+- `memb curate` no longer prints `prompt_bytes`, `skipped` and `skipped_reasons`: they were about the answer.
+
 ## 0.69.0 (2026-12-25)
 
 - **A lesson can hold details.** The rule stays short, because chats are given it by themselves. The new property `details` has 4,096 bytes of its own for steps, examples, what was tried and pitfalls. A chat is told that there is more and opens the lesson when it needs it. A lesson stays one memory. The curator and the skill `remember` know it, and two lessons that become one keep the details of both.

@@ -162,11 +162,11 @@ pub fn resolve_program(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).find_map(|dir| try_in(&dir))
 }
 
-fn command_check(name: &'static str, command: &str, protocol: &str, what: &str) -> Check {
+fn command_check(name: &'static str, command: &str, what: &str) -> Check {
     let program = command.split_whitespace().next().unwrap_or("");
     match resolve_program(program) {
         Some(path) => {
-            let way = crate::chain::way(command, protocol);
+            let way = crate::chain::way(command);
             let status = if way.doubtful {
                 Status::Warn
             } else {
@@ -688,7 +688,6 @@ pub fn doctor(
             checks.push(command_check(
                 "curation model",
                 &cfg.curator.cli_command,
-                &cfg.curator.protocol,
                 "main model",
             ));
             for (i, fallback) in cfg.curator.fallbacks().into_iter().enumerate() {
@@ -699,8 +698,14 @@ pub fn doctor(
                         "curation fallback (next)"
                     },
                     fallback,
-                    &cfg.curator.protocol,
                     "fallback model",
+                ));
+            }
+            if cfg.curator.protocol == "text" {
+                checks.push(Check::new(
+                    "curator.protocol",
+                    Status::Warn,
+                    crate::chain::TEXT_IS_GONE,
                 ));
             }
             let mut curation = format!(
@@ -741,7 +746,7 @@ pub fn doctor(
             }
             checks.push(Check::new("curation", Status::Info, curation));
             if cfg.curator.daemon_enabled && !crate::curation_program_found(cfg) {
-                checks.push(Check::new("curation program", Status::Warn, "daemon curation is on but neither the main nor the fallback curation program was found on PATH, so the daemon skips curation; install claude, opencode, agy or codex, or set curator.cli_command"));
+                checks.push(Check::new("curation program", Status::Warn, "daemon curation is on but no program that can curate was found on PATH, so the daemon skips curation; install claude, opencode, agy or codex, or set curator.cli_command"));
             }
         }
         Err(_) => checks.push(Check::new(

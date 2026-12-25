@@ -1111,6 +1111,26 @@ fn ensure_embedding_model(root: &Path, cfg: &config::Config) {
     }
 }
 
+/// The model for searching by meaning is there and loaded from the moment the daemon runs, which is
+/// at every sign-in and right after the first installation.
+fn keep_embedding_model(store: &Store, cfg: &config::Config) {
+    let service = env::var("MEMB_EMBED_SERVICE").ok().as_deref() != Some("0");
+    if !cfg.embeddings.keep_loaded || !cfg.embeddings.enabled || !service {
+        return;
+    }
+    let (root, cfg) = (store.root().to_path_buf(), cfg.clone());
+    std::thread::spawn(move || {
+        embed_service::keep(&root, || {
+            if switches::all_off() {
+                return false;
+            }
+            ensure_embedding_model(&root, &cfg);
+            configure_embedding_service(&root);
+            env::var_os("MEMB_GEMMA_MODEL_DIR").is_some()
+        });
+    });
+}
+
 /// The daemon's curation step: only with `curator.daemon_enabled`. A failing or missing
 /// model never fails the routine; it is reported and the chunks stay staged.
 fn daemon_curate(store: &Store, cfg: &config::Config, now: u64) {
@@ -1119,23 +1139,15 @@ fn daemon_curate(store: &Store, cfg: &config::Config, now: u64) {
     }
     // On by default, but only worth running when a curation program exists on this machine.
     if !curation_program_found(cfg) {
-        daemon_log("memb: curation skipped: no curation program (opencode, agy or codex) was found on PATH; install one or set curator.cli_command");
+        daemon_log("memb: curation skipped: no program that can curate (agy, opencode, claude or codex) was found on PATH; install one or set curator.cli_command");
         return;
     }
     let curated = curate::models_for(cfg, store.root())
         .and_then(|b| curate::run_curate(store, cfg, &b, now, false, &mut io::stderr()));
     match curated {
         Ok(summary) => daemon_log(&format!(
-            "memb: curation done; {} proposal(s) now await review{}",
-            summary.proposals.len(),
-            if summary.skipped > 0 {
-                format!(
-                    "; {} item(s) of the model's reply skipped (reasons above)",
-                    summary.skipped
-                )
-            } else {
-                String::new()
-            }
+            "memb: curation done; {} proposal(s) now await review",
+            summary.proposals.len()
         )),
         Err(reason) => daemon_log(&format!("memb: curation skipped: {reason}")),
     }
@@ -1144,8 +1156,10 @@ fn daemon_curate(store: &Store, cfg: &config::Config, now: u64) {
 /// Is the main or fallback curation program on this machine? (A test double on PATH counts.)
 fn curation_program_found(cfg: &config::Config) -> bool {
     let first = |command: &str| command.split_whitespace().next().map(str::to_owned);
+    let curates = |command: &&str| chain::way(command).agent;
     std::iter::once(cfg.curator.cli_command.as_str())
         .chain(cfg.curator.fallbacks())
+        .filter(curates)
         .filter_map(first)
         .any(|program| diag::resolve_program(&program).is_some())
 }
@@ -1645,6 +1659,7 @@ fn daemon_run(cli_mirror_root: Option<&Path>) -> Result<(), String> {
     daemon_log(&daemon_banner(&store, &cfg, mirror_root));
     start_inspector(&store, &cfg);
     start_masking(&store, &cfg);
+    keep_embedding_model(&store, &cfg);
     let source = setup::resolve_from_env().map_or(setup::Source::Env, |r| r.source);
     if cfg!(windows) && diag::data_dir_advice(store.root(), source).is_some() {
         daemon_log("memb: warning: the data folder may differ between hosts; run `memb doctor` for the fix");
@@ -3644,7 +3659,7 @@ fn validation_hint(error: &str) -> Option<&'static str> {
         "lesson property aim must be one line of # to # bytes" => "a lesson needs the property \"aim\": what the person really wants with it, one line of 1 to 240 UTF-8 bytes",
         "lesson property unless must be one line of # to # bytes" => "a lesson's property \"unless\" must be one line of 1 to 240 UTF-8 bytes",
         "lesson property triggers must be a list of up to # phrases of # characters to # bytes" => "a lesson's property \"triggers\" must be a list of up to 12 phrases, each of 4 characters to 60 UTF-8 bytes",
-        "lesson property details must be text of # to # bytes" => "a lesson's property \"details\" must be text of 1 to 4096 UTF-8 bytes; shorten it, or make a second lesson of what is another situation",
+        "lesson property details must be text of # to # bytes" => "a lesson's property \"details\" must be text of 1 to 4096 UTF-8 bytes, not only spaces and without control characters; shorten one that is too long, or make a second lesson of what is another situation",
         "lesson property start must be true or false" => "a lesson's property \"start\" must be true or false",
         "lesson property projects must be a list of project names" => "a lesson's property \"projects\" must be a list of project names",
         other if other.starts_with("all # start places are taken by ") => "all 7 lessons a session starts with are chosen already: set \"start\" to false on a weaker one first (search with form lesson and where start true lists them)",
@@ -4042,7 +4057,7 @@ mod daemon_log_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir).unwrap();
         let mut cfg = config::Config::default();
-        // Curation is on by default (it still only runs when agy or codex is found).
+        // Curation is on by default (it still only runs when a program that can curate is found).
         let on = daemon_banner(&store, &cfg, None);
         assert!(
             on.contains(env!("CARGO_PKG_VERSION")) && on.contains(&dir.display().to_string()),
@@ -4332,18 +4347,10 @@ daemon_enabled = false
     /// The daemon curates only when `curator.daemon_enabled` is set, never applies a
     /// proposal, and a failing model never fails the routine or loses the evidence.
     #[test]
-    fn daemon_curation_can_be_off_never_applies_and_survives_a_failing_model() {
+    fn daemon_curation_can_be_off_and_survives_a_missing_model() {
         let dir = std::env::temp_dir().join(format!("memb-daemon-cur-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let reply = dir.join("reply.json");
-        if reply
-            .to_str()
-            .is_none_or(|p| p.contains(char::is_whitespace))
-        {
-            return; // the command line is split on spaces; a spaced temp path cannot be used
-        }
-        std::fs::write(&reply, r#"{"summary":["A synthetic summary bullet"],"explicit_signal":true,"proposals":[{"action":"KNOWLEDGE_UPSERT","title":"From the daemon","desc":"Needs review","parents":[1],"source_chunks":["chk_s1_0000"]}]}"#).unwrap();
         let day = 24 * 3600 * 1000u64;
         let seeded = |name: &str| {
             let root = dir.join(name);
@@ -4391,12 +4398,6 @@ daemon_enabled = false
                 .unwrap()
                 .len()
         };
-        let command = format!(
-            "{} {}",
-            if cfg!(windows) { "cmd /C type" } else { "cat" },
-            reply.display()
-        );
-
         // Off (curation is on by default, so the test switches it off): the chunk is staged, no model is run, nothing is proposed.
         let off = seeded("off");
         assert_eq!(
@@ -4411,29 +4412,10 @@ daemon_enabled = false
             1
         );
 
-        // On: one pending proposal, no node written, the chunk leaves staging.
-        let on = seeded("on");
-        // A TOML literal string (single quotes) keeps the backslashes of the path as they are.
-        let cfg = config::Config::parse(&format!(
-            "[curator]\ndaemon_enabled = true\ncli_command = '{command}'\n"
-        ))
-        .unwrap();
-        assert_eq!(daemon_once(&on, &cfg, now, None).unwrap(), Some((1, 1)));
-        assert_eq!(pending(&on), 1);
-        assert_eq!(
-            on.load_all_nodes().unwrap().len(),
-            1,
-            "the daemon never applies a proposal (only the seeded topic exists)"
-        );
-        assert!(on
-            .with_db(|db| memb_scroll::list_staged_chunks(db, 5))
-            .unwrap()
-            .is_empty());
-
         // On with a model that cannot start: the routine still succeeds and the chunk stays staged.
         let broken = seeded("broken");
         let cfg = config::Config::parse(
-            "[curator]\ndaemon_enabled = true\ncli_command = \"memb-no-such-program-xyz\"\n",
+            "[curator]\ndaemon_enabled = true\ncli_command = \"/no/such/folder/claude\"\n",
         )
         .unwrap();
         assert_eq!(daemon_once(&broken, &cfg, now, None).unwrap(), Some((1, 1)));

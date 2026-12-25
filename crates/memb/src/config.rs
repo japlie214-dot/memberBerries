@@ -154,10 +154,13 @@ pub struct Embeddings {
     pub port: Option<u16>,
     pub model_id: Option<String>,
     pub gemma_model_dir: Option<String>,
-    /// Let the daily routine download the EmbeddingGemma 2 model (about 207 MB, from
+    /// Let the daemon download the EmbeddingGemma 2 model (about 207 MB, from
     /// Hugging Face, checked against pinned SHA-256 values) when none is installed and no
     /// other backend is chosen. Off by default: `memb models install` does it on request.
     pub auto_download: bool,
+    /// The daemon loads the model when it starts and keeps it loaded, so that the first search and
+    /// the first prompt after a pause need not wait for it.
+    pub keep_loaded: bool,
     pub snowflake: Option<Snowflake>,
     pub mrl_dim: Option<u32>,
     /// ONNX Runtime threads for one embedding; unset means a default chosen from the cores.
@@ -172,16 +175,15 @@ pub struct Embeddings {
 pub struct Curator {
     pub backend: String,
     pub cli_command: String,
-    /// Tried when `cli_command` fails or its quota is used up. Unset: Codex (gpt-6-luna)
-    /// when `cli_command` is the default agy command, otherwise none. Empty: none.
+    /// Tried when `cli_command` fails or its quota is used up. Unset: opencode, then
+    /// Claude Haiku, when `cli_command` is the default, otherwise none. Empty: none.
     pub fallback_command: Option<String>,
     /// Tried after `fallback_command` fails or its quota is used up (0.32.0). Unset or empty: none.
     pub fallback_command_2: Option<String>,
     /// Tried last (0.32.0). Unset or empty: none.
     pub fallback_command_3: Option<String>,
-    /// How a model that can act (opencode) is used: `agentic` runs it as a subagent that
-    /// reads and proposes through memb's curator tools; `text` sends one prompt and reads one
-    /// JSON reply. Models that cannot be confined to those tools always use `text`.
+    /// Of older versions: `text` sent one prompt and read the result from the answer (until 0.69.0).
+    /// Read so that such a file stays valid; every curator is an agent.
     pub protocol: String,
     pub chunk_to_chunk_threshold: f64,
     pub chunk_to_node_threshold: f64,
@@ -311,6 +313,7 @@ impl Default for Embeddings {
             model_id: None,
             gemma_model_dir: None,
             auto_download: false,
+            keep_loaded: true,
             snowflake: None,
             mrl_dim: None,
             threads: None,
@@ -320,10 +323,18 @@ impl Default for Embeddings {
     }
 }
 
-/// The default model: Antigravity `agy`, gemini-4-hydrogen-medium (stream protocol).
-pub const AGY_COMMAND: &str = "agy --model gemini-4-hydrogen-medium --disable-slash-commands --input-format stream-json --output-format stream-json --print-timeout 150s";
-/// The default fallback: Codex, gpt-6-luna at high reasoning, isolated from the user's
+/// The last of the default models: Claude Haiku in Claude Code, at medium effort.
+pub const CLAUDE_COMMAND: &str = "claude -p --model claude-haiku-5-5 --effort medium";
+/// The default model: Antigravity, gemini-4-hydrogen-medium.
+pub const AGY_COMMAND: &str = "agy --model gemini-4-hydrogen-medium";
+/// How that command was written while memb spoke to it with one prompt.
+const AGY_COMMAND_0_69: &str = "agy --model gemini-4-hydrogen-medium --disable-slash-commands --input-format stream-json --output-format stream-json --print-timeout 150s";
+/// The second of the default models: opencode, with the model it chooses itself among those the
+/// person is signed in to.
+pub const OPENCODE_COMMAND: &str = "opencode run";
+/// Codex, for who names it (config.example.toml): gpt-6-luna at high reasoning, isolated from the user's
 /// Codex plugins, skills, hooks, memories and AGENTS.md.
+#[cfg(test)]
 pub const CODEX_COMMAND: &str = "codex exec -m gpt-6-luna -c model_reasoning_effort=high -s read-only --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -c project_doc_max_bytes=0 --disable apps --disable plugins --disable hooks --disable goals --disable multi_agent --disable in_app_browser --disable browser_use --disable computer_use --disable tool_suggest --disable skill_search --disable skill_mcp_dependency_install --disable view_image --disable sleep_tool --disable remote_plugin --disable plugin_sharing --disable memories";
 
 /// opencode, `azure/gpt-6-luna` at high variant, for `curator.cli_command`. memb adds the isolation
@@ -341,7 +352,19 @@ impl Curator {
             .into_iter()
             .filter_map(|c| c.as_deref())
             .filter(|c| !c.trim().is_empty());
-        self.fallback().into_iter().chain(more).collect()
+        // A chain nobody has touched ends with Claude Haiku.
+        let untouched = self.is_default() && self.fallback_command.is_none();
+        let last = (untouched && self.fallback_command_2.is_none()).then_some(CLAUDE_COMMAND);
+        self.fallback()
+            .into_iter()
+            .chain(more)
+            .chain(last)
+            .collect()
+    }
+
+    /// Whether `cli_command` is the default, also as 0.69.0 wrote it into a new config.toml.
+    fn is_default(&self) -> bool {
+        [AGY_COMMAND, AGY_COMMAND_0_69].contains(&self.cli_command.as_str())
     }
 
     /// The first fallback model command, if any (see `fallback_command`).
@@ -349,7 +372,7 @@ impl Curator {
         match self.fallback_command.as_deref() {
             Some(f) if f.trim().is_empty() => None,
             Some(f) => Some(f),
-            None => (self.cli_command == AGY_COMMAND).then_some(CODEX_COMMAND),
+            None => self.is_default().then_some(OPENCODE_COMMAND),
         }
     }
 }
@@ -465,7 +488,11 @@ impl Config {
         let names = |part: &str, key: &str| said.get(part).is_some_and(|t| t.get(key).is_some());
         let tail = config.scroll.retain_tail;
         if !names("scroll", "max_messages") {
-            config.scroll.max_messages = config.scroll.max_messages.max(tail.saturating_mul(2));
+            config.scroll.max_messages = config
+                .scroll
+                .max_messages
+                .max(tail.saturating_mul(2))
+                .min(1000);
         }
         if !names("scheduler", "idle_sweep_min_messages") {
             let least = &mut config.scheduler.idle_sweep_min_messages;
@@ -887,7 +914,7 @@ model = \"m;DROP\"
     #[test]
     fn defaults_match_the_kit_example() {
         let kit = Config::parse(
-            "[storage]\nmax_nodes = 50000\n[scroll]\nmax_messages = 30\nretain_tail = 4\nmin_prompt_chars = 20\ndedup_reset_every_n_chunks = 40\nignore_dirs = [\"*/tmp/*\", \"*/playground/*\"]\n[curator]\nbackend = \"cli\"\ncli_command = \"agy --model gemini-4-hydrogen-medium --disable-slash-commands --input-format stream-json --output-format stream-json --print-timeout 150s\"\nchunk_to_chunk_threshold = 0.72\nchunk_to_node_threshold = 0.70\nstaging_ttl_days = 30\n[scheduler]\nroutine_wib_hour = 15\nroutine_wib_minute = 45\ncooldown_hours = 20\nidle_sweep_hours = 24\nidle_sweep_min_messages = 15\n",
+            "[storage]\nmax_nodes = 50000\n[scroll]\nmax_messages = 30\nretain_tail = 4\nmin_prompt_chars = 20\ndedup_reset_every_n_chunks = 40\nignore_dirs = [\"*/tmp/*\", \"*/playground/*\"]\n[curator]\nbackend = \"cli\"\ncli_command = \"agy --model gemini-4-hydrogen-medium\"\nchunk_to_chunk_threshold = 0.72\nchunk_to_node_threshold = 0.70\nstaging_ttl_days = 30\n[scheduler]\nroutine_wib_hour = 15\nroutine_wib_minute = 45\ncooldown_hours = 20\nidle_sweep_hours = 24\nidle_sweep_min_messages = 15\n",
         )
         .unwrap();
         assert_eq!(kit.scroll.ignore_dirs.len(), 2);
@@ -1274,14 +1301,14 @@ score_floor = 0.5
             !Config::default().curator.auto_apply,
             "auto-apply is off by default"
         );
-        let default = Config::default().curator.cli_command;
-        assert!(
-            default.starts_with("agy --model gemini-4-hydrogen-medium "),
-            "{default}"
-        );
         let c = Config::default().curator;
-        assert_eq!(c.fallback(), Some(CODEX_COMMAND));
-        assert!(CODEX_COMMAND.starts_with("codex exec -m gpt-6-luna "));
+        let default = c.cli_command.clone();
+        assert_eq!(default, AGY_COMMAND);
+        // A new config.toml of 0.69.0 has the default written down: it counts as one too.
+        let before = Config::parse("[curator]\ncli_command = \"agy --model gemini-4-hydrogen-medium --disable-slash-commands --input-format stream-json --output-format stream-json --print-timeout 150s\"\n")
+            .unwrap()
+            .curator;
+        assert_eq!(before.fallbacks(), vec![OPENCODE_COMMAND, CLAUDE_COMMAND]);
         // A command of your own gets no surprise fallback; an empty setting turns it off.
         let own = Config::parse("[curator]\ncli_command = \"mymodel -p\"\n")
             .unwrap()
@@ -1320,8 +1347,11 @@ score_floor = 0.5
         )
         .unwrap();
         assert_eq!(gap.curator.fallbacks(), vec!["a -p"]);
-        // Nothing set: the old chain, agy then codex, and no extra slots.
-        assert_eq!(Config::default().curator.fallbacks(), vec![CODEX_COMMAND]);
+        // Nothing set: agy, then opencode, then Claude Haiku.
+        assert_eq!(
+            Config::default().curator.fallbacks(),
+            vec![OPENCODE_COMMAND, CLAUDE_COMMAND]
+        );
         let e = Config::parse("[curator]\nfallback_command_3 = \"   x\"\nfallback_command_2 = \"y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y\"\n").unwrap_err();
         assert!(e.contains("curator.fallback_command_2"), "{e}");
         assert!(Config::parse("[curator]\nfallback_command = \"x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x\"\n").is_err());

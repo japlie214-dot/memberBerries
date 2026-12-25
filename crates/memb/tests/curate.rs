@@ -1,5 +1,5 @@
-//! `memb curate` and `memb proposals` through the real binary, with a fake command-line
-//! model (`cmd /C type reply.json`) standing in for `codex exec`.
+//! `memb curate` and `memb proposals` through the real binary, with a stand-in for Claude Code
+//! (`examples/stand_in_agent.rs`) that works by calling memb's curator tools.
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -9,32 +9,52 @@ use memb_scroll::{Role, ScrollLimits};
 use memb_store::Store;
 use serde_json::{json, Value};
 
-const ANSWERS: &str = if cfg!(windows) {
-    "cmd /C type reply.json"
-} else {
-    "cat reply.json"
-};
-const FAILS: &str = if cfg!(windows) {
-    "cmd /C exit 3"
-} else {
-    "awk BEGIN{exit(3)}"
-};
-
 const CHUNK: &str = "chk_sess1_0000";
 
 struct Dir(PathBuf);
+
+/// The stand-in under the name of the program it stands in for: memb knows an agent by its name.
+fn stand_in(root: &std::path::Path) -> PathBuf {
+    let built = PathBuf::from(env!("CARGO_BIN_EXE_memb"))
+        .with_file_name("examples")
+        .join(format!("stand_in_agent{}", std::env::consts::EXE_SUFFIX));
+    let path = root.join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(&built, &path).unwrap_or_else(|_| {
+        panic!(
+            "{} is missing: `cargo build -p memb --examples`",
+            built.display()
+        )
+    });
+    path
+}
 
 impl Dir {
     fn new(name: &str, extra_config: &str) -> Self {
         let root = std::env::temp_dir().join(format!("memb-curate-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            root.join("config.toml"),
-            format!("[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"{ANSWERS}\"\n{extra_config}"),
-        )
-        .unwrap();
-        Self(root)
+        stand_in(&root);
+        let dir = Self(root);
+        dir.config(&format!(
+            "cli_command = '{}'\n{extra_config}",
+            dir.agent("")
+        ));
+        dir
+    }
+    /// The command of the stand-in; `model` chooses its reply.
+    fn agent(&self, model: &str) -> String {
+        let program = self
+            .0
+            .join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+        match model {
+            "" => program.display().to_string(),
+            _ => format!("{} --model {model}", program.display()),
+        }
+    }
+    /// Writes the configuration: chunks of ten messages, and these lines of `[curator]`.
+    fn config(&self, curator: &str) {
+        let text = format!("[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\n{curator}");
+        std::fs::write(self.0.join("config.toml"), text).unwrap();
     }
     fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_memb"));
@@ -56,11 +76,11 @@ impl Dir {
         let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
         child.wait_with_output().unwrap()
     }
-    /// The fake model's single reply. An array is taken as the curation proposals and is
-    /// wrapped in an object that also answers the summary request, so one file serves
-    /// both calls. It lives in the sandbox directory: the command runs there, so finding
-    /// it at all proves the sandbox working directory is used.
+    /// What the stand-in does. An array is taken as its proposals; it also saves a summary.
     fn reply(&self, value: &Value) {
+        self.reply_of("", value);
+    }
+    fn reply_of(&self, model: &str, value: &Value) {
         let body = match value {
             Value::Array(_) => {
                 json!({"summary": ["A synthetic summary bullet"], "explicit_signal": false, "proposals": value})
@@ -69,7 +89,20 @@ impl Dir {
         };
         let sandbox = self.0.join("curator-sandbox");
         std::fs::create_dir_all(&sandbox).unwrap();
-        std::fs::write(sandbox.join("reply.json"), body.to_string()).unwrap();
+        let name = match model {
+            "" => "reply.json".to_string(),
+            _ => format!("reply-{model}.json"),
+        };
+        std::fs::write(sandbox.join(name), body.to_string()).unwrap();
+    }
+    /// The runs the stand-in was given that were about proposals.
+    fn given(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.0.join("given.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|run| run["summarize"] != json!(true))
+            .collect()
     }
     fn store(&self) -> Store {
         Store::open(&self.0).unwrap()
@@ -145,7 +178,7 @@ fn curation_end_to_end_makes_pending_proposals_and_applies_only_on_confirmation(
         {"action":"UPDATE","id":topic,"patch":{"desc":"How releases are cut and verified"},"source_chunks":[CHUNK]},
         {"action":"KNOWLEDGE_UPSERT","title":"Unwanted","desc":"Will be rejected","parents":[topic],"source_chunks":[CHUNK]},
         {"action":"KNOWLEDGE_UPSERT","title":"Invented source","desc":"Cites a chunk that was never sent","parents":[topic],"source_chunks":["chk_other_0000"]},
-        {"action":"DEFER","source_chunks":[]}
+        {"action":"DEFER","source_chunks":[CHUNK]}
     ]));
 
     // A dry run shows the size, sends nothing and leaves the chunk staged.
@@ -164,9 +197,8 @@ fn curation_end_to_end_makes_pending_proposals_and_applies_only_on_confirmation(
         summary["packets"], 1,
         "the chunk holds a standing directive, so it forms a packet on its own"
     );
-    assert!(summary["prompt_bytes"].as_u64().unwrap() > 100);
     assert!(
-        !text(&out.stderr).contains("sending"),
+        !text(&out.stderr).contains("giving agents"),
         "a dry run must not send anything"
     );
     assert_eq!(
@@ -187,10 +219,6 @@ fn curation_end_to_end_makes_pending_proposals_and_applies_only_on_confirmation(
     assert!(out.status.success(), "{}", text(&out.stderr));
     let summary = json_line(&out.stdout);
     assert_eq!(summary["proposals"], json!([1, 2, 3]));
-    assert_eq!(
-        summary["skipped"], 1,
-        "the invented source is dropped, DEFER is ignored"
-    );
     assert_eq!(summary["summarized"], 1);
     // Layer 1: the chunk now carries the model's summary and directive flag.
     let chunk = dir
@@ -209,8 +237,7 @@ fn curation_end_to_end_makes_pending_proposals_and_applies_only_on_confirmation(
     assert_eq!(chunk[0].explicit_signal, Some(false));
     let stderr = text(&out.stderr);
     assert!(
-        stderr.contains("sending 1 chunk(s)")
-            && stderr.contains(if cfg!(windows) { "`cmd`" } else { "`cat`" }),
+        stderr.contains("giving agents 1 chunk(s)") && stderr.contains("claude"),
         "{stderr}"
     );
     assert_eq!(
@@ -303,8 +330,10 @@ fn curation_end_to_end_makes_pending_proposals_and_applies_only_on_confirmation(
 fn a_failing_or_unusable_command_changes_nothing_and_keeps_the_evidence() {
     let dir = Dir::new("fail", "");
     dir.seed();
-    // Not JSON at all.
-    dir.reply(&json!("plain text, not an action list"));
+    // An agent that only talks: also a perfect answer in words is no work.
+    dir.reply(&json!(
+        "plain text {\"summary\": [\"a\"], \"explicit_signal\": false, \"proposals\": []}"
+    ));
     let out = dir.run(&["curate"], "");
     assert_eq!(out.status.code(), Some(1));
     assert!(
@@ -333,13 +362,7 @@ fn a_failing_or_unusable_command_changes_nothing_and_keeps_the_evidence() {
     // A command that fails, and a program that does not exist.
     let dir = Dir::new("exit", "");
     dir.seed();
-    std::fs::write(
-        dir.0.join("config.toml"),
-        format!(
-            "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"{FAILS}\"\n"
-        ),
-    )
-    .unwrap();
+    dir.config(&format!("cli_command = '{}'\n", dir.agent("fail")));
     let out = dir.run(&["curate"], "");
     assert_eq!(out.status.code(), Some(1));
     assert!(
@@ -347,7 +370,16 @@ fn a_failing_or_unusable_command_changes_nothing_and_keeps_the_evidence() {
         "{}",
         text(&out.stderr)
     );
-    std::fs::write(dir.0.join("config.toml"), "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"memb-no-such-program-xyz -p\"\n").unwrap();
+    // One that memb cannot give its tools to is not even started.
+    dir.config("cli_command = \"memb-no-such-program-xyz -p\"\n");
+    let out = dir.run(&["curate"], "");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("can work as an agent"),
+        "{}",
+        text(&out.stderr)
+    );
+    dir.config("cli_command = \"/no/such/folder/claude -p\"\n");
     let out = dir.run(&["curate"], "");
     assert_eq!(out.status.code(), Some(1));
     assert!(
@@ -356,7 +388,7 @@ fn a_failing_or_unusable_command_changes_nothing_and_keeps_the_evidence() {
         text(&out.stderr)
     );
     // The evidence is still there for the next attempt.
-    std::fs::write(dir.0.join("config.toml"), format!("[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"{ANSWERS}\"\n")).unwrap();
+    dir.config(&format!("cli_command = '{}'\n", dir.agent("")));
     dir.reply(&json!([]));
     assert_eq!(
         json_line(&dir.run(&["curate"], "").stdout)["chunks_sent"],
@@ -508,7 +540,7 @@ fn curation_refuses_to_run_inside_a_curation_session_and_rejects_bad_arguments()
         text(&out.stderr)
     );
     assert!(
-        !text(&out.stderr).contains("sending"),
+        !text(&out.stderr).contains("giving agents"),
         "nothing may be sent"
     );
     assert_eq!(
@@ -719,7 +751,7 @@ fn linked_chunks_form_one_packet_that_is_judged_only_once() {
         "both sessions in one packet"
     );
     assert!(
-        text(&first.stderr).contains("sending 1 evidence packet(s) with 2 chunk(s)"),
+        text(&first.stderr).contains("giving agents 1 evidence packet(s) with 2 chunk(s)"),
         "{}",
         text(&first.stderr)
     );
@@ -746,7 +778,7 @@ fn linked_chunks_form_one_packet_that_is_judged_only_once() {
         (json!(0), json!(1), json!(0))
     );
     assert!(
-        !text(&second.stderr).contains("sending"),
+        !text(&second.stderr).contains("giving agents"),
         "{}",
         text(&second.stderr)
     );
@@ -1066,63 +1098,6 @@ fn the_kill_switch_and_cascade_rule_hold_back_automatic_edits() {
     assert_eq!(nodes[&know.id].status, memb_core::NodeStatus::Retracted);
 }
 
-/// Stage 1 of the curator battle test: a real model quoted node ids (`"parents": ["3"]`) and
-/// every proposal was dropped without a word. Quoted ids made only of ASCII digits are read as
-/// numbers; every other spelling stays refused, and each skipped item says why.
-#[test]
-fn quoted_node_ids_are_accepted_and_every_skip_is_explained() {
-    let dir = Dir::new("quotedids", "");
-    let topic = dir.seed();
-    let quoted = topic.to_string();
-    let item = |parents: Value| json!({"action":"KNOWLEDGE_UPSERT","title":"A fact","desc":"d","parents":parents,"source_chunks":[CHUNK]});
-    dir.reply(&json!([
-        item(json!([quoted])),
-        {"action":"UPDATE","id":quoted,"patch":{"desc":"Quoted update id"},"source_chunks":[CHUNK]},
-        item(json!([format!(" {topic}")])),
-        item(json!(["-3"])),
-        item(json!(["3.0"])),
-        item(json!(["x"])),
-        item(json!(["99999999999999999999999"])),
-        item(json!([3.5])),
-        {"action":"KNOWLEDGE_UPSERT","title":"A fact","desc":"d","parents":[topic],"extra_field":1,"source_chunks":[CHUNK]},
-        {"action":"KNOWLEDGE_UPSERT","title":"A fact","desc":"d","source_chunks":[CHUNK]},
-        {"action":"RETRACT","id":"x","source_chunks":[CHUNK]}
-    ]));
-    let out = dir.run(&["curate"], "");
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let summary = json_line(&out.stdout);
-    assert_eq!(
-        summary["proposals"].as_array().unwrap().len(),
-        2,
-        "the quoted parent and the quoted update id are accepted: {summary}"
-    );
-    assert_eq!(summary["skipped"], 9, "{summary}");
-    let reasons = &summary["skipped_reasons"];
-    assert_eq!(
-        reasons["parents[0] is a string, not a number"], 5,
-        "{summary}"
-    );
-    assert_eq!(
-        reasons["parents[0] is not a whole number from 0 up"], 1,
-        "{summary}"
-    );
-    assert_eq!(reasons["unknown field `extra_field`"], 1, "{summary}");
-    assert_eq!(reasons["missing field `parents`"], 1, "{summary}");
-    assert_eq!(reasons["id is a string, not a number"], 1, "{summary}");
-    let err = text(&out.stderr);
-    assert!(
-        err.contains("9 proposal item(s) skipped")
-            && err.contains("parents[0] is a string, not a number (5)"),
-        "{err}"
-    );
-    // The stored proposal holds the number, not the quoted text.
-    let shown = text(&dir.run(&["proposals", "show", "1"], "").stdout);
-    assert!(
-        shown.contains(&format!("[{topic}]")) && !shown.contains(&format!("\"{topic}\"")),
-        "{shown}"
-    );
-}
-
 /// Real `codex exec` on synthetic chunks (no project data). Opt-in: it uses the logged-in
 /// Codex and costs tokens. Run with:
 /// `cargo test -p memb --test curate real_codex -- --ignored --nocapture`
@@ -1132,11 +1107,7 @@ fn real_codex_summarizes_and_proposes_through_memb_curate() {
     let dir = Dir::new("realcodex", "");
     let topic = dir.seed();
     // The shipped Codex command (the default fallback), used alone.
-    std::fs::write(
-        dir.0.join("config.toml"),
-        "[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"codex exec -m gpt-6-luna -c model_reasoning_effort=high -s read-only --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -c project_doc_max_bytes=0 --disable apps --disable plugins --disable hooks --disable goals --disable multi_agent --disable in_app_browser --disable browser_use --disable computer_use --disable tool_suggest --disable skill_search --disable skill_mcp_dependency_install --disable view_image --disable sleep_tool --disable remote_plugin --disable plugin_sharing --disable memories\"\n",
-    )
-    .unwrap();
+    dir.config("cli_command = \"codex exec -m gpt-6-luna -c model_reasoning_effort=high -s read-only --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules\"\nfallback_command = \"\"\n");
     let started = std::time::Instant::now();
     let out = dir.run(&["curate"], "");
     println!(
@@ -1147,10 +1118,7 @@ fn real_codex_summarizes_and_proposes_through_memb_curate() {
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
     let summary = json_line(&out.stdout);
-    assert_eq!(
-        summary["summarized"], 1,
-        "the summary reply parsed: {summary}"
-    );
+    assert_eq!(summary["summarized"], 1, "{summary}");
     assert_eq!(summary["packets"], 1);
     let chunk = dir
         .store()
@@ -1208,9 +1176,9 @@ fn a_new_model_does_not_inherit_the_wait_of_the_one_before() {
 }
 
 /// Real `opencode run` (sterilized by memb) on synthetic chunks. Opt-in: it uses the signed-in
-/// opencode and costs tokens. Of a free model of opencode memb has to say that it is refused, at once.
+/// opencode and costs tokens.
 /// `cargo test -p memb --test curate real_opencode -- --ignored --nocapture --test-threads=1`
-fn real_opencode(tag: &str, model: &str, variant: &str, free: bool) {
+fn real_opencode(tag: &str, model: &str, variant: &str) {
     let dir = Dir::new(tag, "");
     let _ = dir.seed();
     std::fs::write(
@@ -1229,15 +1197,6 @@ fn real_opencode(tag: &str, model: &str, variant: &str, free: bool) {
         text(&out.stdout)
     );
     let err = text(&out.stderr);
-    if free {
-        assert!(
-            !out.status.success() && err.contains("was refused"),
-            "{err}"
-        );
-        assert!(!err.contains("has used up its quota"), "{err}");
-        assert!(started.elapsed().as_secs() < 60, "it stops early");
-        return;
-    }
     assert!(out.status.success(), "{err}");
     assert!(
         err.contains("agent call [summary]") && err.contains("opencode"),
@@ -1248,10 +1207,7 @@ fn real_opencode(tag: &str, model: &str, variant: &str, free: bool) {
         "{err}"
     );
     let summary = json_line(&out.stdout);
-    assert_eq!(
-        summary["summarized"], 1,
-        "the summary reply parsed: {summary}"
-    );
+    assert_eq!(summary["summarized"], 1, "{summary}");
     assert_eq!(
         dir.store().load_all_nodes().unwrap().len(),
         1,
@@ -1262,13 +1218,13 @@ fn real_opencode(tag: &str, model: &str, variant: &str, free: bool) {
 #[test]
 #[ignore]
 fn real_opencode_azure_gpt_6_luna_summarizes_through_memb_curate() {
-    real_opencode("realocluna", "azure/gpt-6-luna", "#high", false);
+    real_opencode("realocluna", "azure/gpt-6-luna", "#high");
 }
 
 #[test]
 #[ignore]
-fn real_opencode_says_that_a_free_model_is_refused() {
-    real_opencode("realocds", "opencode/deepseek-v4.1-flash-free", "", true);
+fn real_opencode_curates_with_a_free_model() {
+    real_opencode("realocds", "opencode/deepseek-v4.1-flash-free", "");
 }
 
 /// The durability gate on a real model: two sessions that both open with a standing-sounding
@@ -1289,11 +1245,7 @@ fn real_agy_defers_a_throwaway_fact_and_proposes_a_durable_one() {
             properties: Default::default(),
         })
         .unwrap();
-    std::fs::write(
-        dir.0.join("config.toml"),
-        "[scroll]\nmax_messages = 10\nretain_tail = 2\n",
-    )
-    .unwrap();
+    dir.config("cli_command = \"agy --model gemini-4-hydrogen-medium\"\nfallback_command = \"\"\n");
     let limits = ScrollLimits {
         max_messages: 10,
         retain_tail: 2,
@@ -1352,8 +1304,6 @@ fn real_agy_defers_a_throwaway_fact_and_proposes_a_durable_one() {
         summary["packets"], 2,
         "both chunks must reach the model, or the gate is not exercised: {summary}"
     );
-    // A scratch proposal dropped as invalid would also count as "none": nothing may be skipped.
-    assert_eq!(summary["skipped"], 0, "{summary}");
     let pending = dir
         .store()
         .with_db(|db| {
@@ -1382,18 +1332,13 @@ fn real_agy_defers_a_throwaway_fact_and_proposes_a_durable_one() {
     );
 }
 
-/// The real run with the shipped defaults: agy (gemini-4-hydrogen-medium) first, Codex as
-/// the fallback. `cargo test -p memb --test curate real_agy -- --ignored --nocapture`
+/// The same with agy (gemini-4-hydrogen-medium). `cargo test -p memb --test curate real_agy -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn real_agy_summarizes_and_proposes_through_memb_curate() {
     let dir = Dir::new("realagy", "");
     let topic = dir.seed();
-    std::fs::write(
-        dir.0.join("config.toml"),
-        "[scroll]\nmax_messages = 10\nretain_tail = 2\n",
-    )
-    .unwrap();
+    dir.config("cli_command = \"agy --model gemini-4-hydrogen-medium\"\nfallback_command = \"\"\n");
     let started = std::time::Instant::now();
     let out = dir.run(&["curate"], "");
     println!(
@@ -1404,10 +1349,7 @@ fn real_agy_summarizes_and_proposes_through_memb_curate() {
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
     let summary = json_line(&out.stdout);
-    assert_eq!(
-        summary["summarized"], 1,
-        "the summary reply parsed: {summary}"
-    );
+    assert_eq!(summary["summarized"], 1, "{summary}");
     assert_eq!(summary["packets"], 1);
     let chunk = dir
         .store()
@@ -1461,10 +1403,10 @@ fn same_meaning_service() -> u16 {
     port
 }
 
-/// A model that works from one prompt cannot be asked again, so what may repeat a memory waits for
-/// the person, also with auto-apply on.
+/// The agent is asked about what may repeat a memory. What an older memb saved without asking waits
+/// for the person, also with auto-apply on.
 #[test]
-fn a_possible_repeat_from_a_text_model_is_not_applied_by_itself() {
+fn a_possible_repeat_is_questioned_and_never_applied_by_itself() {
     let port = same_meaning_service();
     let dir = Dir::new(
         "repeat",
@@ -1490,42 +1432,28 @@ fn a_possible_repeat_from_a_text_model_is_not_applied_by_itself() {
     let err = text(&out.stderr);
     assert!(out.status.success(), "{err}");
     let summary = json_line(&out.stdout);
-    assert_eq!(summary["auto_applied"], json!([2]), "{err}");
+    assert!(err.contains("1 refused, 1 proposal(s) queued"), "{err}");
+    assert_eq!(summary["auto_applied"], json!([1]), "{err}");
+    let older = json!({"action":"KNOWLEDGE_UPSERT","title":"Nothing ships unchecked","desc":"Every version passes the checks","parents":[topic]});
+    let sources = vec![("sess1".to_string(), CHUNK.to_string())];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    dir.store()
+        .with_db(|db| {
+            let run = Some("t1".to_string());
+            memb_curator::ledger::add_run(db, now, older, sources, Vec::new(), run)
+        })
+        .unwrap();
+    second_chat(&dir);
+    let out = dir.run(&["curate"], "");
+    let err = text(&out.stderr);
+    let summary = json_line(&out.stdout);
     assert_eq!(summary["held_for_review"], 1, "{err}");
     assert!(err.contains("may repeat a memory"), "{err}");
 }
 
-/// Stands in for Claude as an agent: it says that it has no tools, writes `events` as memb's
-/// curator tools would have logged them, keeps a copy of what it was given, and ends.
-#[cfg(unix)]
-fn stand_in(dir: &Dir, events: &[Value]) -> String {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.0.join("claude");
-    let lines: String = events.iter().map(|e| format!("{e}\n")).collect();
-    std::fs::write(dir.0.join("events.txt"), lines).unwrap();
-    let root = dir.0.display();
-    std::fs::write(
-        &path,
-        format!(
-            r#"#!/bin/sh
-cat >/dev/null
-for a in "$@"; do case "$a" in --mcp-config=*) c="${{a#--mcp-config=}}";; esac; done
-if [ -n "$c" ]; then
-  r="${{c%.mcp.json}}"
-  cat "$r.json" >> "{root}/given.jsonl"; echo >> "{root}/given.jsonl"
-  cat "{root}/events.txt" >> "$r.events.jsonl"
-fi
-echo '{{"type":"system","subtype":"init","tools":[]}}'
-echo '{{"type":"result","is_error":false,"result":"{{\\"summary\\":[\\"The bakery opens at seven\\"],\\"explicit_signal\\":false}}"}}'
-"#
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    path.display().to_string()
-}
-
-#[cfg(unix)]
 fn curate_calls(dir: &Dir) -> Vec<u64> {
     std::fs::read_to_string(dir.0.join("logs").join("agent-calls.jsonl"))
         .unwrap()
@@ -1537,7 +1465,6 @@ fn curate_calls(dir: &Dir) -> Vec<u64> {
 }
 
 /// Another finished conversation, about something else.
-#[cfg(unix)]
 fn second_chat(dir: &Dir) -> &'static str {
     let limits = ScrollLimits {
         max_messages: 10,
@@ -1562,87 +1489,146 @@ fn second_chat(dir: &Dir) -> &'static str {
     "chk_sess2_0000"
 }
 
-/// A model that answers from one prompt, an agent and another such model take their turns in the
-/// configured order, and what the agent has judged does not go to the next model.
-#[cfg(unix)]
+/// The models take their turns in the configured order, and what one has judged does not go to the
+/// next. One that memb cannot give its tools to is passed over.
 #[test]
-fn a_mixed_chain_is_tried_in_order_and_a_packet_is_judged_once() {
+fn a_chain_is_tried_in_order_and_a_packet_is_judged_once() {
     let dir = Dir::new("mixed", "");
     let topic = dir.seed();
     let other = second_chat(&dir);
-    let agent = stand_in(
-        &dir,
-        &[json!({"tool":"defer","ok":true,"chunks":[CHUNK],"reason":"not_durable"})],
+    dir.config(&format!(
+        "cli_command = '{}'\nfallback_command = 'ask-my-model'\nfallback_command_2 = '{}'\nfallback_command_3 = '{}'\nsecond_look = false\n",
+        dir.agent("fail"),
+        dir.agent("second"),
+        dir.agent("third")
+    ));
+    dir.reply_of(
+        "second",
+        &json!({"summary": ["The bakery opens at seven"], "explicit_signal": false, "finish": false,
+                "proposals": [{"action": "DEFER", "source_chunks": [CHUNK]}]}),
     );
-    dir.reply(&json!([]));
-    std::fs::write(
-        dir.0.join("config.toml"),
-        format!("[curator]\ncli_command = \"{FAILS}\"\nfallback_command = \"{agent}\"\nfallback_command_2 = \"{ANSWERS}\"\nsecond_look = false\n"),
-    )
-    .unwrap();
-    // The last model answers for both conversations, but it was sent only the open one.
+    // The last model speaks about both conversations, but it was given only the open one.
     let said = |chunk: &str, title: &str| json!({"action":"KNOWLEDGE_UPSERT","title":title,"desc":title,"parents":[topic],"source_chunks":[chunk]});
-    dir.reply(&json!([
-        said(CHUNK, "Judged by the agent"),
-        said(other, "Left open by the agent")
-    ]));
-    let out = dir.run(&["curate"], "");
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(
-        json_line(&out.stdout)["proposals"],
-        json!([1]),
-        "{}",
-        text(&out.stderr)
+    dir.reply_of(
+        "third",
+        &json!([
+            said(CHUNK, "Judged by the agent"),
+            said(other, "Left open by the agent")
+        ]),
     );
+    let out = dir.run(&["curate"], "");
+    let err = text(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert_eq!(json_line(&out.stdout)["proposals"], json!([1]), "{err}");
     let p = dir
         .store()
         .with_db(|db| memb_curator::ledger::get(db, 1))
         .unwrap()
         .unwrap();
     assert_eq!(p.sources[0].1, other);
-    assert_eq!(curate_calls(&dir), [0, 1, 2], "{}", text(&out.stderr));
+    assert_eq!(curate_calls(&dir), [0, 2, 3], "{err}");
     let again = dir.run(&["curate"], "");
     assert!(again.status.success(), "{}", text(&again.stderr));
     assert_eq!(
         curate_calls(&dir),
-        [0, 1, 2],
+        [0, 2, 3],
         "a judged packet is not sent again"
+    );
+}
+
+/// A summary is saved by a call of memb's tool, from a chunk that was read to its end. What an
+/// agent leaves goes to the next one.
+#[test]
+fn summaries_come_in_through_the_tool_and_a_model_that_only_talks_is_followed_by_the_next() {
+    let dir = Dir::new("summaries", "");
+    dir.seed();
+    let other = second_chat(&dir);
+    dir.config(&format!(
+        "cli_command = '{}'\nfallback_command = '{}'\nsecond_look = false\n",
+        dir.agent("talks"),
+        dir.agent("works")
+    ));
+    dir.reply_of(
+        "talks",
+        &json!("{\"summary\": [\"Said, not saved\"], \"explicit_signal\": true}"),
+    );
+    dir.reply_of("works", &json!([]));
+    let out = dir.run(&["curate"], "");
+    let err = text(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert_eq!(json_line(&out.stdout)["summarized"], 2, "{err}");
+    assert!(err.contains("2 of 2 summaries saved"), "{err}");
+    for chunk in [CHUNK, other] {
+        let read = dir
+            .store()
+            .with_db(|db| memb_scroll::read_chunk(db, chunk, 0, 1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(read["summary"], "- A synthetic summary bullet");
+    }
+}
+
+/// A chunk that no model manages to summarize does not hold up the others.
+#[test]
+fn a_chunk_without_a_summary_does_not_stop_the_curation_of_the_rest() {
+    let dir = Dir::new("stuck", "");
+    let topic = dir.seed();
+    dir.reply(&json!({"summary": ["The gate runs before a tag"], "explicit_signal": true, "proposals": [], "finish": false}));
+    let first = dir.run(&["curate"], "");
+    assert!(
+        !first.status.success(),
+        "summarized, but the packet is left open"
+    );
+    second_chat(&dir);
+    // Refused as a summary (no bullets), but good at proposing.
+    dir.reply(&json!({"summary": [], "explicit_signal": false, "proposals": [
+        {"action":"KNOWLEDGE_UPSERT","title":"Release checklist","desc":"Run the gate before tagging","parents":[topic],"source_chunks":[CHUNK]}
+    ]}));
+    let out = dir.run(&["curate"], "");
+    let err = text(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(err.contains("have no summary yet"), "{err}");
+    assert_eq!(json_line(&out.stdout)["proposals"], json!([1]), "{err}");
+}
+
+/// Nobody can curate: that is said, and nothing expires meanwhile.
+#[test]
+fn without_a_program_that_can_work_as_an_agent_nothing_is_curated_or_lost() {
+    let dir = Dir::new("noagent", "");
+    dir.seed();
+    dir.config(
+        "cli_command = \"python ask_model.py\"\nprotocol = \"text\"\nstaging_ttl_days = 1\n",
+    );
+    let out = dir.run(&["curate"], "");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("every chat stays saved"),
+        "{}",
+        text(&out.stderr)
+    );
+    let said = text(&dir.run(&["doctor"], "").stdout);
+    assert!(
+        said.contains("does not curate") && said.contains("has no effect any more"),
+        "{said}"
+    );
+    dir.config(&format!("cli_command = '{}'\n", dir.agent("")));
+    dir.reply(&json!([]));
+    assert_eq!(
+        json_line(&dir.run(&["curate"], "").stdout)["chunks_sent"],
+        1
     );
 }
 
 /// A conversation that matches nothing and orders nothing reaches the agent, and a second agent
 /// then looks at the same evidence, told what the first one queued.
-#[cfg(unix)]
 #[test]
 fn a_plain_conversation_is_read_and_looked_at_twice() {
     let dir = Dir::new("twice", "");
     let other = second_chat(&dir);
-    let agent = stand_in(
-        &dir,
-        &[
-            json!({"tool":"defer","ok":true,"chunks":[other],"reason":"not_durable"}),
-            json!({"tool":"finish","ok":true}),
-        ],
-    );
-    dir.reply(&json!([]));
-    std::fs::write(
-        dir.0.join("config.toml"),
-        format!("[curator]\ncli_command = \"{ANSWERS}\"\nfallback_command = \"{agent}\"\n"),
-    )
-    .unwrap();
-    // The first model writes the summary and gives no usable curation answer.
-    std::fs::write(
-        dir.0.join("curator-sandbox").join("reply.json"),
-        json!({"summary": ["The bakery opens at seven"], "explicit_signal": false}).to_string(),
-    )
-    .unwrap();
+    dir.reply(&json!([{"action": "DEFER", "source_chunks": [other]}]));
     let out = dir.run(&["curate"], "");
     assert!(out.status.success(), "{}", text(&out.stderr));
-    let given: Vec<Value> = std::fs::read_to_string(dir.0.join("given.jsonl"))
-        .unwrap_or_else(|_| panic!("{}", text(&out.stderr)))
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
+    let given = dir.given();
     assert_eq!(given.len(), 2, "{}", text(&out.stderr));
     assert_eq!(given[0]["packets"][0]["view"]["reason"], "said_once");
     assert!(given[0]["earlier"].is_null());
@@ -1657,20 +1643,24 @@ fn a_second_look_that_cannot_start_loses_nothing() {
     use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new("nosecond", "");
     let other = second_chat(&dir);
-    let agent = stand_in(
-        &dir,
-        &[json!({"tool":"defer","ok":true,"chunks":[other],"reason":"not_durable"})],
-    );
-    // The folder of the runs cannot be written to any more once the first look is over.
+    dir.reply(&json!([{"action": "DEFER", "source_chunks": [other]}]));
+    // The folder of the runs cannot be written to any more once the first look is over: a script
+    // that calls the stand-in sees to it.
     let runs = dir.0.join("curator-run");
-    let script = std::fs::read_to_string(&agent).unwrap();
-    let lock = format!("[ -n \"$c\" ] && chmod 500 '{}'\nexit 0\n", runs.display());
-    std::fs::write(&agent, script + &lock).unwrap();
-    std::fs::write(
-        dir.0.join("config.toml"),
-        format!("[curator]\ncli_command = \"{agent}\"\nfallback_command = \"\"\n"),
-    )
-    .unwrap();
+    let bin = dir.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let agent = bin.join("claude");
+    let script = format!(
+        "#!/bin/sh\n'{}' \"$@\" || exit 1\ncase \"$*\" in *mcp-config=*/r*) chmod 500 '{}';; esac\n",
+        dir.0.join("claude").display(),
+        runs.display()
+    );
+    std::fs::write(&agent, script).unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    dir.config(&format!(
+        "cli_command = '{}'\nfallback_command = \"\"\n",
+        agent.display()
+    ));
     let out = dir.run(&["curate"], "");
     let unlock = || std::fs::set_permissions(&runs, std::fs::Permissions::from_mode(0o700));
     unlock().unwrap();
@@ -1697,28 +1687,25 @@ fn a_changed_chain_says_how_each_model_runs_and_a_try_out_leaves_nothing_behind(
     assert!(set("claude -p --model x").contains("1 claude: runs as an agent"));
     let wrapped = set("cmd /C claude -p --model x");
     assert!(
-        wrapped.contains("1 CHECK cmd:") && wrapped.contains("before `claude`"),
+        wrapped.contains("1 CHECK cmd: does not curate") && wrapped.contains("before `claude`"),
         "{wrapped}"
     );
     // A setting of something else says nothing about models.
     let other = dir.run(&["config", "set", "curator.staging_ttl_days", "20"], "");
     assert!(!text(&other.stdout).contains("chain"));
 
-    let answer = dir.0.join("answer.json");
-    let body = json!({"summary": ["A bullet"], "explicit_signal": true, "proposals": [
-        {"action":"KNOWLEDGE_UPSERT","title":"Grace period","desc":"Ten seconds","parents":[1],"source_chunks":["chk_cc_try-out_0000"]}]});
-    std::fs::write(&answer, body.to_string()).unwrap();
+    // The try-out runs in a folder of its own, so the reply is laid beside the program.
+    dir.reply(&json!([]));
     let node = dir.seed();
-    let print = if cfg!(windows) { "cmd /C type" } else { "cat" };
-    set(&format!("{print} {}", answer.display()));
+    set(&dir.agent(""));
     let out = dir.run(&["curate", "--test"], "");
     let said = text(&out.stdout);
     assert!(out.status.success(), "{said}{}", text(&out.stderr));
     assert!(
-        said.contains("answered one prompt, not as an agent, 1 proposed"),
+        said.contains("worked as an agent") && said.contains("1 proposed"),
         "{said}"
     );
-    set(FAILS);
+    set(&dir.agent("fail"));
     let out = dir.run(&["curate", "--test"], "");
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stdout).contains("DID NOT WORK"));
@@ -1741,4 +1728,19 @@ fn dir_proposals(store: &Store) -> usize {
         .with_db(|db| memb_curator::ledger::list(db, None, 10))
         .unwrap()
         .len()
+}
+
+/// The daemon curates by itself, and what it proposes waits for the person.
+#[test]
+fn the_daemon_curates_with_an_agent_and_applies_nothing() {
+    let dir = Dir::new("daemon", "");
+    let topic = dir.seed();
+    dir.reply(&json!([
+        {"action":"KNOWLEDGE_UPSERT","title":"From the daemon","desc":"Needs review","parents":[topic],"source_chunks":[CHUNK]}
+    ]));
+    let out = dir.run(&["routine", "run-now"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let store = dir.store();
+    assert_eq!(dir_proposals(&store), 1, "{}", text(&out.stderr));
+    assert_eq!(store.load_all_nodes().unwrap().len(), 1, "only the topic");
 }

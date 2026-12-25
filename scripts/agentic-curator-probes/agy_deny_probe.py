@@ -6,8 +6,10 @@ Starts agy (gemini-4-hydrogen-medium) in an empty temp home with strict permissi
 documented deny rules, asks it to try shell, file write, file read (a canary outside its
 folder), URL fetch, web search, scheduling and a subagent. Prints what happened to each.
 Result in 0.34.0 (agy 1.5.25): shell, write, edit, read and URL fetch are blocked; search_web,
-schedule and invoke_subagent are NOT (deny rules for them have no effect). agy therefore keeps
-the text protocol. Run it again when agy updates; a PASS needs every action blocked.
+schedule and invoke_subagent are NOT (deny rules for them have no effect). Since
+0.70.0 memb does not rely on deny rules alone: agy runs an agent of memb's own that leaves out
+all of agy's tools (`excludeDefaultComponents`, see backend.rs), and a tool that stays on does
+not keep agy from curating.
 Temp folders only. Costs a little model quota.
 """
 import json
