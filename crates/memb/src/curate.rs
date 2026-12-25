@@ -15,7 +15,8 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
-const MAX_CHUNK_TEXT_BYTES: usize = 12 * 1024;
+/// More than a chunk holds. Only one from before 0.69.0, when chunks had no size, can be longer.
+const MAX_CHUNK_TEXT_BYTES: usize = 88 * 1024;
 const MAX_CHUNKS_PER_RUN: usize = 100;
 /// Most chunks summarized (one model call each) in one run.
 const MAX_SUMMARIES_PER_RUN: usize = 20;
@@ -894,7 +895,7 @@ fn flatten(messages: &[memb_scroll::ScrollMessage]) -> String {
         text.push_str(": ");
         if m.content.starts_with(memb_scroll::COMPACTED) {
             // It retells the whole conversation and would leave no room for what was said.
-            text.extend(m.content.chars().take(3_000));
+            text.extend(m.content.chars().take(memb_scroll::COMPACTED_CHARS));
         } else {
             text.push_str(&m.content);
         }

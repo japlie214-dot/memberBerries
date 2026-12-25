@@ -1367,7 +1367,7 @@ pub fn build_packet_prompt(
 }
 
 /// Largest conversation text accepted for one summary prompt.
-pub const MAX_SUMMARY_INPUT_BYTES: usize = 24 * 1024;
+pub const MAX_SUMMARY_INPUT_BYTES: usize = 89 * 1024;
 const MAX_SUMMARY_BULLETS: usize = 10;
 const MAX_SUMMARY_BULLET_CHARS: usize = 300;
 

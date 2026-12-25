@@ -4110,7 +4110,7 @@ mod daemon_tests {
         let store = Store::open(&data).unwrap();
         store
             .with_db(|db| {
-                for i in 0..45 {
+                for i in 0..29 {
                     memb_scroll::append_message(
                         db,
                         "s1",
@@ -4166,7 +4166,7 @@ mod daemon_tests {
                         true,
                     )?;
                 }
-                for i in 0..45 {
+                for i in 0..29 {
                     memb_scroll::append_message(
                         db,
                         "thick",
@@ -4229,7 +4229,7 @@ mod daemon_tests {
         let store = Store::open(&dir).unwrap();
         store
             .with_db(|db| {
-                for i in 0..25 {
+                for i in 0..12 {
                     memb_scroll::append_message(
                         db,
                         "s1",
@@ -4244,7 +4244,7 @@ mod daemon_tests {
             .unwrap();
         let day = 24 * 3600 * 1000u64;
         let now = (now_ms().unwrap() / day + 2) * day + 9 * 3600 * 1000;
-        // Default thresholds (45 messages) leave a 25-message scroll alone.
+        // Default thresholds leave a scroll of 12 messages alone.
         assert_eq!(
             daemon_once(&store, &quiet_cfg(), now, None).unwrap(),
             Some((0, 0))
@@ -4254,7 +4254,7 @@ mod daemon_tests {
             "[scroll]
 retain_tail = 5
 [scheduler]
-idle_sweep_min_messages = 20
+idle_sweep_min_messages = 12
 cooldown_hours = 1
 [curator]
 daemon_enabled = false
@@ -4286,7 +4286,7 @@ daemon_enabled = false
         let store = Store::open(&dir).unwrap();
         store
             .with_db(|db| {
-                for i in 0..45 {
+                for i in 0..29 {
                     memb_scroll::append_message(
                         db,
                         "s1",
@@ -4361,7 +4361,7 @@ daemon_enabled = false
                 .unwrap();
             store
                 .with_db(|db| {
-                    for i in 0..45 {
+                    for i in 0..29 {
                         // The first message is a standing directive: that alone puts the chunk in a packet.
                         let text = if i == 0 {
                             "Remember that releases need the gate".to_string()

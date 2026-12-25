@@ -55,8 +55,8 @@ impl Env {
                     )?;
                 }
                 memb_scroll::record_recall(db, "cc_sess1", 1234, &[(5, 0)], 7)?;
-                // 90 messages make a chunk.
-                for i in 0..90 {
+                // 30 messages make a chunk.
+                for i in 0..30 {
                     memb_scroll::append_message_with(
                         db,
                         "cc_sess2",
@@ -115,7 +115,7 @@ fn inspect_session_shows_counts_epoch_and_injected_nodes_but_no_text() {
         assert_eq!(v["session_key"], "cc_sess1");
         assert_eq!(
             (v["messages"].as_u64(), v["max_messages"].as_u64()),
-            (Some(3), Some(90))
+            (Some(3), Some(30))
         );
         assert_eq!(
             (v["total_chunks"].as_u64(), v["dedup_epoch"].as_u64()),
@@ -128,7 +128,7 @@ fn inspect_session_shows_counts_epoch_and_injected_nodes_but_no_text() {
         );
         assert!(!out(&o).contains(CHAT_MARKER) && !err(&o).contains(CHAT_MARKER));
     }
-    // sess2 rolled over once (90 messages): one chunk, ten messages kept.
+    // sess2 rolled over once (30 messages): one chunk, four messages kept.
     let v: Value = serde_json::from_str(
         out(&e.run(&["inspect", "session", "sess2"], &[]))
             .lines()
@@ -138,7 +138,7 @@ fn inspect_session_shows_counts_epoch_and_injected_nodes_but_no_text() {
     .unwrap();
     assert_eq!(
         (v["messages"].as_u64(), v["total_chunks"].as_u64()),
-        (Some(10), Some(1))
+        (Some(4), Some(1))
     );
     // Unknown and malformed ids fail without echoing anything stored.
     assert_eq!(
@@ -236,7 +236,7 @@ fn chunk_read_is_gated_like_the_scroll_tool() {
     let v: Value = serde_json::from_str(out(&on).trim()).unwrap();
     assert_eq!(
         (v["total_messages"].as_u64(), v["offset"].as_u64()),
-        (Some(90), Some(2))
+        (Some(30), Some(2))
     );
     assert_eq!(v["messages"].as_array().unwrap().len(), 3);
     assert!(out(&on).contains(CHAT_MARKER));

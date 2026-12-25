@@ -15,10 +15,10 @@ memb runs without any configuration. To change a limit, put a `config.toml` next
 | Setting | Default | Range / values | Effect |
 |---|---|---|---|
 | `storage.max_nodes` | 50000 | 1 to 50000 | (Called `storage.max_notes` before 0.24.0; a config.toml or `memb config` command that still uses the old name works.) Refuses new nodes (`remember`, `supersede`) once this many nodes are stored; retracted and superseded nodes still count. Existing nodes are never removed. It can lower the built-in limit, not raise it. |
-| `scroll.max_messages` | 90 | 10 to 1000 | When a newly arrived message brings a scroll to this many messages, those messages (including the new one) become a chunk. |
-| `scroll.retain_tail` | 10 | 1 to `max_messages / 2` | Messages of the finished chunk kept in the live scroll as overlap. |
+| `scroll.max_messages` | 30 (before 0.69.0: 90) | 10 to 1000 | When a newly arrived message brings a scroll to this many messages, those messages (including the new one) become a chunk. A chunk also ends before the message that would make it longer than 24 KB, whatever this says, so that its summary is made from all of it. |
+| `scroll.retain_tail` | 4 (before 0.69.0: 10) | 1 to `max_messages / 2` | Messages of the finished chunk kept in the live scroll as overlap, at most 3 KB of them. |
 | `scroll.min_prompt_chars` | 20 | 1 to 10000 | Shorter prompts never trigger retrieval. |
-| `scroll.dedup_reset_every_n_chunks` | 7 | 1 to 1000 | A node recall showed in a session may be shown again after a compaction, and also once the session's chunk count crosses the next multiple of this number, which is between 1 and this many new chunks later. |
+| `scroll.dedup_reset_every_n_chunks` | 40 (before 0.69.0: 7, with larger chunks) | 1 to 1000 | A node recall showed in a session may be shown again after a compaction, and also once the session's chunk count crosses the next multiple of this number, which is between 1 and this many new chunks later. |
 | `scroll.ignore_dirs` | none | up to 64 non-empty patterns of at most 512 bytes | A working directory whose normalized, lower-cased path contains a pattern (with `*` removed, so `*/tmp/*` means `/tmp/`; a pattern made only of `*` matches nothing) is never captured or read. `MEMB_IGNORE_DIRS` (absolute directories) is an additional, stricter mechanism; see [Hooks](Hooks.md). |
 | `pockets.enabled` | true | true or false | `false` switches every custom pocket off: each call that names one, and each of the tools that create, change or delete pockets and forms, answers `custom pockets are switched off by the owner (config pockets.enabled)`; `list_pockets` and `describe_form` still answer and say so. The Memory Pocket is not affected. The environment twin is `MEMB_POCKETS=0`. |
 | `pockets.allow_agent_create` | true | true or false | Whether the tools `create_pocket` and `define_form` work. With `false` they answer that the owner switched creating off; every other tool is unaffected. Read again on every call. The `memb pocket` and `memb form` commands are the owner's and are not limited by it. |
@@ -60,7 +60,7 @@ memb runs without any configuration. To change a limit, put a `config.toml` next
 | `scheduler.routine_wib_hour`, `routine_wib_minute` | 15, 45 | 0 to 23, 0 to 59 | WIB (UTC+7) time of day from which the daily routine becomes due, once the cooldown has passed. After the catch-up window (24 hours, or the cooldown if longer) it is due at any hour. |
 | `scheduler.cooldown_hours` | 20 | 1 to 168 | Minimum gap after the last successful run. The catch-up window is 24 hours or the cooldown, whichever is longer. |
 | `scheduler.idle_sweep_hours` | 24 | 1 to 720 | Scrolls idle longer than this are chunked by the daemon. |
-| `scheduler.idle_sweep_min_messages` | 45 | 1 to 10000, and greater than `scroll.retain_tail` | Shorter chats are saved too, once they have been idle for 72 hours (0.67.0). |
+| `scheduler.idle_sweep_min_messages` | 15 (before 0.69.0: 45) | 1 to 10000, and greater than `scroll.retain_tail` | Shorter chats are saved too, once they have been idle for 72 hours (0.67.0). |
 | `scheduler.obsidian_mirror_dir` | not set | absolute, existing directory | Where the daemon writes a fresh `mirror-<timestamp>` folder each run. `memb daemon --mirror-out <dir>` overrides it. |
 | `backup.auto` | true | true, false | 0.62.0. Whether `memb daemon` makes a backup by itself ([Operations](Operations.md#export-import-and-backups-0620)). |
 | `backup.every_days` | 7 | 1 to 365 | 0.62.0. Days between two automatic backups. |

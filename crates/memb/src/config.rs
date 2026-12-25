@@ -294,10 +294,10 @@ impl Default for Scroll {
     fn default() -> Self {
         Self {
             capture: true,
-            max_messages: 90,
-            retain_tail: 10,
+            max_messages: memb_scroll::SCROLL_MAX_MESSAGES,
+            retain_tail: memb_scroll::SCROLL_RETAIN_TAIL,
             min_prompt_chars: memb_scroll::MIN_PROMPT_CHARS_FOR_RETRIEVAL,
-            dedup_reset_every_n_chunks: 7,
+            dedup_reset_every_n_chunks: memb_scroll::DEFAULT_DEDUP_RESET_CHUNKS,
             ignore_dirs: Vec::new(),
         }
     }
@@ -382,7 +382,7 @@ impl Default for Scheduler {
             routine_wib_minute: 45,
             cooldown_hours: 20,
             idle_sweep_hours: 24,
-            idle_sweep_min_messages: 45,
+            idle_sweep_min_messages: memb_scroll::IDLE_SWEEP_MIN_MESSAGES,
             obsidian_mirror_dir: None,
         }
     }
@@ -449,7 +449,7 @@ fn within<T: PartialOrd + std::fmt::Display>(key: &str, v: T, lo: T, hi: T) -> R
 
 impl Config {
     pub fn parse(text: &str) -> Result<Self, String> {
-        let config: Config = toml::from_str(text).map_err(|e| {
+        let mut config: Config = toml::from_str(text).map_err(|e| {
             let at = e
                 .span()
                 .map(|s| format!(" at line {}", line_of(text, s.start)))
@@ -459,6 +459,18 @@ impl Config {
                 safe_message(e.message())
             )
         })?;
+        // These two were larger before 0.69.0. A file that names only `retain_tail` was right with them,
+        // and must not stop memb now.
+        let said: toml::Table = text.parse().unwrap_or_default();
+        let names = |part: &str, key: &str| said.get(part).is_some_and(|t| t.get(key).is_some());
+        let tail = config.scroll.retain_tail;
+        if !names("scroll", "max_messages") {
+            config.scroll.max_messages = config.scroll.max_messages.max(tail.saturating_mul(2));
+        }
+        if !names("scheduler", "idle_sweep_min_messages") {
+            let least = &mut config.scheduler.idle_sweep_min_messages;
+            *least = (*least).max(tail.saturating_add(1));
+        }
         config.validate()?;
         Ok(config)
     }
@@ -875,7 +887,7 @@ model = \"m;DROP\"
     #[test]
     fn defaults_match_the_kit_example() {
         let kit = Config::parse(
-            "[storage]\nmax_nodes = 50000\n[scroll]\nmax_messages = 90\nretain_tail = 10\nmin_prompt_chars = 20\ndedup_reset_every_n_chunks = 7\nignore_dirs = [\"*/tmp/*\", \"*/playground/*\"]\n[curator]\nbackend = \"cli\"\ncli_command = \"agy --model gemini-4-hydrogen-medium --disable-slash-commands --input-format stream-json --output-format stream-json --print-timeout 150s\"\nchunk_to_chunk_threshold = 0.72\nchunk_to_node_threshold = 0.70\nstaging_ttl_days = 30\n[scheduler]\nroutine_wib_hour = 15\nroutine_wib_minute = 45\ncooldown_hours = 20\nidle_sweep_hours = 24\nidle_sweep_min_messages = 45\n",
+            "[storage]\nmax_nodes = 50000\n[scroll]\nmax_messages = 30\nretain_tail = 4\nmin_prompt_chars = 20\ndedup_reset_every_n_chunks = 40\nignore_dirs = [\"*/tmp/*\", \"*/playground/*\"]\n[curator]\nbackend = \"cli\"\ncli_command = \"agy --model gemini-4-hydrogen-medium --disable-slash-commands --input-format stream-json --output-format stream-json --print-timeout 150s\"\nchunk_to_chunk_threshold = 0.72\nchunk_to_node_threshold = 0.70\nstaging_ttl_days = 30\n[scheduler]\nroutine_wib_hour = 15\nroutine_wib_minute = 45\ncooldown_hours = 20\nidle_sweep_hours = 24\nidle_sweep_min_messages = 15\n",
         )
         .unwrap();
         assert_eq!(kit.scroll.ignore_dirs.len(), 2);
@@ -976,10 +988,14 @@ model = \"m;DROP\"
             "[scheduler]\ncooldown_hours = 169\n",
             "[scheduler]\nidle_sweep_hours = 0\n",
             "[scheduler]\nidle_sweep_min_messages = 0\n",
-            "[scheduler]\nidle_sweep_min_messages = 10\n",
+            "[scheduler]\nidle_sweep_min_messages = 4\n",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }
+        // Right before 0.69.0, when 90 and 45 were the defaults of the two it leaves out.
+        let old = Config::parse("[scroll]\nretain_tail = 40\n").unwrap();
+        assert_eq!(old.scroll.max_messages, 80);
+        assert_eq!(old.scheduler.idle_sweep_min_messages, 41);
         assert!(Config::parse("[scroll]\nmax_messages = 20\nretain_tail = 10\n[scheduler]\nidle_sweep_min_messages = 11\n").is_ok());
         assert!(
             Config::parse("[scheduler]\nroutine_wib_hour = 0\nroutine_wib_minute = 0\n").is_ok()
