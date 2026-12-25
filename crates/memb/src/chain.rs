@@ -45,6 +45,18 @@ const WRAPPERS: [&str; 18] = [
     "wget",
 ];
 
+/// Endings of a script. A program that npm installs is found under its name without an ending, so its
+/// `.cmd` does not count as one.
+const SCRIPTS: [&str; 12] = [
+    "bash", "bat", "cjs", "cmd", "js", "mjs", "pl", "ps1", "py", "rb", "sh", "ts",
+];
+
+fn is_script(program: &str) -> bool {
+    let file = crate::diag::resolve_program(program).unwrap_or_else(|| program.into());
+    file.extension()
+        .is_some_and(|e| SCRIPTS.contains(&e.to_string_lossy().to_lowercase().as_str()))
+}
+
 /// How memb runs one model command.
 #[derive(Debug, PartialEq)]
 pub struct Way {
@@ -96,7 +108,7 @@ pub fn way(command: &str, protocol: &str) -> Way {
             true,
             format!("gets one prompt, like an API: memb sees `{program}`, not `{inner}`, so `{inner}` has neither memb's tools nor its limits. Leave out what stands before `{inner}` to run it as an agent"),
         )
-    } else if WRAPPERS.contains(&program.as_str()) {
+    } else if WRAPPERS.contains(&program.as_str()) || is_script(words.first().unwrap_or(&"")) {
         (
             false,
             true,
@@ -322,6 +334,9 @@ mod tests {
             "python ask_model.py",
             "npx claude -p",
             "curl https://api.example.invalid/v1/messages",
+            "ask_model.py --model x",
+            r"C:\tools\ask-model.BAT",
+            "./ask.sh",
         ] {
             let way = way(command, "agentic");
             assert!(!way.agent && way.doubtful, "{command}: {way:?}");
@@ -331,6 +346,17 @@ mod tests {
             let way = way(command, "agentic");
             assert!(!way.agent && !way.doubtful, "{command}: {way:?}");
         }
+        // Found on the search path or in a folder: a script by its ending, npm's programs by their name.
+        let dir = std::env::temp_dir().join(format!("memb-chain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["ask.bat", "tool", "tool.cmd"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let named = |name: &str| way(&dir.join(name).to_string_lossy(), "agentic").doubtful;
+        assert!(named("ask.bat") && !named("tool"));
+        #[cfg(windows)]
+        assert!(named("ask"), "Windows finds it without its ending");
+        std::fs::remove_dir_all(&dir).unwrap();
         assert!(way("claude -p", "text").doubtful);
         assert!(!way("curl -H key:SECRET1 x", "agentic")
             .text
