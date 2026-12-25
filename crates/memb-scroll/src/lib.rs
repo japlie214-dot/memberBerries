@@ -1135,7 +1135,7 @@ pub fn read_scroll(db: &Database, session_id: &str) -> Result<Option<ChatScroll>
 /// Phase 4 storage hygiene: deletes scrolls with fewer than `thin_below` messages that
 /// have not changed for `older_than_ms` (what is left of a session after its chunks were
 /// saved, or a chat in which next to nothing was said). One in which the person wrote
-/// [`SHORT_CHAT_MIN_BYTES`] or more that no chunk holds stays until [`sweep_short_scrolls`] has saved
+/// `SHORT_CHAT_MIN_BYTES` or more that no chunk holds stays until [`sweep_short_scrolls`] has saved
 /// it; a shorter one goes unsaved. Chunks and nodes are never touched, and the
 /// per-session chunk counter is kept while the session has chunks (a new chunk must not
 /// reuse an old chunk id). Returns how many scrolls were removed.
