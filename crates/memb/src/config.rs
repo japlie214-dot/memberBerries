@@ -154,10 +154,13 @@ pub struct Embeddings {
     pub port: Option<u16>,
     pub model_id: Option<String>,
     pub gemma_model_dir: Option<String>,
-    /// Let the daily routine download the EmbeddingGemma 2 model (about 207 MB, from
+    /// Let the daemon download the EmbeddingGemma 2 model (about 207 MB, from
     /// Hugging Face, checked against pinned SHA-256 values) when none is installed and no
     /// other backend is chosen. Off by default: `memb models install` does it on request.
     pub auto_download: bool,
+    /// The daemon loads the model when it starts and keeps it loaded, so that the first search and
+    /// the first prompt after a pause need not wait for it.
+    pub keep_loaded: bool,
     pub snowflake: Option<Snowflake>,
     pub mrl_dim: Option<u32>,
     /// ONNX Runtime threads for one embedding; unset means a default chosen from the cores.
@@ -310,6 +313,7 @@ impl Default for Embeddings {
             model_id: None,
             gemma_model_dir: None,
             auto_download: false,
+            keep_loaded: true,
             snowflake: None,
             mrl_dim: None,
             threads: None,

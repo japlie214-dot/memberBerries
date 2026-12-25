@@ -243,6 +243,9 @@ const KEYS: &[(&str, Getter)] = &[
     ("embeddings.auto_download", |c: &Config| {
         c.embeddings.auto_download.to_string()
     }),
+    ("embeddings.keep_loaded", |c: &Config| {
+        c.embeddings.keep_loaded.to_string()
+    }),
     ("embeddings.threads", |c: &Config| {
         opt(&c.embeddings.threads)
     }),

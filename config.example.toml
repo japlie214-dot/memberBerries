@@ -55,7 +55,8 @@ enabled = true               # false forces lexical-only search
 # role = "YOUR_ROLE"                          # optional
 # model = "snowflake-arctic-embed-m-v1.5"     # default
 # key_file = "%LOCALAPPDATA%\\memberBerries\\secrets\\snowflake_private_key.p8"
-# auto_download = false      # true: the daily routine downloads the model (207 MB, verified) if none is installed. The file memb writes on first run sets it to true
+# auto_download = false      # true: the daemon downloads the model (207 MB, verified) when it starts, if none is installed. The file memb writes on first run sets it to true
+# keep_loaded = true         # the daemon loads the model when it starts, so at every sign-in, and keeps it loaded (about 270 MB of memory). false: it is loaded when a search needs it and leaves after 15 idle minutes
 # mrl_dim = 256              # one of 128, 256, 512, 768: shorter vectors (Matryoshka); omit for full width
 
 # The kit's `binary` and `model_path` keys are rejected: memb never starts an embedding server.

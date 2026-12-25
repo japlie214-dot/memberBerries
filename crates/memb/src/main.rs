@@ -1111,6 +1111,26 @@ fn ensure_embedding_model(root: &Path, cfg: &config::Config) {
     }
 }
 
+/// The model for searching by meaning is there and loaded from the moment the daemon runs, which is
+/// at every sign-in and right after the first installation.
+fn keep_embedding_model(store: &Store, cfg: &config::Config) {
+    let service = env::var("MEMB_EMBED_SERVICE").ok().as_deref() != Some("0");
+    if !cfg.embeddings.keep_loaded || !cfg.embeddings.enabled || !service {
+        return;
+    }
+    let (root, cfg) = (store.root().to_path_buf(), cfg.clone());
+    std::thread::spawn(move || {
+        embed_service::keep(&root, || {
+            if switches::all_off() {
+                return false;
+            }
+            ensure_embedding_model(&root, &cfg);
+            configure_embedding_service(&root);
+            env::var_os("MEMB_GEMMA_MODEL_DIR").is_some()
+        });
+    });
+}
+
 /// The daemon's curation step: only with `curator.daemon_enabled`. A failing or missing
 /// model never fails the routine; it is reported and the chunks stay staged.
 fn daemon_curate(store: &Store, cfg: &config::Config, now: u64) {
@@ -1639,6 +1659,7 @@ fn daemon_run(cli_mirror_root: Option<&Path>) -> Result<(), String> {
     daemon_log(&daemon_banner(&store, &cfg, mirror_root));
     start_inspector(&store, &cfg);
     start_masking(&store, &cfg);
+    keep_embedding_model(&store, &cfg);
     let source = setup::resolve_from_env().map_or(setup::Source::Env, |r| r.source);
     if cfg!(windows) && diag::data_dir_advice(store.root(), source).is_some() {
         daemon_log("memb: warning: the data folder may differ between hosts; run `memb doctor` for the fix");
