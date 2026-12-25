@@ -10,6 +10,7 @@ adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the 
 memb says why a free model of opencode does not work, instead of calling it a used-up quota.
 
 - **A refusal is no quota.** opencode serves its own free models (`opencode/...-free`) only while its built-in tools are on, and memb switches those off, because the curator reads private chats. The service words that as "Free usage limit reached", so memb said "quota used up" and tried again for ever. Now the log and `memb curate --test` say what it is, and `memb doctor` and `memb config set` mark such a model `CHECK`. It stays in the chain if you leave it there; the next model does the work.
+- **It ends at once and says what to do.** opencode may stay for minutes after its refusal; memb now stops it, and the message names the setting to change.
 - **memb no longer recommends such a model.** The example settings and the wiki did.
 - **A new model starts without a wait.** A wait belonged to a place in the chain, so a model that replaced a waiting one inherited its wait. `memb config set` now ends it.
 
