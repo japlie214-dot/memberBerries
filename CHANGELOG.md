@@ -5,6 +5,16 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.68.0 (2026-12-25)
+
+memb says how it runs the curator's models, so that a model meant as an agent is not used like an API.
+
+- **`memb config set` answers with the chain.** After a change of a curator model it lists all of them and says which run as agents and which get one prompt. A command that starts with a script, `cmd /C`, `npx` or a call to an API is marked `CHECK`, with what to write instead. Before, `memb doctor` called such a command ok.
+- **`memb doctor`** says the same for each model and warns about those. It no longer advises `cmd /C ...` for a program installed by npm: memb finds it by itself, and behind `cmd` it never ran as an agent. The wiki gave the same advice and is corrected.
+- **`memb curate --test`** lets each model of the chain curate a made-up chat and shows whether it worked as an agent. It uses their quota; your memories and chats are neither sent nor changed.
+- **A skill, `curator-chain`,** tells an assistant how to choose and set the models.
+- **opencode 1 works again without `--pure`.** 0.67.0 added `--standalone` to such a command, which opencode 1 refuses, so every run failed. memb now asks opencode for its version first. It also adds `--format json` and `--print-logs` when they are missing, without which it could not read the answer.
+
 ## 0.67.0 (2026-12-24)
 
 - **Claude Code curates as an agent.** `claude -p --model claude-haiku-5-5 --effort medium` can take any place in the chain. It searches and reads the graph through memb's curator tools like opencode does, instead of answering one prompt. memb allows it nothing else: no shell, files, web, plugins or settings of yours; if it reports any other tool, memb stops it and tries the next model.

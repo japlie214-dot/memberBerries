@@ -1,5 +1,6 @@
 mod attention;
 mod backup;
+mod chain;
 mod cloud;
 mod config;
 mod curate;
@@ -407,6 +408,20 @@ fn main() {
             eprintln!("memb: {}", switches::ALL_OFF);
             std::process::exit(1);
         }
+        if args.len() == 2 && args[1] == "--test" {
+            // No store is opened: the try-out has its own.
+            let result = data_root_bootstrapped()
+                .and_then(|root| load_config(&root).map(|cfg| (root, cfg)))
+                .and_then(|(root, cfg)| chain::try_out(&root, &cfg, now_ms()?, &mut io::stdout()));
+            match result {
+                Ok(true) => return,
+                Ok(false) => std::process::exit(1),
+                Err(reason) => {
+                    eprintln!("memb: curate --test failed: {reason}");
+                    std::process::exit(1);
+                }
+            }
+        }
         let (dry_run, retry_now) = match args.as_slice() {
             [_] => (false, false),
             [_, flag] if flag == "--dry-run" => (true, false),
@@ -699,7 +714,7 @@ fn main() {
     }
     if args != ["mcp"] {
         eprintln!(
-            "Usage: memb mcp | memb mcp --curator (used by memb curate) | memb search [--json] <query> | memb web [--port PORT] | memb mirror --out <dir> | memb revisions [--node <id>] | memb history prune | memb restore --node <id> --rev <revision> | memb rollback --rev <id> | memb daemon [--mirror-out <dir>] | memb pocket ... | memb form ... | memb export [<pocket>] --out <file> | memb import <file> [--replace] | memb backup now|list | memb attention report | memb curate [--dry-run | --retry-now] | memb proposals [...] | memb doctor | memb config list|get|set|unset | memb setup [status|config|task|model|migrate|all] | memb uninstall [--yes] | memb inspect session <id> | memb chunk read <id> | memb history [--node <id>] | memb routine run-now | memb --version"
+            "Usage: memb mcp | memb mcp --curator (used by memb curate) | memb search [--json] <query> | memb web [--port PORT] | memb mirror --out <dir> | memb revisions [--node <id>] | memb history prune | memb restore --node <id> --rev <revision> | memb rollback --rev <id> | memb daemon [--mirror-out <dir>] | memb pocket ... | memb form ... | memb export [<pocket>] --out <file> | memb import <file> [--replace] | memb backup now|list | memb attention report | memb curate [--dry-run | --retry-now | --test] | memb proposals [...] | memb doctor | memb config list|get|set|unset | memb setup [status|config|task|model|migrate|all] | memb uninstall [--yes] | memb inspect session <id> | memb chunk read <id> | memb history [--node <id>] | memb routine run-now | memb --version"
         );
         std::process::exit(2);
     }

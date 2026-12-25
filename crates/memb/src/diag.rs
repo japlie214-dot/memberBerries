@@ -162,24 +162,25 @@ pub fn resolve_program(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).find_map(|dir| try_in(&dir))
 }
 
-fn command_check(name: &'static str, command: &str, what: &str) -> Check {
+fn command_check(name: &'static str, command: &str, protocol: &str, what: &str) -> Check {
     let program = command.split_whitespace().next().unwrap_or("");
-    // `cmd /C ...` runs through cmd.exe: the real program is not looked up here.
     match resolve_program(program) {
         Some(path) => {
-            let shim = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-            if shim {
-                Check::new(name, Status::Warn, format!("{what} `{program}` resolves to a .cmd/.bat shim ({}); memb starts commands without a shell, so give it as `cmd /C ...`", path.display()))
+            let way = crate::chain::way(command, protocol);
+            let status = if way.doubtful {
+                Status::Warn
             } else {
-                Check::new(
-                    name,
-                    Status::Ok,
-                    format!("{what} `{program}` found at {}", path.display()),
-                )
-            }
+                Status::Ok
+            };
+            Check::new(
+                name,
+                status,
+                format!(
+                    "{what} `{program}` found at {}; it {}",
+                    path.display(),
+                    way.text
+                ),
+            )
         }
         None => Check::new(
             name,
@@ -687,6 +688,7 @@ pub fn doctor(
             checks.push(command_check(
                 "curation model",
                 &cfg.curator.cli_command,
+                &cfg.curator.protocol,
                 "main model",
             ));
             for (i, fallback) in cfg.curator.fallbacks().into_iter().enumerate() {
@@ -697,6 +699,7 @@ pub fn doctor(
                         "curation fallback (next)"
                     },
                     fallback,
+                    &cfg.curator.protocol,
                     "fallback model",
                 ));
             }
@@ -738,7 +741,7 @@ pub fn doctor(
             }
             checks.push(Check::new("curation", Status::Info, curation));
             if cfg.curator.daemon_enabled && !crate::curation_program_found(cfg) {
-                checks.push(Check::new("curation program", Status::Warn, "daemon curation is on but neither the main nor the fallback curation program was found on PATH, so the daemon skips curation; install agy or codex, or set curator.cli_command"));
+                checks.push(Check::new("curation program", Status::Warn, "daemon curation is on but neither the main nor the fallback curation program was found on PATH, so the daemon skips curation; install claude, opencode, agy or codex, or set curator.cli_command"));
             }
         }
         Err(_) => checks.push(Check::new(
