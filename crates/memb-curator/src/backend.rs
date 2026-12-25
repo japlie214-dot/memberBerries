@@ -696,7 +696,7 @@ impl Backend {
                 });
             }
             // Its message begins with "Free usage limit reached", though waiting does not help.
-            if opencode && all.to_lowercase().contains("free models work in opencode") {
+            if opencode && says_refused(&all) {
                 return Some(RunError::Refused);
             }
             quota::is_quota_error(&all).then(|| {
@@ -1001,7 +1001,7 @@ pub enum RunError {
 }
 
 /// Why one of opencode's free models does not work here, for every place that says so.
-pub const REFUSED: &str = "opencode does not serve its free models to memb, because memb switches off opencode's own tools; choose another model";
+pub const REFUSED: &str = "opencode does not serve its free models to memb, because memb switches off opencode's own tools; set another model with `memb config set curator.cli_command \"<command>\"`, or `curator.fallback_command` where it is a fallback";
 
 /// Whether a command names a free model of opencode's own service. That service answers them only
 /// while opencode's built-in tools are on, and memb switches those off: the curator reads private
@@ -1206,11 +1206,16 @@ fn opencode_error_lines(stderr: &[u8]) -> String {
         .join("\n")
 }
 
-/// opencode logged a failed model request (it then waits instead of exiting).
+/// What opencode's service says when it does not serve a free model.
+fn says_refused(text: &str) -> bool {
+    text.to_lowercase().contains("free models work in opencode")
+}
+
+/// opencode logged a failed model request (it may then wait instead of exiting).
 fn opencode_stream_failed(stderr: &[u8]) -> bool {
     String::from_utf8_lossy(stderr)
         .lines()
-        .any(|l| l.contains("level=ERROR") && l.contains("stream error"))
+        .any(|l| l.contains("level=ERROR") && (l.contains("stream error") || says_refused(l)))
 }
 
 /// Stops the command and, on Windows, the processes it started.
@@ -2231,6 +2236,28 @@ mod tests {
         Backend::from_command(&format!("cmd /C {}", path.display())).unwrap()
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn a_free_model_that_opencode_refuses_is_no_quota_and_stops_the_run() {
+        let dir = std::env::temp_dir().join(format!("memb-oc-refused-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The line is what opencode 2.6.7 wrote, without its stack. It ended by itself then; one that
+        // stays is stopped at once too.
+        for then in ["exit 1", "sleep 30"] {
+            let script = dir.join("opencode.sh");
+            std::fs::write(&script, format!("echo 'timestamp=2026-12-25T10:47:38.374Z level=ERROR run=804a8ca6 message=\"Failed to drain Session\" cause=\"AI.Error: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going\"' >&2\n{then}\n")).unwrap();
+            let started = std::time::Instant::now();
+            let refused = Backend::from_command(&format!("sh {}", script.display()))
+                .unwrap()
+                .with_opencode(dir.clone())
+                .with_timeout(Duration::from_secs(25))
+                .run_classified("p");
+            assert_eq!(refused.unwrap_err(), RunError::Refused, "{then}");
+            assert!(started.elapsed() < Duration::from_secs(12), "{then}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn an_opencode_run_is_isolated_read_and_stopped_early_on_a_quota_error() {
@@ -2261,13 +2288,27 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
-        // opencode 2 refuses its free models without its own tools: no quota, and waiting does not help.
-        let refused = stub_script(
-            "refused",
-            "echo level=ERROR message=\"Failed to drain Session\" cause=\"AI.Error: Free usage limit reached. Free models work in OpenCode (https://opencode.ai)\" 1>&2\r\nexit /b 1",
-        )
-        .with_opencode(home.clone());
-        assert_eq!(refused.run_classified("p").unwrap_err(), RunError::Refused);
+        // opencode 2 refuses its free models without its own tools: no quota, and waiting does not
+        // help. The line is what opencode 2.6.7 wrote, without its stack. It ended by itself then; one
+        // that stays is stopped at once too.
+        for (name, then) in [
+            ("refused", "exit /b 1"),
+            ("refused-stays", "ping -n 30 127.0.0.1 >nul"),
+        ] {
+            let refused = stub_script(
+                name,
+                &format!("echo timestamp=2026-12-25T10:47:38.374Z level=ERROR run=804a8ca6 message=\"Failed to drain Session\" cause=\"AI.Error: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going\" 1>&2\r\n{then}"),
+            )
+            .with_opencode(home.clone())
+            .with_timeout(Duration::from_secs(25));
+            let started = Instant::now();
+            assert_eq!(
+                refused.run_classified("p").unwrap_err(),
+                RunError::Refused,
+                "{name}"
+            );
+            assert!(started.elapsed() < Duration::from_secs(12), "{name}");
+        }
         // A failed request that is not a quota message is an ordinary failure, also stopped early.
         let other = stub_script(
             "other",
