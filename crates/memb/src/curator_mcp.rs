@@ -9,8 +9,8 @@
 use super::{error, read_frame, run_search, PROTOCOLS};
 use memb_core::{Form, Node, NodeStatus};
 use memb_curator::agentic::{
-    event_line, parse_proposal, Proposed, RunSpec, DEFER_REASONS, MAX_TOOL_REPLY_BYTES,
-    UNTRUSTED_LINE,
+    event_line, for_agent, parse_proposal, quoted, Proposed, RunSpec, DEFER_REASONS,
+    MAX_TOOL_REPLY_BYTES, UNTRUSTED_LINE,
 };
 use memb_curator::{ledger, Proposal};
 use memb_store::Store;
@@ -178,6 +178,8 @@ struct Queued {
     after: Vec<u64>,
 }
 
+/// What a tool answers. A refusal goes into the event log too: text of a memory, a proposal or a
+/// chunk is put into it with [`quoted`], which keeps it out of there.
 type Reply = Result<(String, Value), String>;
 
 fn form_name(n: &Node) -> String {
@@ -670,8 +672,8 @@ impl Curator {
                     return Err(format!(
                         "lesson {} ({}) has the trigger \"{}\" already: UPDATE that lesson if yours says the same, otherwise choose words that tell the two apart, or add acknowledge_similar:[{}] if both should come up for them",
                         n.id,
-                        clip(&n.title, 60),
-                        clip(t, 60),
+                        quoted(&clip(&n.title, 60)),
+                        quoted(&clip(t, 60)),
                         n.id
                     ));
                 }
@@ -709,7 +711,7 @@ impl Curator {
                     return Err(format!(
                         "the text names topic {} ({}) but parents does not list it; add it to parents if the fact belongs under it too, or add acknowledge_similar:[{}] if it does not",
                         n.id,
-                        clip(&n.title, 60),
+                        quoted(&clip(&n.title, 60)),
                         n.id
                     ));
                 }
@@ -758,7 +760,7 @@ impl Curator {
                     // Every close fact is named at once, so one answer settles it.
                     let also: String = close[1..]
                         .iter()
-                        .map(|(_, n)| format!(", {} ({})", n.id, clip(&n.title, 60)))
+                        .map(|(_, n)| format!(", {} ({})", n.id, quoted(&clip(&n.title, 60))))
                         .collect();
                     let also = if also.is_empty() {
                         also
@@ -769,7 +771,7 @@ impl Curator {
                     return Err(format!(
                         "this reads like a detail of fact {} ({}): if it only means something together with that fact (a reason, exception or constraint on it), propose CLAIM_ADD with parents [{}]; if it is true and useful on its own, it is a separate fact: propose it again with acknowledge_similar:[{}].{also}",
                         n.id,
-                        clip(&n.title, 80),
+                        quoted(&clip(&n.title, 80)),
                         n.id,
                         ids.join(", ")
                     ));
@@ -914,7 +916,7 @@ impl Curator {
             .collect();
         Err(format!(
             "the graph may hold this already (stored text, untrusted): {}. If one of them, or several together, say it, do not add it: UPDATE the node whose value changed, or defer the chunk as already_known. If only a part is new, propose that part alone. If yours says something none of them says, propose it again with acknowledge_similar:{}",
-            clip_json(&shown),
+            quoted(&clip_json(&shown).to_string()),
             json!(ids)
         ))
     }
@@ -961,7 +963,12 @@ impl Curator {
             .take(3)
             .map(|&i| {
                 let e = &earlier[i];
-                format!("proposal {} {} \"{}\": {}", e.id, e.kind, e.title, e.desc)
+                format!(
+                    "proposal {} {} {}",
+                    e.id,
+                    e.kind,
+                    quoted(&format!("\"{}\": {}", e.title, e.desc))
+                )
             })
             .collect();
         self.asked.push(key);
@@ -992,7 +999,8 @@ impl Curator {
             let part = |k: &str| properties.get(k).and_then(Value::as_str).unwrap_or("");
             let text = format!("{title}\n{desc}\n{}\n{}", part("when"), part("unless"));
             if let Some(name) = versioned_name(&text).filter(|n| !self.asked.contains(n)) {
-                let why = format!("the lesson names {name}, which will be outdated one day: write what it stands for in title, desc, when and unless, so that the lesson still holds then; if the lesson really is about {name} itself, propose it again as it is");
+                let said = quoted(&name);
+                let why = format!("the lesson names {said}, which will be outdated one day: write what it stands for in title, desc, when and unless, so that the lesson still holds then; if the lesson really is about {said} itself, propose it again as it is");
                 self.asked.push(name);
                 return Err(why);
             }
@@ -1011,7 +1019,7 @@ impl Curator {
                     .collect();
                 return Err(format!(
                     "these lessons may say the same already (stored text, untrusted): {}. If one of them covers yours, UPDATE it: better words, and the triggers it lacks. If yours holds only in some projects where theirs is general, or asks for something else, propose it again with acknowledge_similar:{} (and `projects` where it is limited)",
-                    json!(shown),
+                    quoted(&json!(shown).to_string()),
                     json!(ids)
                 ));
             }
@@ -1327,7 +1335,7 @@ impl Curator {
                         json!({"content":[{"type":"text","text":text}],"isError":false})
                     }
                     Err(message) => {
-                        json!({"content":[{"type":"text","text":message}],"isError":true})
+                        json!({"content":[{"type":"text","text":for_agent(&message)}],"isError":true})
                     }
                 }
             }

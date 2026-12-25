@@ -5,6 +5,10 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.68.1 (2026-12-25)
+
+- **The log of a curation run holds no text of your memories.** When memb asked the curator whether a proposal repeats something, up to 160 characters of that question went into `logs/curator-runs` and `agent-calls.jsonl`, the title of a memory included. The documentation said they hold none. Now "…" stands there; the curator still sees the text. What was written before stays until the log is cleaned up.
+
 ## 0.68.0 (2026-12-25)
 
 memb says how it runs the curator's models, so that a model meant as an agent is not used like an API.
