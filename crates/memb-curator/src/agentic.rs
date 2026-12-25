@@ -172,8 +172,44 @@ fn packet_view(index: usize, p: &LinkedPacket, projects: &[String]) -> Value {
     })
 }
 
+/// Text of a memory, a proposal or a chunk inside a refusal: the agent is shown it
+/// ([`for_agent`]), the event log is not ([`event_line`]).
+pub fn quoted(text: &str) -> String {
+    let text: String = text
+        .chars()
+        .filter(|c| !matches!(*c, QUOTE | UNQUOTE))
+        .collect();
+    format!("{QUOTE}{text}{UNQUOTE}")
+}
+
+/// Characters that mean nothing in a text, around what [`quoted`] was given.
+const QUOTE: char = '\u{2}';
+const UNQUOTE: char = '\u{3}';
+
+/// A refusal as the agent reads it.
+pub fn for_agent(refusal: &str) -> String {
+    refusal.replace([QUOTE, UNQUOTE], "")
+}
+
+/// A refusal without what is quoted in it.
+fn without_quotes(refusal: &str) -> String {
+    let mut out = String::new();
+    for (i, part) in refusal.split(QUOTE).enumerate() {
+        match (i, part.split_once(UNQUOTE)) {
+            (0, _) => out.push_str(part),
+            (_, Some((_, after))) => {
+                out.push('…');
+                out.push_str(after);
+            }
+            (_, None) => out.push('…'),
+        }
+    }
+    out
+}
+
 /// Why a tool call of the agent was refused or what it did, one line of the event log. Holds
-/// the tool name, whether it worked and the fixed sentence of a refusal; never chunk text.
+/// the tool name, whether it worked and the fixed sentence of a refusal; never the text of a
+/// chunk, a memory or a proposal.
 pub fn event_line(now_ms: u64, tool: &str, result: &Result<Value, String>) -> String {
     let mut rec = Map::new();
     rec.insert("ts_ms".into(), json!(now_ms));
@@ -191,7 +227,7 @@ pub fn event_line(now_ms: u64, tool: &str, result: &Result<Value, String>) -> St
             rec.insert("ok".into(), json!(false));
             rec.insert(
                 "error".into(),
-                json!(why
+                json!(without_quotes(why)
                     .chars()
                     .filter(|c| !c.is_control())
                     .take(160)
@@ -646,6 +682,26 @@ mod tests {
 
     fn call(v: Value) -> Result<Proposed, String> {
         parse_proposal(&v, ok_chunk)
+    }
+
+    #[test]
+    fn what_a_refusal_quotes_is_shown_to_the_agent_and_left_out_of_the_log() {
+        let why = format!(
+            "fact 3 ({}) and fact 4 ({}) are close",
+            quoted("Tea \u{3}at five"),
+            quoted("Milk")
+        );
+        assert_eq!(
+            for_agent(&why),
+            "fact 3 (Tea at five) and fact 4 (Milk) are close"
+        );
+        let line = event_line(1, "propose", &Err(why));
+        assert!(
+            line.contains("fact 3 (…) and fact 4 (…) are close"),
+            "{line}"
+        );
+        // Cut in the middle of a quotation, it stays out all the same.
+        assert!(!event_line(1, "propose", &Err("a \u{2}secret".into())).contains("secret"));
     }
 
     #[test]

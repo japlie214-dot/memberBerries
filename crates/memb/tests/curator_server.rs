@@ -143,6 +143,7 @@ impl Run {
             stdin,
             stdout,
             id: 0,
+            root: self.root.clone(),
         };
         a.rpc("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "stub", "version": "0"}}));
         a.notify("notifications/initialized");
@@ -166,6 +167,7 @@ struct Agent {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     id: u64,
+    root: std::path::PathBuf,
 }
 
 impl Agent {
@@ -183,8 +185,35 @@ impl Agent {
         self.stdout.read_line(&mut line).unwrap();
         serde_json::from_str(line.trim()).unwrap()
     }
-    /// A tool call: the text of the answer and whether it was an error.
+    /// A tool call: the text of the answer and whether it was an error. Whatever was refused, the
+    /// log says so without the text of a memory, and the agent sees no mark of what was left out.
     fn tool(&mut self, name: &str, args: Value) -> (String, bool) {
+        let (text, refused) = self.call(name, args);
+        if refused {
+            assert!(!text.contains(['\u{2}', '\u{3}']), "{text:?}");
+            let log = std::fs::read_to_string(self.root.join("curator-run/r1.events.jsonl"));
+            let log = log.unwrap_or_default();
+            let why = log
+                .lines()
+                .last()
+                .and_then(|l| serde_json::from_str::<Value>(l).ok())
+                .map_or(String::new(), |v| v["error"].to_string());
+            for n in Store::open(&self.root)
+                .unwrap()
+                .load_all_nodes()
+                .unwrap()
+                .values()
+            {
+                assert!(
+                    !why.contains(&n.title) && !why.contains(&n.desc),
+                    "the log quotes node {}: {why}",
+                    n.id
+                );
+            }
+        }
+        (text, refused)
+    }
+    fn call(&mut self, name: &str, args: Value) -> (String, bool) {
         let r = self.rpc("tools/call", json!({"name": name, "arguments": args}));
         if r.get("error").is_some() {
             return (r["error"]["message"].as_str().unwrap().to_string(), true);
@@ -1215,6 +1244,9 @@ fn a_second_look_knows_the_first_and_does_not_repeat_it() {
     let again = json!({"action":"UPDATE","id":run.fact,"patch":{"desc":"The gate runs twice before the tag"},"source_chunks":[CHUNK]});
     let (told, err) = a.tool("propose", again.clone());
     assert!(err && told.contains("proposal 41"), "{told}");
+    assert!(told.contains("The gate runs before the tag"), "{told}");
+    assert!(run.events().contains("proposal 41 UPDATE …"));
+    assert!(!run.events().contains("The gate runs before the tag"));
     let (ok, err) = a.tool("propose", again);
     assert!(!err, "{ok}");
     // Nothing has to be deferred.
