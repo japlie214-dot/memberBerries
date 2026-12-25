@@ -1,6 +1,6 @@
-//! The curator's chain, explained and tried out. A model command that names a script instead of the
-//! program itself still "works", only as one prompt without memb's tools, so memb says how it runs
-//! each command wherever one is set or checked, and `memb curate --test` shows it.
+//! The curator's chain, explained and tried out. Only a program that works as an agent with memb's
+//! tools curates, and memb knows it by its name: behind a script it does not. So memb says how it
+//! runs each command wherever one is set or checked, and `memb curate --test` shows it.
 use crate::config::Config;
 use memb_core::{Draft, Form};
 use memb_scroll::{Role, ScrollLimits};
@@ -18,50 +18,14 @@ pub const KEYS: [&str; 5] = [
     "curator.protocol",
 ];
 
-/// Programs memb can run as an agent, with its curator tools and nothing else.
-const AGENTS: [&str; 2] = ["claude", "opencode"];
-/// Programs memb knows and gives one prompt.
-const ONE_PROMPT: [&str; 2] = ["codex", "agy"];
-/// What a script or a call to an API starts with. A program of the person's own, such as a local
-/// model, is not in here: one prompt is what it is for.
-const WRAPPERS: [&str; 18] = [
-    "bash",
-    "bun",
-    "cmd",
-    "curl",
-    "deno",
-    "env",
-    "node",
-    "npx",
-    "perl",
-    "powershell",
-    "pwsh",
-    "py",
-    "python",
-    "python3",
-    "ruby",
-    "sh",
-    "uvx",
-    "wget",
-];
-
-/// Endings of a script. A program that npm installs is found under its name without an ending, so its
-/// `.cmd` does not count as one.
-const SCRIPTS: [&str; 12] = [
-    "bash", "bat", "cjs", "cmd", "js", "mjs", "pl", "ps1", "py", "rb", "sh", "ts",
-];
-
-fn is_script(program: &str) -> bool {
-    let file = crate::diag::resolve_program(program).unwrap_or_else(|| program.into());
-    file.extension()
-        .is_some_and(|e| SCRIPTS.contains(&e.to_string_lossy().to_lowercase().as_str()))
-}
+/// Programs memb can run as an agent with its curator tools.
+const AGENTS: [&str; 4] = ["claude", "opencode", "agy", "codex"];
 
 /// How memb runs one model command.
 #[derive(Debug, PartialEq)]
 pub struct Way {
     pub agent: bool,
-    /// Most likely not what was meant.
+    /// It does not curate, or cannot work as it is.
     pub doubtful: bool,
     pub text: String,
 }
@@ -75,64 +39,41 @@ fn stem(word: &str) -> String {
 }
 
 /// How memb runs `command`. The text names programs only, never the rest of the command.
-pub fn way(command: &str, protocol: &str) -> Way {
+pub fn way(command: &str) -> Way {
     let words: Vec<&str> = command.split_whitespace().collect();
     let program = words.first().map(|w| stem(w)).unwrap_or_default();
-    let (agent, doubtful, text) = if memb_curator::backend::free_opencode_model(&words) {
-        (
-            protocol == "agentic",
-            true,
-            format!("does not work: {}", memb_curator::backend::REFUSED),
-        )
-    } else if AGENTS.contains(&program.as_str()) {
-        if protocol == "agentic" {
-            (
-                true,
-                false,
-                "runs as an agent with memb's curator tools".to_string(),
-            )
-        } else {
-            (
-                false,
-                true,
-                "gets one prompt, like an API, because curator.protocol is \"text\"; `memb config set curator.protocol agentic` runs it as an agent".to_string(),
-            )
-        }
-    } else if ONE_PROMPT.contains(&program.as_str()) {
-        (
-            false,
-            false,
-            "gets one prompt and gives one answer; memb cannot run it as an agent yet".to_string(),
-        )
-    } else if let Some(inner) = words[1.min(words.len())..]
+    if memb_curator::backend::free_opencode_model(&words) {
+        return Way {
+            agent: true,
+            doubtful: true,
+            text: format!("does not work: {}", memb_curator::backend::REFUSED),
+        };
+    }
+    if AGENTS.contains(&program.as_str()) {
+        return Way {
+            agent: true,
+            doubtful: false,
+            text: "runs as an agent with memb's curator tools".into(),
+        };
+    }
+    let inner = words
         .iter()
+        .skip(1)
         .map(|w| stem(w))
-        .find(|s| AGENTS.contains(&s.as_str()))
-    {
-        (
-            false,
-            true,
-            format!("gets one prompt, like an API: memb sees `{program}`, not `{inner}`, so `{inner}` has neither memb's tools nor its limits. Leave out what stands before `{inner}` to run it as an agent"),
-        )
-    } else if WRAPPERS.contains(&program.as_str()) || is_script(words.first().unwrap_or(&"")) {
-        (
-            false,
-            true,
-            "gets one prompt, like an API, without memb's tools. For an agent, name `claude` or `opencode` itself, with no script and no API key, for example `claude -p --model claude-haiku-5-5 --effort medium`".to_string(),
-        )
-    } else {
-        (
-            false,
-            false,
-            "gets one prompt and gives one answer, like an API; `claude` and `opencode` run as agents".to_string(),
-        )
+        .find(|s| AGENTS.contains(&s.as_str()));
+    let text = match inner {
+        Some(inner) => format!("does not curate: memb sees `{program}`, not `{inner}`, and cannot give it memb's tools. Leave out what stands before `{inner}`"),
+        None => "does not curate: memb can give its tools to `claude`, `opencode`, `agy` and `codex` only. Name one of them itself, with no script and no API key, for example `claude -p --model claude-haiku-5-5 --effort medium`".into(),
     };
     Way {
-        agent,
-        doubtful,
+        agent: false,
+        doubtful: true,
         text,
     }
 }
+
+/// Said about a setting that older versions had: one prompt, and the result read from the answer.
+pub const TEXT_IS_GONE: &str = "curator.protocol = \"text\" has no effect any more: every curator works as an agent; `memb config unset curator.protocol` removes the line";
 
 fn commands(cfg: &Config) -> Vec<&str> {
     std::iter::once(cfg.curator.cli_command.as_str())
@@ -144,11 +85,15 @@ fn commands(cfg: &Config) -> Vec<&str> {
 pub fn lines(cfg: &Config) -> Vec<String> {
     let line = |(i, command): (usize, &&str)| {
         let program = command.split_whitespace().next().unwrap_or("");
-        let way = way(command, &cfg.curator.protocol);
+        let way = way(command);
         let mark = if way.doubtful { "CHECK " } else { "" };
         format!("  {} {mark}{}: {}", i + 1, stem(program), way.text)
     };
-    commands(cfg).iter().enumerate().map(line).collect()
+    let mut all: Vec<String> = commands(cfg).iter().enumerate().map(line).collect();
+    if cfg.curator.protocol == "text" {
+        all.push(format!("  {TEXT_IS_GONE}"));
+    }
+    all
 }
 
 /// A made-up chat about a made-up project: something new, a value that changed, and small talk.
@@ -223,15 +168,14 @@ fn try_one(root: &Path, cfg: &Config, command: &str, now: u64) -> Result<Tried, 
     let secs = started.elapsed().as_secs();
     let log = std::fs::read_to_string(root.join("logs").join("agent-calls.jsonl"));
     Ok(judge(
-        way(command, &cfg.curator.protocol).agent,
         &log.unwrap_or_default(),
         result.map(|s| s.proposals.len()),
         secs,
     ))
 }
 
-/// Believes the record of the calls, not the reply: an agent worked as one when it used memb's tools.
-fn judge(agent: bool, log: &str, result: Result<usize, String>, secs: u64) -> Tried {
+/// Believes the record of the calls, not the reply: a model worked when it used memb's tools.
+fn judge(log: &str, result: Result<usize, String>, secs: u64) -> Tried {
     let calls: Vec<Value> = log
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
@@ -254,14 +198,10 @@ fn judge(agent: bool, log: &str, result: Result<usize, String>, secs: u64) -> Tr
         _ => {}
     }
     let tools = curated.map_or(0, |c| c["agentic"]["tool_calls"].as_u64().unwrap_or(0));
-    if agent && tools == 0 {
+    if tools == 0 {
         return failed("it answered without using memb's tools");
     }
-    let how = if agent {
-        format!("worked as an agent, {tools} calls of memb's tools")
-    } else {
-        "answered one prompt, not as an agent".into()
-    };
+    let how = format!("worked as an agent, {tools} calls of memb's tools");
     let found = match result {
         Ok(0) => "but it proposed nothing, though the chat holds two things to remember".into(),
         Ok(n) => format!("{n} proposed"),
@@ -312,7 +252,7 @@ pub fn try_out(root: &Path, cfg: &Config, now: u64, out: &mut impl Write) -> Res
         all &= tried.works;
         let program = command.split_whitespace().next().unwrap_or("");
         say(format!("  {} {}: {}", i + 1, stem(program), tried.text));
-        let way = way(command, &cfg.curator.protocol);
+        let way = way(command);
         if way.doubtful {
             say(format!("    CHECK: {}", way.text));
         }
@@ -331,8 +271,10 @@ mod tests {
             "claude -p --model claude-haiku-5-5",
             "opencode run --pure -m azure/gpt-6-luna",
             "/usr/local/bin/claude -p",
+            "codex exec",
+            "agy --model x",
         ] {
-            let way = way(command, "agentic");
+            let way = way(command);
             assert!(way.agent && !way.doubtful, "{command}: {way:?}");
         }
         for command in [
@@ -340,38 +282,15 @@ mod tests {
             "python ask_model.py",
             "npx claude -p",
             "curl https://api.example.invalid/v1/messages",
-            "ask_model.py --model x",
-            r"C:\tools\ask-model.BAT",
             "./ask.sh",
+            "ollama run llama",
         ] {
-            let way = way(command, "agentic");
+            let way = way(command);
             assert!(!way.agent && way.doubtful, "{command}: {way:?}");
         }
-        let free = way(
-            "opencode run -m opencode/deepseek-v4.1-flash-free",
-            "agentic",
-        );
+        let free = way("opencode run -m opencode/deepseek-v4.1-flash-free");
         assert!(free.doubtful && free.text.contains("free models"));
-        // Nothing is wrong with these; they are only no agents.
-        for command in ["codex exec", "agy --model x", "ollama run llama"] {
-            let way = way(command, "agentic");
-            assert!(!way.agent && !way.doubtful, "{command}: {way:?}");
-        }
-        // Found on the search path or in a folder: a script by its ending, npm's programs by their name.
-        let dir = std::env::temp_dir().join(format!("memb-chain-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        for name in ["ask.bat", "tool", "tool.cmd"] {
-            std::fs::write(dir.join(name), "x").unwrap();
-        }
-        let named = |name: &str| way(&dir.join(name).to_string_lossy(), "agentic").doubtful;
-        assert!(named("ask.bat") && !named("tool"));
-        #[cfg(windows)]
-        assert!(named("ask"), "Windows finds it without its ending");
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert!(way("claude -p", "text").doubtful);
-        assert!(!way("curl -H key:SECRET1 x", "agentic")
-            .text
-            .contains("SECRET1"));
+        assert!(!way("curl -H key:SECRET1 x").text.contains("SECRET1"));
     }
 
     #[test]
@@ -381,14 +300,14 @@ mod tests {
                 "{{\"purpose\":\"summary\",\"outcome\":\"ok\"}}\n{{\"purpose\":\"curate\",\"outcome\":\"{outcome}\",\"agentic\":{{\"tool_calls\":{tools}}}}}\n"
             )
         };
-        assert!(judge(true, &line("ok", 9), Ok(2), 5).works);
-        assert!(!judge(true, &line("ok", 0), Ok(0), 5).works, "no agent");
-        assert!(!judge(true, &line("quota used up", 0), Ok(0), 5).works);
-        assert!(!judge(false, "", Ok(0), 5).works, "never asked");
+        assert!(judge(&line("ok", 9), Ok(2), 5).works);
+        assert!(!judge(&line("ok", 0), Ok(0), 5).works, "no agent");
+        assert!(!judge(&line("quota used up", 0), Ok(0), 5).works);
+        assert!(!judge("", Ok(0), 5).works, "never asked");
         let quota = "{\"purpose\":\"summary\",\"outcome\":\"quota used up\"}\n";
-        let tried = judge(true, quota, Err("other".into()), 5);
+        let tried = judge(quota, Err("other".into()), 5);
         assert!(!tried.works && tried.text.contains("quota used up"));
-        let silent = judge(false, &line("ok", 0), Ok(0), 5);
+        let silent = judge(&line("ok", 5), Ok(0), 5);
         assert!(silent.works && silent.text.contains("proposed nothing"));
     }
 }

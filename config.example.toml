@@ -70,37 +70,27 @@ top_k = 5                    # 1..=20: nodes a search starts from, before edge t
 
 [curator]                    # used by `memb curate` (you run it; see wiki/Operations.md)
 backend = "cli"              # the only supported backend
-cli_command = "agy --model gemini-4-hydrogen-medium --disable-slash-commands --input-format stream-json --output-format stream-json --print-timeout 150s"
-                             # run WITHOUT a shell, split on whitespace; it receives conversation text on stdin.
-                             # Default: Antigravity agy, gemini-4-hydrogen-medium (verified, agy 1.5.15). An agy
-                             # command speaks agy's stream protocol and runs with an empty home directory so none
-                             # of your Antigravity plugins, MCP servers or rules load.
-# fallback_command = "codex exec -m gpt-6-luna -c model_reasoning_effort=high -s read-only --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -c project_doc_max_bytes=0 --disable apps --disable plugins --disable hooks --disable goals --disable multi_agent --disable in_app_browser --disable browser_use --disable computer_use --disable tool_suggest --disable skill_search --disable skill_mcp_dependency_install --disable view_image --disable sleep_tool --disable remote_plugin --disable plugin_sharing --disable memories"
-                             # Tried when cli_command fails or its quota is used up. Unset (as here): Codex
-                             # gpt-6-luna at high reasoning, shown here, when cli_command is the default agy
-                             # command, otherwise none. "" turns the fallback off. The Codex command is "pure":
-                             # --ignore-user-config/--ignore-rules/--disable ... keep your Codex plugins, apps,
-                             # skills, hooks, memories and AGENTS.md out of the headless call.
+cli_command = "claude -p --model claude-haiku-5-5 --effort medium"
+                             # The curator is an agent: memb starts this program, which you use and are signed in to
+                             # already, and gives it memb's tools (`memb mcp --curator`: read, search, save a summary,
+                             # propose; up to 600 s and 16 proposals per run). memb works with claude, opencode, agy and
+                             # codex, takes away as many of their own tools as each allows, and reads nothing from their
+                             # answers. Any other program, a script or a web API does not curate.
+                             # Name the program itself; run WITHOUT a shell, split on whitespace.
+# fallback_command = "agy --model gemini-4-hydrogen-medium"
+                             # Tried when cli_command fails or its quota is used up. Unset (as here), the default
+                             # cli_command is followed by the agy command shown here and then by the codex command
+                             # below; a command of your own has no fallback. "" turns it off.
                              # A model that reports its quota used up is not called again until the time it
                              # named (or 15 min, doubling to 6 h); see wiki/Operations.md.
-# fallback_command_2 = "..."   # 0.32.0: tried after fallback_command fails or its quota is used up; unset or "" = none
-# fallback_command_3 = "..."   # 0.32.0: tried last. A memb from before 0.32.0 refuses a config.toml that names these two keys.
-                             # A four-model chain, opencode first (memb isolates opencode itself: an empty home and
-                             # config directory, every permission denied, no plugins, MCP servers, rules or skills):
-                             #   cli_command        = "opencode run --standalone --print-logs --format json -m azure/gpt-6-luna#high"
-                             #   fallback_command   = "claude -p --model claude-haiku-5-5 --effort medium"
-                             #   fallback_command_2 = the codex command above
-                             #   fallback_command_3 = the agy command above
-                             # opencode's own free models (opencode/...-free) do not work: opencode serves them only
-                             # while its built-in tools are on, and memb switches those off.
-                             # These are for opencode 2; opencode 1 takes --pure and --variant <effort> instead of
-                             # --standalone and #<effort>.
-                             # The next model is tried only when one FAILS or reports its quota used up; a model
-                             # that answers with an empty list ends the call.
-protocol = "agentic"        # 0.34.0: "agentic" runs a model that can act (opencode, claude) as a subagent through memb's curator tools
-                             # (`memb mcp --curator`: read, search, inspect, queue proposals; up to 600 s and 16 proposals
-                             # per run); "text" sends one prompt and reads one JSON reply. Codex and agy always use text.
-                             # A memb from before 0.34.0 refuses a config.toml that names this key.
+# fallback_command_2 = "codex exec -m gpt-6-luna -c model_reasoning_effort=high -s read-only --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -c project_doc_max_bytes=0 --disable apps --disable plugins --disable hooks --disable goals --disable multi_agent --disable in_app_browser --disable browser_use --disable computer_use --disable tool_suggest --disable skill_search --disable skill_mcp_dependency_install --disable view_image --disable sleep_tool --disable remote_plugin --disable plugin_sharing --disable memories"
+                             # 0.32.0: tried after fallback_command fails or its quota is used up; "" = none. The flags
+                             # keep your Codex plugins, apps, skills, hooks, memories and AGENTS.md out of the run.
+# fallback_command_3 = "opencode run --standalone --print-logs --format json -m azure/gpt-6-luna#high"
+                             # 0.32.0: tried last. That is for opencode 2; opencode 1 takes --pure and
+                             # --variant <effort> instead of --standalone and #<effort>. opencode's own free models
+                             # (opencode/...-free) do not work: opencode serves them only while its built-in tools are
+                             # on, and memb switches those off.
 chunk_to_chunk_threshold = 0.72   # fixed: any other value is rejected
 chunk_to_node_threshold = 0.70    # fixed: any other value is rejected
 staging_ttl_days = 30        # 1..=365: staged evidence and unanswered proposals expire after this

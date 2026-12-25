@@ -96,6 +96,7 @@ impl Run {
                 pair: None,
             }],
             earlier: None,
+            summarize: false,
         };
         let dir = root.join("curator-run");
         std::fs::create_dir_all(&dir).unwrap();
@@ -782,7 +783,7 @@ fn real_curation(name: &str, command: &str) -> String {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(
         root.join("config.toml"),
-        format!("[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"{command}\"\nfallback_command = \"\"\nprotocol = \"agentic\"\n"),
+        format!("[scroll]\nmax_messages = 10\nretain_tail = 2\n[curator]\ncli_command = \"{command}\"\nfallback_command = \"\"\n"),
     )
     .unwrap();
     let store = Store::open(&root).unwrap();
@@ -1252,4 +1253,67 @@ fn a_second_look_knows_the_first_and_does_not_repeat_it() {
     // Nothing has to be deferred.
     let (ok, err) = a.tool("finish", json!({}));
     assert!(!err, "{ok}");
+}
+
+/// A run that writes summaries: other tools, and a summary only of what was read to its end.
+#[test]
+fn a_summary_is_saved_once_and_only_of_a_chunk_that_was_read_to_its_end() {
+    let run = Run::new("summary", 0, 600_000);
+    let file = run.root.join("curator-run").join("r1.json");
+    let mut spec: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    spec["summarize"] = json!(true);
+    spec["packets"] = json!([]);
+    std::fs::write(&file, spec.to_string()).unwrap();
+    let mut a = run.agent();
+    let good = json!({"chunk_id": CHUNK, "bullets": ["Releases need the gate", " two\nlines "], "explicit_signal": true});
+    let mut refused = |tool: &str, args: Value, why: &str| {
+        let (text, err) = a.tool(tool, args);
+        assert!(err && text.contains(why), "{tool}: {text}");
+    };
+    refused(
+        "save_summary",
+        good.clone(),
+        "read this chunk to its end first",
+    );
+    refused("finish", json!({}), "no summary yet for");
+    let (_, err) = a.tool("scroll_chunk_read", json!({"chunk_id": CHUNK, "limit": 4}));
+    assert!(!err);
+    // The end alone is not enough: what lies between was not read.
+    a.tool("scroll_chunk_read", json!({"chunk_id": CHUNK, "offset": 8}));
+    let (text, err) = a.tool("save_summary", good.clone());
+    assert!(err && text.contains("go on with offset 4"), "{text}");
+    a.tool("scroll_chunk_read", json!({"chunk_id": CHUNK, "offset": 4}));
+    let mut refused = |args: Value, why: &str| {
+        let (text, err) = a.tool("save_summary", args);
+        assert!(err && text.contains(why), "{text}");
+    };
+    refused(
+        json!({"chunk_id": CHUNK, "bullets": [], "explicit_signal": true}),
+        "1 to 10",
+    );
+    refused(
+        json!({"chunk_id": CHUNK, "bullets": ["x".repeat(301)], "explicit_signal": true}),
+        "bullet 1 has 301",
+    );
+    refused(
+        json!({"chunk_id": CHUNK, "bullets": ["x"]}),
+        "explicit_signal",
+    );
+    refused(
+        json!({"chunk_id": "chk_other_0000", "bullets": ["x"], "explicit_signal": true}),
+        "not part of this run",
+    );
+    let (text, err) = a.tool("save_summary", good.clone());
+    assert!(!err && text.contains("call finish"), "{text}");
+    let (text, err) = a.tool("save_summary", good);
+    assert!(err && text.contains("has a summary already"), "{text}");
+    let (_, err) = a.tool("finish", json!({}));
+    assert!(!err);
+    drop(a);
+    let read = Store::open(&run.root)
+        .unwrap()
+        .with_db(|db| memb_scroll::read_chunk(db, CHUNK, 0, 1))
+        .unwrap()
+        .unwrap();
+    assert_eq!(read["summary"], "- Releases need the gate\n- two lines");
 }

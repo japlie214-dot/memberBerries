@@ -5,7 +5,7 @@
 //! command, turns the answer into pending proposals and changes no node. A proposal
 //! only changes a node when the user types its confirmation in `proposals apply`.
 use crate::config::Config;
-use memb_curator::backend::{self, Backend, PromptNode};
+use memb_curator::backend::{self, Backend};
 use memb_curator::ledger::{self, Status, StoredProposal};
 use memb_curator::{links, packets, quota};
 use memb_curator::{CuratorAction, Proposal};
@@ -15,10 +15,8 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
-/// More than a chunk holds. Only one from before 0.69.0, when chunks had no size, can be longer.
-const MAX_CHUNK_TEXT_BYTES: usize = 88 * 1024;
 const MAX_CHUNKS_PER_RUN: usize = 100;
-/// Most chunks summarized (one model call each) in one run.
+/// Most chunks summarized in one curation.
 const MAX_SUMMARIES_PER_RUN: usize = 20;
 
 /// The models curation uses, in order: the configured command, then the fallback.
@@ -26,9 +24,8 @@ pub struct Models {
     list: Vec<Backend>,
     /// `<data>/logs`: the agent-call log (`agent-calls.jsonl`) and the kept prompt/reply copies.
     log_dir: Option<std::path::PathBuf>,
-    /// The data folder, when curation runs agents that can act as subagents
-    /// (`curator.protocol = "agentic"`); `None` runs every model with the text protocol.
-    agentic_root: Option<std::path::PathBuf>,
+    /// The data folder, where the runs are written.
+    root: std::path::PathBuf,
     /// `curator.second_look`.
     second_look: bool,
 }
@@ -196,15 +193,15 @@ fn build_backend(command: &str, data_root: &std::path::Path) -> Result<Backend, 
         .file_stem()
         .is_some_and(|s| s.eq_ignore_ascii_case("agy"));
     if is_agy {
-        // Antigravity speaks the stream protocol and has no switch to ignore the user's
-        // plugins, MCP servers and rules, so it runs with an empty home directory.
+        // Antigravity has no switch to ignore the user's plugins, MCP servers and rules, so it
+        // runs with a home directory of memb's own.
         let home = data_root.join("curator-home");
         std::fs::create_dir_all(&home)
             .map_err(|_| "could not create the curator home directory")?;
         if let Some(real) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
             follow_agy_sign_in(std::path::Path::new(&real), &home);
         }
-        return Ok(backend.with_agy_stream(home));
+        return Ok(backend.with_agy(home));
     }
     let is_opencode = std::path::Path::new(backend.program())
         .file_stem()
@@ -224,7 +221,14 @@ fn build_backend(command: &str, data_root: &std::path::Path) -> Result<Backend, 
         // Claude Code gets memb's own confinement flags: no built-in tools, no user settings.
         return Ok(backend.with_claude());
     }
-    Ok(backend)
+    let is_codex = std::path::Path::new(backend.program())
+        .file_stem()
+        .is_some_and(|s| s.eq_ignore_ascii_case("codex"));
+    Ok(if is_codex {
+        backend.with_codex()
+    } else {
+        backend
+    })
 }
 
 pub fn models_for(cfg: &Config, data_root: &std::path::Path) -> Result<Models, String> {
@@ -235,7 +239,7 @@ pub fn models_for(cfg: &Config, data_root: &std::path::Path) -> Result<Models, S
     Ok(Models {
         list,
         log_dir: Some(data_root.join("logs")),
-        agentic_root: (cfg.curator.protocol == "agentic").then(|| data_root.to_path_buf()),
+        root: data_root.to_path_buf(),
         second_look: cfg.curator.second_look,
     })
 }
@@ -260,10 +264,6 @@ impl Models {
             .join(", then ")
     }
 
-    /// One model call. A model whose quota is used up is not called again until the time
-    /// it named (or a growing wait when it named none); a model that fails is skipped for
-    /// this call. The next model in the list is tried instead. If none can answer the
-    /// error says so, and for quota it says when to come back.
     /// Writes one record of an agent call to `logs/agent-calls.jsonl` (no conversation
     /// text) and keeps a copy of the prompt and reply in `logs/agent-calls/` (kept 30 days,
     /// `MEMB_LOG_KEEP_DAYS` changes that; `MEMB_NO_CALL_TRANSCRIPTS=1` keeps none). Best effort: a log that cannot be
@@ -331,159 +331,266 @@ impl Models {
         copy_path
     }
 
-    pub fn run(
+    /// True when `slot` is a program memb can run as an agent. Another one does not curate.
+    pub fn is_agent(&self, slot: usize) -> bool {
+        self.list.get(slot).is_some_and(Backend::supports_agentic)
+    }
+
+    pub fn any_agent(&self) -> bool {
+        (0..self.list.len()).any(|slot| self.is_agent(slot))
+    }
+
+    /// Whether `slot` may be called now; if not, until when it waits. A model whose quota is used up
+    /// is not called again until the time it named (or a growing wait when it named none).
+    fn waits(
         &self,
         store: &Store,
+        (purpose, slot): (&str, usize),
         now: u64,
-        purpose: &str,
-        prompt: &str,
         notice: &mut impl Write,
-    ) -> Result<String, String> {
-        self.run_slots(store, now, purpose, prompt, notice, 0..self.list.len())
-    }
-
-    /// True when `slot` runs as a subagent (agentic protocol on a model that supports it).
-    pub fn is_agentic_slot(&self, slot: usize) -> bool {
-        self.agentic_root.is_some() && self.list.get(slot).is_some_and(Backend::supports_agentic)
-    }
-
-    pub fn any_agentic(&self) -> bool {
-        (0..self.list.len()).any(|s| self.is_agentic_slot(s))
-    }
-
-    /// The chain cut where the way of working changes, in the order the models are tried: each
-    /// part's slots, and whether they run as agents.
-    pub fn parts(&self) -> Vec<(std::ops::Range<usize>, bool)> {
-        let mut parts: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
-        for slot in 0..self.list.len() {
-            let agentic = self.is_agentic_slot(slot);
-            match parts.last_mut() {
-                Some((slots, same)) if *same == agentic => slots.end = slot + 1,
-                _ => parts.push((slot..slot + 1, agentic)),
-            }
+    ) -> Result<Option<u64>, String> {
+        let (until, _) = store.with_db(|db| links::quota_backoff(db, slot))?;
+        if until <= now {
+            return Ok(None);
         }
-        parts
+        let model = &self.list[slot];
+        let skipped = backend::CallInfo {
+            program: model.program().to_string(),
+            ..Default::default()
+        };
+        let _ = self.record_call(
+            (purpose, slot),
+            now,
+            &format!("skipped: {} until {}", waits_for(model), utc_stamp(until)),
+            &skipped,
+            "",
+            None,
+        );
+        let _ = writeln!(
+            notice,
+            "memb: agent call [{purpose}] skipped `{}` ({}): {} until {}",
+            model.program(),
+            if slot == 0 { "primary" } else { "fallback" },
+            waits_for(model),
+            utc_stamp(until)
+        );
+        Ok(Some(until))
     }
 
-    /// One call with the text protocol, on the models in `slots`.
-    pub fn run_text(
+    /// Writes down what the end of a call means for the next ones: a wait after a used-up quota or a
+    /// refusal, whose end is returned, and none any more after a call that went well.
+    fn settle_end(
         &self,
         store: &Store,
+        slot: usize,
         now: u64,
-        prompt: &str,
-        slots: std::ops::Range<usize>,
+        result: &Result<String, backend::RunError>,
         notice: &mut impl Write,
-    ) -> Result<String, String> {
-        self.run_slots(store, now, "curate", prompt, notice, slots)
-    }
-
-    fn run_slots(
-        &self,
-        store: &Store,
-        now: u64,
-        purpose: &str,
-        prompt: &str,
-        notice: &mut impl Write,
-        slots: std::ops::Range<usize>,
-    ) -> Result<String, String> {
-        let mut resume_at: Option<u64> = None;
-        let mut failure: Option<String> = None;
-        for slot in slots {
-            let model = &self.list[slot];
-            let (until, strikes) = store.with_db(|db| links::quota_backoff(db, slot))?;
-            if until > now {
-                resume_at = Some(resume_at.map_or(until, |r| r.min(until)));
-                let skipped = backend::CallInfo {
-                    program: model.program().to_string(),
-                    ..Default::default()
-                };
-                let _ = self.record_call(
-                    (purpose, slot),
-                    now,
-                    &format!("skipped: {} until {}", waits_for(model), utc_stamp(until)),
-                    &skipped,
-                    "",
-                    None,
-                );
+    ) -> Result<Option<u64>, String> {
+        let (until, strikes) = store.with_db(|db| links::quota_backoff(db, slot))?;
+        let model = &self.list[slot];
+        match result {
+            Ok(_) => {
+                if until != 0 || strikes != 0 {
+                    store.with_db(|db| links::set_quota_backoff(db, slot, 0, 0))?;
+                }
+                Ok(None)
+            }
+            Err(why @ (backend::RunError::Quota(_) | backend::RunError::Refused)) => {
+                let wait = why
+                    .wait()
+                    .unwrap_or_else(|| quota::default_backoff(strikes))
+                    .clamp(quota::MIN_BACKOFF, quota::MAX_BACKOFF);
+                let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+                let until = now.saturating_add(wait_ms);
+                store.with_db(|db| {
+                    links::set_quota_backoff(db, slot, until, strikes.saturating_add(1))
+                })?;
                 let _ = writeln!(
                     notice,
-                    "memb: agent call [{purpose}] skipped `{}` ({}): {} until {}",
+                    "memb: `{}` {}; not calling it for {}",
                     model.program(),
-                    if slot == 0 { "primary" } else { "fallback" },
-                    waits_for(model),
-                    utc_stamp(until)
+                    after_limit(why),
+                    in_words(wait_ms)
                 );
-                continue;
+                Ok(Some(until))
             }
-            let (result, info) = model.run_with_info(prompt);
-            let outcome = match &result {
-                Ok(_) => "ok".to_string(),
-                Err(backend::RunError::Quota(_)) => "quota used up".to_string(),
-                Err(backend::RunError::Refused) => format!("refused: {}", backend::REFUSED),
-                Err(backend::RunError::Other(r)) => format!("failed: {r}"),
-            };
-            let copy = self.record_call(
-                (purpose, slot),
-                now,
-                &outcome,
-                &info,
-                prompt,
-                result.as_deref().ok(),
-            );
-            let _ = writeln!(
-                notice,
-                "memb: agent call [{purpose}] {} {}: {outcome}{}{}",
-                if slot == 0 { "primary" } else { "fallback" },
-                info.summary(),
-                info.transcript
-                    .as_ref()
-                    .map_or(String::new(), |t| format!("; agent transcript {t}")),
-                copy.map_or(String::new(), |c| format!("; memb copy {c}"))
-            );
-            match result {
-                Ok(reply) => {
-                    if until != 0 || strikes != 0 {
-                        store.with_db(|db| links::set_quota_backoff(db, slot, 0, 0))?;
-                    }
-                    return Ok(reply);
-                }
-                Err(ref why @ (backend::RunError::Quota(_) | backend::RunError::Refused)) => {
-                    let wait = why
-                        .wait()
-                        .unwrap_or_else(|| quota::default_backoff(strikes))
-                        .clamp(quota::MIN_BACKOFF, quota::MAX_BACKOFF);
-                    let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
-                    let until = now.saturating_add(wait_ms);
-                    store.with_db(|db| {
-                        links::set_quota_backoff(db, slot, until, strikes.saturating_add(1))
-                    })?;
-                    let _ = writeln!(
-                        notice,
-                        "memb: `{}` {}; not calling it for {}",
-                        model.program(),
-                        after_limit(why),
-                        in_words(wait_ms)
-                    );
-                    resume_at = Some(resume_at.map_or(until, |r| r.min(until)));
-                }
-                Err(backend::RunError::Other(reason)) => {
-                    let _ = writeln!(notice, "memb: `{}` failed: {reason}", model.program());
-                    failure = Some(reason);
-                }
+            Err(backend::RunError::Other(reason)) => {
+                let _ = writeln!(notice, "memb: `{}` failed: {reason}", model.program());
+                Ok(None)
             }
-        }
-        match (failure, resume_at) {
-            (Some(reason), _) => Err(reason),
-            (None, Some(at)) => Err(format!(
-                "the model quota is used up, or the model refused; curation can resume in about {} (`memb curate --retry-now` tries anyway)",
-                in_words(at.saturating_sub(now))
-            )),
-            (None, None) => Err("no model command is configured".into()),
         }
     }
 
-    /// Runs the agentic models in `slots` (the ones that act as subagents) over `packets`, in
-    /// chain order. Each gets a run that holds only the packets nobody settled yet; a packet is
+    /// One run of the agent in `slot`: writes the run where memb's tools find it, starts the
+    /// program, and reads from the log of the tools what it did.
+    fn run_agent(
+        &self,
+        slot: usize,
+        spec: &memb_curator::agentic::RunSpec,
+        prompt: &str,
+        deadline_secs: u64,
+    ) -> Result<AgentRun, String> {
+        let memb_exe = std::env::current_exe().map_err(|_| "could not find the memb program")?;
+        let dir = crate::curator_mcp::run_dir(&self.root);
+        let has_dir = std::fs::create_dir_all(&dir).is_ok();
+        sweep_stale_runs(&dir);
+        let spec_file = crate::curator_mcp::spec_path(&self.root, &spec.run_id);
+        let events_file = crate::curator_mcp::events_path(&self.root, &spec.run_id);
+        let ready = has_dir
+            && serde_json::to_vec(spec).is_ok_and(|text| std::fs::write(&spec_file, text).is_ok());
+        if !ready {
+            return Err("could not write the curator run".into());
+        }
+        let tools = crate::curator_mcp::tool_list(spec.summarize)
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_owned))
+            .collect();
+        let agent = self.list[slot].clone().with_agentic(
+            backend::AgenticLaunch {
+                memb_exe,
+                data_dir: self.root.clone(),
+                run_id: spec.run_id.clone(),
+                token: spec.token.clone(),
+                tools,
+            },
+            std::time::Duration::from_secs(deadline_secs),
+        );
+        let (result, info) = agent.run_with_info(prompt);
+        let log = std::fs::read_to_string(&events_file).unwrap_or_default();
+        let seen = memb_curator::agentic::Outcome::read(&log);
+        let _ = std::fs::remove_file(&spec_file);
+        // The event log (tool names, counts and fixed sentences, no chunk text) is kept next to
+        // the call log.
+        if let Some(logs) = &self.log_dir {
+            let keep = logs.join("curator-runs");
+            if std::fs::create_dir_all(&keep).is_ok() {
+                let _ = std::fs::rename(&events_file, keep.join(format!("{}.jsonl", spec.run_id)));
+                prune_logs(&keep, "", keep_log_days());
+            }
+        } else {
+            let _ = std::fs::remove_file(&events_file);
+        }
+        Ok(AgentRun { result, info, seen })
+    }
+
+    /// Records a finished agent run in the call log and says it in one line.
+    fn report_agent(
+        &self,
+        (purpose, slot): (&str, usize),
+        now: u64,
+        (outcome, did): (&str, &str),
+        run: &AgentRun,
+        prompt: &str,
+        notice: &mut impl Write,
+    ) {
+        let copy = self.record_call(
+            (purpose, slot),
+            now,
+            outcome,
+            &run.info,
+            prompt,
+            run.result.as_deref().ok(),
+        );
+        let _ = writeln!(
+            notice,
+            "memb: agent call [{purpose}] {} {}: {outcome}; {} tool call(s), {} refused, {did}{}{}",
+            if slot == 0 { "primary" } else { "fallback" },
+            run.info.summary(),
+            run.seen.tool_calls,
+            run.seen.tool_errors,
+            run.info
+                .transcript
+                .as_ref()
+                .map_or(String::new(), |t| format!("; agent transcript {t}")),
+            copy.map_or(String::new(), |c| format!("; memb copy {c}"))
+        );
+    }
+
+    /// Has agents write the summaries of these chunks, a few chunks in one run. What one leaves
+    /// goes to the next model. Returns how many were saved, and why the last failure happened when
+    /// some are still missing.
+    fn summarize(
+        &self,
+        store: &Store,
+        now: u64,
+        chunks: &[&memb_scroll::ScrollChunk],
+        notice: &mut impl Write,
+    ) -> Result<(usize, Option<String>), String> {
+        use memb_curator::agentic as ag;
+        let mut left: Vec<&memb_scroll::ScrollChunk> = chunks.to_vec();
+        let mut failure = None;
+        let mut resume_at: Option<u64> = None;
+        for slot in 0..self.list.len() {
+            if left.is_empty() {
+                break;
+            }
+            if !self.is_agent(slot) {
+                continue;
+            }
+            if let Some(until) = self.waits(store, ("summary", slot), now, notice)? {
+                resume_at = Some(resume_at.map_or(until, |r| r.min(until)));
+                continue;
+            }
+            for batch in summary_batches(&left) {
+                let token = random_token()?;
+                let run_id = format!("s{now}-{slot}-{}", &random_token()?[..8]);
+                let ids = batch
+                    .iter()
+                    .map(|c| (c.chunk_id.clone(), c.session_id.clone()));
+                let spec = ag::RunSpec::for_summaries(&run_id, &token, now_ms(now), ids);
+                let prompt = ag::build_summary_prompt(&spec);
+                let mut run = self.run_agent(slot, &spec, &prompt, ag::RUN_DEADLINE_SECS)?;
+                let saved = run.seen.summarized.len();
+                left.retain(|c| !run.seen.summarized.contains(&c.chunk_id));
+                let missing = batch.len() - saved.min(batch.len());
+                let outcome = match &run.result {
+                    Ok(_) if missing == 0 => "ok".to_string(),
+                    Ok(_) => format!("ended with {missing} chunk(s) without a summary"),
+                    Err(why) => in_the_log(why),
+                };
+                run.info.agentic = Some(json!({
+                    "run_id": run_id, "chunks": batch.len(), "summaries": saved,
+                    "tool_calls": run.seen.tool_calls, "tools": run.seen.tools,
+                    "tool_errors": run.seen.tool_errors, "first_errors": run.seen.first_errors,
+                    "finished": run.seen.finished,
+                }));
+                self.report_agent(
+                    ("summary", slot),
+                    now,
+                    (
+                        &outcome,
+                        &format!("{saved} of {} summaries saved", batch.len()),
+                    ),
+                    &run,
+                    &prompt,
+                    notice,
+                );
+                if let Some(until) = self.settle_end(store, slot, now, &run.result, notice)? {
+                    resume_at = Some(resume_at.map_or(until, |r| r.min(until)));
+                }
+                if run.result.is_err() || saved == 0 {
+                    // It would fail with the next ones too.
+                    if !matches!(
+                        run.result,
+                        Err(backend::RunError::Quota(_) | backend::RunError::Refused)
+                    ) {
+                        failure = Some(match run.result {
+                            Err(why) => String::from(why),
+                            Ok(_) => "the agent ended without saving a summary".into(),
+                        });
+                    }
+                    break;
+                }
+            }
+        }
+        let failure = failure
+            .or_else(|| resume_at.map(|at| come_back(at, now)))
+            .filter(|_| !left.is_empty());
+        Ok((chunks.len() - left.len(), failure))
+    }
+
+    /// Runs the models over `packets`, in chain order. Each gets a run that holds only the packets nobody settled yet; a packet is
     /// settled when the agent proposed from it or deferred it (or said it was finished). A
     /// model that ends without settling everything, fails or is out of quota hands what is
     /// left to the next one. Proposals already queued stay queued.
@@ -492,45 +599,20 @@ impl Models {
         store: &Store,
         now: u64,
         packets: &[&packets::LinkedPacket],
-        slots: std::ops::Range<usize>,
         notice: &mut impl Write,
     ) -> Result<AgenticPass, String> {
         use memb_curator::agentic as ag;
-        let root = self.agentic_root.clone().ok_or("agentic curation is off")?;
-        let memb_exe = std::env::current_exe().map_err(|_| "could not find the memb program")?;
         let projects = known_projects(store)?;
         let mut pass = AgenticPass {
             unsettled: (0..packets.len()).collect(),
             ..AgenticPass::default()
         };
-        for slot in slots {
-            if !self.is_agentic_slot(slot) || pass.unsettled.is_empty() {
+        for slot in 0..self.list.len() {
+            if !self.is_agent(slot) || pass.unsettled.is_empty() {
                 continue;
             }
-            let model = &self.list[slot];
-            let (until, strikes) = store.with_db(|db| links::quota_backoff(db, slot))?;
-            if until > now {
+            if let Some(until) = self.waits(store, ("curate", slot), now, notice)? {
                 pass.resume_at = Some(pass.resume_at.map_or(until, |r| r.min(until)));
-                let skipped = backend::CallInfo {
-                    program: model.program().to_string(),
-                    ..Default::default()
-                };
-                let _ = self.record_call(
-                    ("curate", slot),
-                    now,
-                    &format!("skipped: {} until {}", waits_for(model), utc_stamp(until)),
-                    &skipped,
-                    "",
-                    None,
-                );
-                let _ = writeln!(
-                    notice,
-                    "memb: agent call [curate] skipped `{}` ({}): {} until {}",
-                    model.program(),
-                    if slot == 0 { "primary" } else { "fallback" },
-                    waits_for(model),
-                    utc_stamp(until)
-                );
                 continue;
             }
             // The first look, then a second one at what it settled.
@@ -541,61 +623,31 @@ impl Models {
                 let first = second.is_none();
                 let which: &[usize] = second.as_ref().map_or(&pass.unsettled, |(of, _)| of);
                 let todo: Vec<&packets::LinkedPacket> = which.iter().map(|&i| packets[i]).collect();
-                let mut spec = ag::RunSpec::from_packets(&run_id, &token, now, &todo, &projects);
+                let mut spec =
+                    ag::RunSpec::from_packets(&run_id, &token, now_ms(now), &todo, &projects);
                 spec.earlier = second.take().map(|(_, earlier)| earlier);
-                let dir = crate::curator_mcp::run_dir(&root);
-                let has_dir = std::fs::create_dir_all(&dir).is_ok();
-                sweep_stale_runs(&dir);
-                let spec_file = crate::curator_mcp::spec_path(&root, &run_id);
-                let events_file = crate::curator_mcp::events_path(&root, &run_id);
-                let ready = has_dir
-                    && serde_json::to_vec(&spec)
-                        .is_ok_and(|text| std::fs::write(&spec_file, text).is_ok());
-                if !ready {
-                    let why = "could not write the curator run";
-                    if pass.settled.is_empty() {
-                        return Err(why.into());
-                    }
-                    // What was settled so far counts, also when no further look can start.
-                    let _ = writeln!(notice, "memb: {why}; going on with what was settled");
-                    if first {
-                        pass.failure = Some(why.into());
-                    }
-                    break;
-                }
-                let agent = model.clone().with_agentic(
-                    backend::AgenticLaunch {
-                        memb_exe: memb_exe.clone(),
-                        data_dir: root.clone(),
-                        run_id: run_id.clone(),
-                        token,
-                    },
-                    std::time::Duration::from_secs(if first {
-                        ag::RUN_DEADLINE_SECS
-                    } else {
-                        ag::SECOND_LOOK_DEADLINE_SECS
-                    }),
-                );
                 let mut prompt = ag::build_agent_prompt(todo.len(), ag::MAX_PROPOSALS_PER_RUN);
+                let mut deadline = ag::RUN_DEADLINE_SECS;
                 if !first {
                     prompt.push_str(ag::SECOND_LOOK);
+                    deadline = ag::SECOND_LOOK_DEADLINE_SECS;
                 }
-                pass.ran = true;
-                let (result, mut info) = agent.run_with_info(&prompt);
-                let log = std::fs::read_to_string(&events_file).unwrap_or_default();
-                let seen = ag::Outcome::read(&log);
-                let _ = std::fs::remove_file(&spec_file);
-                // The event log (tool names, counts and fixed sentences, no chunk text) is kept
-                // next to the call log.
-                if let Some(logs) = &self.log_dir {
-                    let keep = logs.join("curator-runs");
-                    if std::fs::create_dir_all(&keep).is_ok() {
-                        let _ = std::fs::rename(&events_file, keep.join(format!("{run_id}.jsonl")));
-                        prune_logs(&keep, "", keep_log_days());
+                let mut run = match self.run_agent(slot, &spec, &prompt, deadline) {
+                    Ok(run) => run,
+                    Err(why) => {
+                        if pass.settled.is_empty() {
+                            return Err(why);
+                        }
+                        // What was settled so far counts, also when no further look can start.
+                        let _ = writeln!(notice, "memb: {why}; going on with what was settled");
+                        if first {
+                            pass.failure = Some(why);
+                        }
+                        break;
                     }
-                } else {
-                    let _ = std::fs::remove_file(&events_file);
-                }
+                };
+                pass.ran = true;
+                let seen = run.seen.clone();
                 let settled_local = seen.resolved(&spec);
                 let before = pass.unsettled.clone();
                 if first {
@@ -620,7 +672,7 @@ impl Models {
                 for reason in seen.deferred.values() {
                     *defer_reasons.entry(reason.clone()).or_default() += 1;
                 }
-                info.agentic = Some(json!({
+                run.info.agentic = Some(json!({
                     "run_id": run_id, "packets": todo.len(), "settled": settled_local.len(),
                     "defer_reasons": defer_reasons,
                     "tool_calls": seen.tool_calls, "tools": seen.tools,
@@ -628,7 +680,7 @@ impl Models {
                     "proposals": seen.proposals, "deferred_chunks": seen.deferred.len(),
                     "finished": seen.finished,
                     "second_look": !first,
-                    "terminal": match &result {
+                    "terminal": match &run.result {
                         Ok(_) if !first || pass.unsettled.is_empty() => "done",
                         Ok(_) => "no_terminal_action",
                         Err(backend::RunError::Quota(_)) => "quota",
@@ -636,36 +688,24 @@ impl Models {
                         Err(backend::RunError::Other(_)) => "process_failed",
                     },
                 }));
-                let outcome = match &result {
+                let outcome = match &run.result {
                     Ok(_) if !first => "second look, ok".to_string(),
                     Ok(_) if pass.unsettled.is_empty() => "ok".to_string(),
                     Ok(_) => format!("ended with {} packet(s) unsettled", pass.unsettled.len()),
-                    Err(backend::RunError::Quota(_)) => "quota used up".to_string(),
-                    Err(backend::RunError::Refused) => format!("refused: {}", backend::REFUSED),
-                    Err(backend::RunError::Other(r)) => format!("failed: {r}"),
+                    Err(why) => in_the_log(why),
                 };
-                let copy = self.record_call(
+                self.report_agent(
                     ("curate", slot),
                     now,
-                    &outcome,
-                    &info,
+                    (
+                        &outcome,
+                        &format!("{} proposal(s) queued", seen.proposals.len()),
+                    ),
+                    &run,
                     &prompt,
-                    result.as_deref().ok(),
+                    notice,
                 );
-                let _ = writeln!(
-                notice,
-                "memb: agent call [curate] {} {}: {outcome}; {} tool call(s), {} refused, {} proposal(s) queued{}{}",
-                if slot == 0 { "primary" } else { "fallback" },
-                info.summary(),
-                seen.tool_calls,
-                seen.tool_errors,
-                seen.proposals.len(),
-                info.transcript
-                    .as_ref()
-                    .map_or(String::new(), |t| format!("; agent transcript {t}")),
-                copy.map_or(String::new(), |c| format!("; memb copy {c}"))
-            );
-                if first && self.second_look && result.is_ok() {
+                if first && self.second_look && run.result.is_ok() {
                     // Another agent, with fresh eyes, on what this one has settled. Two lessons that
                     // look alike are one question, answered already.
                     let of: Vec<usize> = before
@@ -680,44 +720,20 @@ impl Models {
                             .map(|earlier| (of, earlier));
                     }
                 }
-                match result {
-                    Ok(_) => {
-                        if until != 0 || strikes != 0 {
-                            store.with_db(|db| links::set_quota_backoff(db, slot, 0, 0))?;
-                        }
-                        if first && !pass.unsettled.is_empty() {
+                let until = self.settle_end(store, slot, now, &run.result, notice)?;
+                if first {
+                    if let Some(until) = until {
+                        pass.resume_at = Some(pass.resume_at.map_or(until, |r| r.min(until)));
+                    }
+                    match run.result {
+                        Ok(_) if !pass.unsettled.is_empty() => {
                             pass.failure = Some(format!(
                                 "the agent ended without settling {} packet(s)",
                                 pass.unsettled.len()
                             ));
                         }
-                    }
-                    Err(ref why @ (backend::RunError::Quota(_) | backend::RunError::Refused)) => {
-                        let wait = why
-                            .wait()
-                            .unwrap_or_else(|| quota::default_backoff(strikes))
-                            .clamp(quota::MIN_BACKOFF, quota::MAX_BACKOFF);
-                        let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
-                        let until = now.saturating_add(wait_ms);
-                        store.with_db(|db| {
-                            links::set_quota_backoff(db, slot, until, strikes.saturating_add(1))
-                        })?;
-                        let _ = writeln!(
-                            notice,
-                            "memb: `{}` {}; not calling it for {}",
-                            model.program(),
-                            after_limit(why),
-                            in_words(wait_ms)
-                        );
-                        if first {
-                            pass.resume_at = Some(pass.resume_at.map_or(until, |r| r.min(until)));
-                        }
-                    }
-                    Err(backend::RunError::Other(reason)) => {
-                        let _ = writeln!(notice, "memb: `{}` failed: {reason}", model.program());
-                        if first {
-                            pass.failure = Some(reason);
-                        }
+                        Err(backend::RunError::Other(reason)) => pass.failure = Some(reason),
+                        _ => {}
                     }
                 }
                 if second.is_none() {
@@ -737,6 +753,67 @@ impl Models {
     }
 }
 
+/// One finished run of an agent.
+struct AgentRun {
+    result: Result<String, backend::RunError>,
+    info: backend::CallInfo,
+    seen: memb_curator::agentic::Outcome,
+}
+
+/// Most chunks one run writes summaries of, and most conversation it is given: an agent keeps all
+/// it has read in mind, and one that has read much writes thinner summaries.
+const SUMMARY_BATCH_CHUNKS: usize = 6;
+const SUMMARY_BATCH_BYTES: usize = 160 * 1024;
+
+fn summary_batches<'a>(
+    chunks: &[&'a memb_scroll::ScrollChunk],
+) -> Vec<Vec<&'a memb_scroll::ScrollChunk>> {
+    let mut batches: Vec<Vec<&memb_scroll::ScrollChunk>> = Vec::new();
+    let mut size = 0;
+    for chunk in chunks {
+        let bytes: usize = chunk.messages.iter().map(|m| m.content.len()).sum();
+        match batches.last_mut() {
+            Some(batch)
+                if batch.len() < SUMMARY_BATCH_CHUNKS && size + bytes <= SUMMARY_BATCH_BYTES =>
+            {
+                batch.push(chunk);
+                size += bytes;
+            }
+            _ => {
+                batches.push(vec![chunk]);
+                size = bytes;
+            }
+        }
+    }
+    batches
+}
+
+/// The clock for the deadline of a run: a curation may have begun a while before this run of it.
+fn now_ms(at_least: u64) -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+        .max(at_least)
+}
+
+fn in_the_log(why: &backend::RunError) -> String {
+    match why {
+        backend::RunError::Quota(_) => "quota used up".into(),
+        backend::RunError::Refused => format!("refused: {}", backend::REFUSED),
+        backend::RunError::Other(reason) => format!("failed: {reason}"),
+    }
+}
+
+fn come_back(at: u64, now: u64) -> String {
+    format!(
+        "the model quota is used up, or the model refused; curation can resume in about {} (`memb curate --retry-now` tries anyway)",
+        in_words(at.saturating_sub(now))
+    )
+}
+
+/// Said when no configured program can work as an agent.
+pub const NO_AGENT: &str = "none of the curator's models can work as an agent with memb's tools, so nothing is curated and every chat stays saved; set one with `memb config set curator.cli_command \"claude -p --model claude-haiku-5-5 --effort medium\"`, or name opencode, agy or codex there";
+
 /// What a model that is not called now is waiting for.
 fn waits_for(model: &Backend) -> &'static str {
     if model.is_free_opencode() {
@@ -753,14 +830,17 @@ fn after_limit(why: &backend::RunError) -> String {
     }
 }
 
-/// False while every model is waiting for its quota to return, so nothing is started
-/// that could only fail.
+/// False while every model is waiting for its quota to return, or none can work as an agent, so
+/// nothing is started that could only fail.
 pub fn model_ready(store: &Store, cfg: &Config, now: u64) -> bool {
-    let slots = 1 + cfg.curator.fallbacks().len();
-    (0..slots).any(|slot| {
-        store
-            .with_db(|db| links::quota_backoff(db, slot))
-            .map_or(true, |(until, _)| until <= now)
+    let models: Vec<&str> = std::iter::once(cfg.curator.cli_command.as_str())
+        .chain(cfg.curator.fallbacks())
+        .collect();
+    models.iter().enumerate().any(|(slot, command)| {
+        crate::chain::way(command).agent
+            && store
+                .with_db(|db| links::quota_backoff(db, slot))
+                .map_or(true, |(until, _)| until <= now)
     })
 }
 
@@ -884,35 +964,6 @@ fn disputes_of(
     Ok(made)
 }
 
-fn flatten(messages: &[memb_scroll::ScrollMessage]) -> String {
-    let mut text = String::new();
-    for m in messages {
-        let role = match m.role {
-            memb_scroll::Role::User => "user",
-            memb_scroll::Role::Assistant => "assistant",
-        };
-        text.push_str(role);
-        text.push_str(": ");
-        if m.content.starts_with(memb_scroll::COMPACTED) {
-            // It retells the whole conversation and would leave no room for what was said.
-            text.extend(m.content.chars().take(memb_scroll::COMPACTED_CHARS));
-        } else {
-            text.push_str(&m.content);
-        }
-        text.push('\n');
-        if text.len() > MAX_CHUNK_TEXT_BYTES {
-            let mut end = MAX_CHUNK_TEXT_BYTES;
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            text.truncate(end);
-            text.push_str("\n[chunk text cut]\n");
-            break;
-        }
-    }
-    text
-}
-
 #[derive(Debug)]
 pub struct Summary {
     pub staged_now: usize,
@@ -920,7 +971,6 @@ pub struct Summary {
     pub expired_proposals: usize,
     /// Chunks in the evidence packets sent (or that a dry run would send).
     pub chunks_sent: usize,
-    pub prompt_bytes: usize,
     /// Evidence packets sent (or that a dry run would send).
     pub packets: usize,
     /// Packets left out because the model already judged identical content.
@@ -936,9 +986,6 @@ pub struct Summary {
     pub auto_applied: Vec<u64>,
     /// Proposals left pending for review: over the per-run limit, a cascade, or paused.
     pub held_for_review: usize,
-    pub skipped: usize,
-    /// Why items were skipped, one short reason each with how many (no model text).
-    pub skipped_reasons: Vec<(String, usize)>,
     pub dry_run: bool,
 }
 
@@ -946,13 +993,13 @@ impl Summary {
     pub fn to_json(&self) -> Value {
         json!({"dry_run": self.dry_run, "staged_now": self.staged_now,
                "expired_chunks": self.expired_chunks, "expired_proposals": self.expired_proposals,
-               "chunks_sent": self.chunks_sent, "prompt_bytes": self.prompt_bytes,
+               "chunks_sent": self.chunks_sent,
                "packets": self.packets, "packets_already_judged": self.packets_already_judged,
                "chunk_links": self.links.0, "node_links": self.links.1,
                "summarized": self.summarized, "embedded": self.embedded,
                "proposals": self.proposals, "auto_applied": self.auto_applied,
-               "held_for_review": self.held_for_review, "skipped": self.skipped,
-               "skipped_reasons": self.skipped_reasons.iter().map(|(r, n)| (r.clone(), json!(n))).collect::<serde_json::Map<String, Value>>()})
+               "held_for_review": self.held_for_review,
+        })
     }
 }
 
@@ -974,6 +1021,10 @@ pub fn run_curate(
     if std::env::var("MEMB_INTERNAL").ok().as_deref() == Some("1") {
         // Recursion guard: a curation command must not start another curation.
         return Err("refusing to curate from inside a curation session".into());
+    }
+    if !dry_run && !models.any_agent() {
+        // Before anything expires: nobody could have curated it.
+        return Err(NO_AGENT.into());
     }
     let (expired_chunks, expired_proposals) = expire_old(store, cfg, now)?;
     let mut staged_now = 0;
@@ -997,11 +1048,8 @@ pub fn run_curate(
         let pending = store
             .with_db(|db| ledger::list(db, Some(&Status::Pending), 200))?
             .len();
-        let per_run = if models.any_agentic() {
-            memb_curator::agentic::MAX_PROPOSALS_PER_RUN * if models.second_look { 2 } else { 1 }
-        } else {
-            backend::MAX_PROPOSALS_PER_RUN
-        };
+        let per_run =
+            memb_curator::agentic::MAX_PROPOSALS_PER_RUN * if models.second_look { 2 } else { 1 };
         if pending + per_run > ledger::MAX_PENDING {
             return Err("too many pending proposals; apply or reject some first".into());
         }
@@ -1041,12 +1089,10 @@ pub fn run_curate(
     let link_set = store.with_db(|db| links::read_links(db, &ids))?;
     let ttl = ttl_ms(cfg);
     let mut all_packets = packets::build_linked_packets(&staged, &link_set, &all_nodes);
-    if models.any_agentic() {
-        match disputed_packets(store, now, ttl) {
-            Ok(more) => all_packets.extend(more),
-            Err(reason) => {
-                let _ = writeln!(notice, "memb: duplicates were not compared: {reason}");
-            }
+    match disputed_packets(store, now, ttl) {
+        Ok(more) => all_packets.extend(more),
+        Err(reason) => {
+            let _ = writeln!(notice, "memb: duplicates were not compared: {reason}");
         }
     }
     let folders = store.with_db(memb_scroll::session_folders)?;
@@ -1072,50 +1118,17 @@ pub fn run_curate(
             fresh.push(packet);
         }
     }
-    // The text protocol lists the nodes a model may refer to, and a large graph does not fit:
-    // the nodes near this evidence come first, then the topics, then the newest nodes.
-    let near: std::collections::BTreeSet<u64> = fresh
+    // An agent reads the evidence through its tools: only as many packets as it can go through with
+    // care; the others are fresh in the next run.
+    let sent: Vec<&packets::LinkedPacket> = fresh
         .iter()
-        .flat_map(|p| p.related_nodes.iter().map(|r| r.id))
+        .take(memb_curator::agentic::MAX_PACKETS_PER_RUN)
         .collect();
-    let mut active: Vec<&memb_core::Node> = all_nodes
-        .values()
-        .filter(|n| n.status == memb_core::NodeStatus::Active)
-        .collect();
-    active.sort_by_key(|n| {
-        let rank = match (near.contains(&n.id), n.form == memb_core::Form::Topic) {
-            (true, _) => 0,
-            (_, true) => 1,
-            _ => 2,
-        };
-        (rank, std::cmp::Reverse(n.id))
-    });
-    let catalog: Vec<PromptNode> = active
-        .into_iter()
-        .map(|n| PromptNode {
-            id: n.id,
-            form: format!("{:?}", n.form).to_lowercase(),
-            title: n.title.clone(),
-        })
-        .collect();
-    // An agent reads the evidence through its tools, so it is not held to the prompt size, only
-    // to a number of packets it can go through with care; the others are fresh in the next run. The text protocol sends what fits in one prompt.
-    let agentic = models.any_agentic();
-    let (prompt, included) = backend::build_packet_prompt(&fresh, &catalog);
-    let sent: Vec<&packets::LinkedPacket> = if agentic {
-        fresh
-            .iter()
-            .take(memb_curator::agentic::MAX_PACKETS_PER_RUN)
-            .collect()
-    } else {
-        included.iter().map(|&i| &fresh[i]).collect()
-    };
     let mut summary = Summary {
         staged_now,
         expired_chunks,
         expired_proposals,
         chunks_sent: sent.iter().map(|p| p.chunks.len()).sum(),
-        prompt_bytes: if agentic { 0 } else { prompt.len() },
         packets: sent.len(),
         packets_already_judged: already_judged,
         links: links_made,
@@ -1124,8 +1137,6 @@ pub fn run_curate(
         proposals: Vec::new(),
         auto_applied: Vec::new(),
         held_for_review: 0,
-        skipped: 0,
-        skipped_reasons: Vec::new(),
         dry_run,
     };
     if !dry_run {
@@ -1139,171 +1150,45 @@ pub fn run_curate(
     }
     writeln!(
         notice,
-        "memb: {} {} evidence packet(s) with {} chunk(s) of private conversation text {} `{}`",
-        if agentic { "giving agents" } else { "sending" },
+        "memb: giving agents {} evidence packet(s) with {} chunk(s) of private conversation text to read through memb's curator tools: `{}`",
         sent.len(),
         summary.chunks_sent,
-        if agentic {
-            "to read through memb's curator tools:"
-        } else {
-            "to"
-        },
         models.names()
     )
     .map_err(|_| "output failed")?;
-    let mut cited: Vec<String> = Vec::new();
-    let mut judged: Vec<String> = Vec::new();
-    // Indexes (into `sent`) of the packets nobody has judged yet. Each part of the chain gets
-    // what the parts before it left, so the models are tried in the order they are configured
-    // whether they work as agents or not.
-    let mut left: Vec<usize> = (0..sent.len()).collect();
-    let mut progress = false;
-    let mut failure: Option<String> = None;
-    let mut proposals = Vec::new();
-    let mut skipped: Vec<String> = Vec::new();
-    for (slots, as_agents) in models.parts() {
-        if left.is_empty() {
-            break;
-        }
-        if as_agents {
-            let todo: Vec<&packets::LinkedPacket> = left.iter().map(|&i| sent[i]).collect();
-            let pass = models.run_agentic(store, now, &todo, slots, notice)?;
-            progress |= !pass.proposals.is_empty() || !pass.settled.is_empty();
-            summary.proposals.extend(pass.proposals.iter().copied());
-            cited.extend(pass.cited.iter().cloned());
-            judged.extend(pass.settled.iter().cloned());
-            left = pass.unsettled.iter().map(|&i| left[i]).collect();
-            if !pass.deferred.is_empty() {
-                let _ = writeln!(
-                    notice,
-                    "memb: agents deferred chunks: {}",
-                    pass.deferred
-                        .iter()
-                        .map(|(r, n)| format!("{r} ({n})"))
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                );
-            }
-            failure = pass
-                .failure
-                .or_else(|| {
-                    pass.resume_at.map(|at| {
-                        format!(
-                            "the model quota is used up, or the model refused; curation can resume in about {} (`memb curate --retry-now` tries anyway)",
-                            in_words(at.saturating_sub(now))
-                        )
-                    })
-                })
-                .or(failure);
-            continue;
-        }
-        // The text protocol knows no merge: two lessons wait for an agent.
-        let for_text: Vec<usize> = left
-            .iter()
-            .copied()
-            .filter(|&i| sent[i].pair.is_none())
-            .collect();
-        if for_text.is_empty() {
-            continue;
-        }
-        let owned: Vec<packets::LinkedPacket> =
-            for_text.iter().map(|&i| (*sent[i]).clone()).collect();
-        let (text_prompt, text_included) = backend::build_packet_prompt(&owned, &catalog);
-        let text_sent: Vec<usize> = text_included.iter().map(|&i| for_text[i]).collect();
-        if agentic {
-            let _ = writeln!(
-                notice,
-                "memb: sending {} unsettled packet(s) ({} bytes) to the text models",
-                text_sent.len(),
-                text_prompt.len()
-            );
-        }
-        let allowed: BTreeMap<String, String> = text_sent
-            .iter()
-            .flat_map(|&i| {
-                sent[i]
-                    .chunks
-                    .iter()
-                    .map(|c| (c.chunk_id.clone(), c.session_id.clone()))
-            })
-            .collect();
-        match models
-            .run_text(store, now, &text_prompt, slots, notice)
-            .and_then(|reply| backend::parse_response_with_reasons(&reply, &allowed))
-        {
-            Ok((found, reasons)) => {
-                proposals.extend(found);
-                skipped.extend(reasons);
-                judged.extend(text_sent.iter().map(|&i| sent[i].hash.clone()));
-                left.retain(|i| !text_sent.contains(i));
-                progress = true;
-            }
-            Err(e) => failure = Some(e),
-        }
-    }
-    if !left.is_empty() {
-        let why = failure.unwrap_or_else(|| "no model command could judge them".into());
-        if !progress && left.iter().any(|&i| sent[i].pair.is_none()) {
-            return Err(why);
-        }
+    let pass = models.run_agentic(store, now, &sent, notice)?;
+    summary.proposals.extend(pass.proposals.iter().copied());
+    let mut cited: Vec<String> = pass.cited.clone();
+    if !pass.deferred.is_empty() {
         let _ = writeln!(
             notice,
-            "memb: {} packet(s) were not settled and stay for the next run ({why})",
-            left.len()
-        );
-    }
-    for p in proposals {
-        // The proposal is validated now and again when applied.
-        if let Err(why) = Proposal::prepare(p.action.clone(), &p.sources) {
-            // memb's own sentence (a limit, a missing parent); control characters are
-            // dropped and it is cut, so a long one cannot flood the log.
-            let why: String = why.chars().filter(|c| !c.is_control()).take(80).collect();
-            skipped.push(format!("a proposal failed memb's checks: {why}"));
-            continue;
-        }
-        let id = store.with_db(|db| {
-            ledger::add_run(
-                db,
-                now,
-                p.action_json.clone(),
-                p.sources.clone(),
-                Vec::new(),
-                Some(format!("t{now}")),
-            )
-        })?;
-        summary.proposals.push(id);
-        cited.extend(p.sources.iter().map(|(_, chunk)| chunk.clone()));
-    }
-    summary.skipped = skipped.len();
-    for reason in &skipped {
-        match summary
-            .skipped_reasons
-            .iter_mut()
-            .find(|(r, _)| r == reason)
-        {
-            Some((_, n)) => *n += 1,
-            None => summary.skipped_reasons.push((reason.clone(), 1)),
-        }
-    }
-    if !skipped.is_empty() {
-        // Before this was silent: a model that wrote ids in a form memb did not read lost
-        // every proposal without a word.
-        let _ = writeln!(
-            notice,
-            "memb: {} proposal item(s) skipped: {}",
-            skipped.len(),
-            summary
-                .skipped_reasons
+            "memb: agents deferred chunks: {}",
+            pass.deferred
                 .iter()
                 .map(|(r, n)| format!("{r} ({n})"))
                 .collect::<Vec<_>>()
                 .join("; ")
         );
     }
+    if !pass.unsettled.is_empty() {
+        let why = pass
+            .failure
+            .or_else(|| pass.resume_at.map(|at| come_back(at, now)))
+            .unwrap_or_else(|| "no model could judge them".into());
+        let progress = !pass.proposals.is_empty() || !pass.settled.is_empty();
+        if !progress && pass.unsettled.iter().any(|&i| sent[i].pair.is_none()) {
+            return Err(why);
+        }
+        let _ = writeln!(
+            notice,
+            "memb: {} packet(s) were not settled and stay for the next run ({why})",
+            pass.unsettled.len()
+        );
+    }
     // The model judged these packets: an identical packet is not sent again until it
     // changes or the entry expires. Only chunks that a saved proposal cites leave staging;
     // the rest were deferred and stay staged until the staging limit.
-    let hashes: Vec<String> = judged;
+    let hashes: Vec<String> = pass.settled;
     store.with_db(|db| links::record_hashes(db, &hashes, now, ttl))?;
     cited.sort();
     cited.dedup();
@@ -1507,8 +1392,8 @@ fn auto_apply(
             if applied.len() >= limit || waits || is_cascade(store, &action)? {
                 return Ok(None);
             }
-            // An agent was shown what is near its proposal and answered. A text model gets no
-            // answer from memb, so what it may repeat waits for the person.
+            // An agent was shown what is near its proposal and answered. Up to 0.69.0 a model could
+            // also propose in one answer (run `t...`), and then nobody asked: that waits.
             let by_text = p.run.as_ref().is_some_and(|r| r.starts_with('t'));
             if by_text && may_repeat(store, &action)? {
                 repeats += 1;
@@ -1735,10 +1620,9 @@ pub fn consolidate_routine(store: &Store, cfg: &Config, now: u64) -> usize {
     }
 }
 
-/// Layer 1: one model call per staged chunk that has no summary yet (at most
-/// `MAX_SUMMARIES_PER_RUN`), then a local embedding of each summary. A model that
-/// cannot start or fails aborts the run before anything is recorded for that chunk; a
-/// reply that cannot be used skips only that chunk, which is retried next run. The
+/// Layer 1: agents write a summary of each staged chunk that has none yet (at most
+/// `MAX_SUMMARIES_PER_RUN`), then a local embedding of each summary. When there is none
+/// at all, the run ends; a chunk that was passed over is tried again in the next run. The
 /// embedding is best-effort: with no embedding backend the chunk simply has no vector.
 /// Returns (summarized, embedded) counts.
 fn summarize_staged(
@@ -1757,22 +1641,28 @@ fn summarize_staged(
     if !todo.is_empty() {
         writeln!(
             notice,
-            "memb: sending {} chunk(s) of private conversation text to `{}` for summaries",
+            "memb: giving agents {} chunk(s) of private conversation text to read and summarize: `{}`",
             todo.len(),
             models.names()
         )
         .map_err(|_| "output failed")?;
     }
-    for chunk in todo {
-        let prompt = backend::build_summary_prompt(&flatten(&chunk.messages));
-        let reply = models.run(store, now, "summary", &prompt, notice)?;
-        let Ok((text, explicit)) = backend::parse_summary(&reply) else {
-            continue;
-        };
-        if store
-            .with_db(|db| memb_scroll::set_chunk_summary(db, &chunk.chunk_id, &text, explicit))?
-        {
-            summarized += 1;
+    if !todo.is_empty() {
+        let (saved, failure) = models.summarize(store, now, &todo, notice)?;
+        summarized = saved;
+        match failure {
+            // One chunk that no model manages must not hold up what can be curated.
+            Some(why) if saved == 0 && staged.iter().all(|c| c.summary.is_none()) => {
+                return Err(why)
+            }
+            Some(why) => {
+                let _ = writeln!(
+                    notice,
+                    "memb: {} chunk(s) have no summary yet and stay for the next run ({why})",
+                    todo.len() - saved
+                );
+            }
+            None => {}
         }
     }
     // Vectors for every staged chunk that has a summary but no vector yet.
@@ -2123,7 +2013,7 @@ mod tests {
         let models = Models {
             list: Vec::new(),
             log_dir: Some(dir.clone()),
-            agentic_root: None,
+            root: std::env::temp_dir(),
             second_look: false,
         };
         let info = backend::CallInfo {
@@ -2221,47 +2111,68 @@ mod tests {
         Backend::from_command(&format!("sh {}", script.display())).unwrap()
     }
 
-    #[test]
-    fn a_model_that_answers_with_nothing_is_not_replaced_by_the_next_one() {
-        // Known property: the next model is tried only when the first one fails, so a model
-        // that defers everything (`[]`) ends the call.
-        let (store, root) = temp_store("empty-answer");
-        let models = Models {
-            list: vec![fake("cmd /C echo []"), fake("cmd /C echo SECOND")],
-            log_dir: None,
-            agentic_root: None,
-            second_look: false,
-        };
-        let reply = models.run(&store, 1, "test", "p", &mut Vec::new()).unwrap();
-        assert!(reply.contains("[]") && !reply.contains("SECOND"), "{reply}");
-        let _ = std::fs::remove_dir_all(root);
+    /// What a curation does with its models, for one call: the first that does not wait and
+    /// answers.
+    fn call(models: &Models, store: &Store, now: u64, notice: &mut Vec<u8>) -> Option<String> {
+        for slot in 0..models.list.len() {
+            let waits = models.waits(store, ("test", slot), now, notice).unwrap();
+            if waits.is_some() {
+                continue;
+            }
+            let (result, _) = models.list[slot].run_with_info("p");
+            models
+                .settle_end(store, slot, now, &result, notice)
+                .unwrap();
+            if let Ok(reply) = result {
+                return Some(reply);
+            }
+        }
+        None
     }
 
     #[test]
-    fn agents_and_text_models_take_their_turns_in_the_configured_order() {
+    fn every_known_program_is_an_agent_and_another_one_does_not_curate() {
         let root = std::env::temp_dir().join(format!("memb-parts-{}", std::process::id()));
         let chain = [
             "opencode run -m a/b",
             "agy --model g",
             "codex exec",
             "claude --model c",
+            "ollama run llama",
         ];
-        let mut models = Models {
+        let models = Models {
             list: chain
                 .iter()
                 .map(|c| build_backend(c, &root).unwrap())
                 .collect(),
             log_dir: None,
-            agentic_root: Some(root.clone()),
+            root: root.clone(),
             second_look: false,
         };
-        assert_eq!(
-            models.parts(),
-            vec![(0..1, true), (1..3, false), (3..4, true)]
-        );
-        models.agentic_root = None;
-        assert_eq!(models.parts(), vec![(0..4, false)]);
+        let agents: Vec<bool> = (0..5).map(|slot| models.is_agent(slot)).collect();
+        assert_eq!(agents, [true, true, true, true, false]);
+        for (command, agent) in chain.iter().zip(agents) {
+            assert_eq!(crate::chain::way(command).agent, agent, "{command}");
+        }
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_run_reads_a_few_chunks_and_not_too_much() {
+        let chunk = |bytes: usize| -> memb_scroll::ScrollChunk {
+            serde_json::from_value(json!({"chunk_id": "c", "session_id": "s", "chunk_index": 0,
+                "messages": [{"role": "user", "content": "x".repeat(bytes), "ts_ms": 0}],
+                "summary": null, "created_at_ms": 0, "curated": false}))
+            .unwrap()
+        };
+        let sizes = |all: &[usize]| -> Vec<usize> {
+            let chunks: Vec<_> = all.iter().map(|b| chunk(*b)).collect();
+            let list: Vec<_> = chunks.iter().collect();
+            summary_batches(&list).iter().map(Vec::len).collect()
+        };
+        assert_eq!(sizes(&[24_000; 8]), [6, 2]);
+        assert_eq!(sizes(&[100_000, 100_000, 10_000]), [1, 2]);
+        assert_eq!(sizes(&[900_000, 10]), [1, 1], "a huge one goes alone");
     }
 
     #[test]
@@ -2276,13 +2187,11 @@ mod tests {
                 fake("cmd /C echo LAST"),
             ],
             log_dir: None,
-            agentic_root: None,
+            root: std::env::temp_dir(),
             second_look: false,
         };
         let now = 2_000_000_000_000u64;
-        let reply = models
-            .run(&store, now, "test", "p", &mut Vec::new())
-            .unwrap();
+        let reply = call(&models, &store, now, &mut Vec::new()).unwrap();
         assert!(reply.contains("LAST"), "{reply}");
         for (slot, waits) in [(0, true), (1, false), (2, true), (3, false)] {
             let (until, _) = store.with_db(|db| links::quota_backoff(db, slot)).unwrap();
@@ -2298,14 +2207,12 @@ mod tests {
         let models = Models {
             list: vec![fake(quota_msg), fake("cmd /C echo FALLBACK-ANSWER")],
             log_dir: None,
-            agentic_root: None,
+            root: std::env::temp_dir(),
             second_look: false,
         };
         let mut notice = Vec::new();
         let now = 1_000_000_000_000u64;
-        let reply = models
-            .run(&store, now, "test", "prompt", &mut notice)
-            .unwrap();
+        let reply = call(&models, &store, now, &mut notice).unwrap();
         assert!(reply.contains("FALLBACK-ANSWER"), "{reply}");
         let (until, strikes) = store.with_db(|db| links::quota_backoff(db, 0)).unwrap();
         assert_eq!(
@@ -2320,18 +2227,14 @@ mod tests {
         assert!(String::from_utf8_lossy(&notice).contains("used up its quota"));
         // Two minutes later the first model is still resting: it is not called, so its
         // strike count and wait do not change; the fallback answers again.
-        let reply = models
-            .run(&store, now + 120_000, "test", "prompt", &mut Vec::new())
-            .unwrap();
+        let reply = call(&models, &store, now + 120_000, &mut Vec::new()).unwrap();
         assert!(reply.contains("FALLBACK-ANSWER"));
         assert_eq!(
             store.with_db(|db| links::quota_backoff(db, 0)).unwrap(),
             (until, 1)
         );
         // After the wait it is called again (and hits the quota again: second strike).
-        models
-            .run(&store, until + 1, "test", "prompt", &mut Vec::new())
-            .unwrap();
+        call(&models, &store, until + 1, &mut Vec::new()).unwrap();
         assert_eq!(
             store.with_db(|db| links::quota_backoff(db, 0)).unwrap().1,
             2
@@ -2348,22 +2251,20 @@ mod tests {
         let models = Models {
             list: vec![fake(msg)],
             log_dir: None,
-            agentic_root: None,
+            root: std::env::temp_dir(),
             second_look: false,
         };
         let now = 5_000_000_000_000u64;
-        let e = models
-            .run(&store, now, "test", "p", &mut Vec::new())
-            .unwrap_err();
-        assert!(e.contains("quota is used up") && e.contains("15m"), "{e}");
+        let mut notice = Vec::new();
+        assert!(call(&models, &store, now, &mut notice).is_none());
+        let e = String::from_utf8_lossy(&notice).into_owned();
+        assert!(e.contains("used up its quota") && e.contains("15m"), "{e}");
+        assert!(come_back(now + 900_000, now + 60_000).contains("14m"));
         assert_eq!(
             store.with_db(|db| links::quota_backoff(db, 0)).unwrap(),
             (now + 900_000, 1)
         );
-        let again = models
-            .run(&store, now + 60_000, "test", "p", &mut Vec::new())
-            .unwrap_err();
-        assert!(again.contains("14m"), "{again}");
+        assert!(call(&models, &store, now + 60_000, &mut Vec::new()).is_none());
         assert_eq!(
             store.with_db(|db| links::quota_backoff(db, 0)).unwrap().1,
             1,
@@ -2375,11 +2276,10 @@ mod tests {
         let ok = Models {
             list: vec![fake("cmd /C echo fine")],
             log_dir: None,
-            agentic_root: None,
+            root: std::env::temp_dir(),
             second_look: false,
         };
-        ok.run(&store, now + 900_001, "test", "p", &mut Vec::new())
-            .unwrap();
+        call(&ok, &store, now + 900_001, &mut Vec::new()).unwrap();
         assert_eq!(
             store.with_db(|db| links::quota_backoff(db, 0)).unwrap(),
             (0, 0)
@@ -2393,25 +2293,15 @@ mod tests {
         let models = Models {
             list: vec![fake("cmd /C exit 1"), fake("cmd /C echo SECOND")],
             log_dir: None,
-            agentic_root: None,
+            root: std::env::temp_dir(),
             second_look: false,
         };
-        let reply = models.run(&store, 1, "test", "p", &mut Vec::new()).unwrap();
+        let reply = call(&models, &store, 1, &mut Vec::new()).unwrap();
         assert!(reply.contains("SECOND"));
         assert_eq!(
             store.with_db(|db| links::quota_backoff(db, 0)).unwrap(),
             (0, 0)
         );
-        let only = Models {
-            list: vec![fake("cmd /C exit 1")],
-            log_dir: None,
-            agentic_root: None,
-            second_look: false,
-        };
-        assert!(only
-            .run(&store, 1, "test", "p", &mut Vec::new())
-            .unwrap_err()
-            .contains("exit 1"));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2855,17 +2745,5 @@ mod tests {
         follow_agy_sign_in(&real, &home);
         assert!(!mark(&home).exists(), "signed out");
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn chunk_text_is_cut_on_a_character_boundary() {
-        let messages = vec![memb_scroll::ScrollMessage {
-            role: memb_scroll::Role::User,
-            content: "é".repeat(MAX_CHUNK_TEXT_BYTES),
-            ts_ms: 0,
-        }];
-        let text = flatten(&messages);
-        assert!(text.len() < MAX_CHUNK_TEXT_BYTES + 40);
-        assert!(text.ends_with("[chunk text cut]\n"));
     }
 }
