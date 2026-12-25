@@ -432,7 +432,8 @@ pub fn sweep_short_scrolls(
 /// Least the person must have said, in bytes, for a short chat to be worth saving ("ok, thanks").
 const SHORT_CHAT_MIN_BYTES: usize = 20;
 
-/// Whether the person said something in `scroll` that its session's `last` chunk does not hold.
+/// Whether the person wrote [`SHORT_CHAT_MIN_BYTES`] or more in `scroll` that its session's `last` chunk
+/// does not hold.
 fn has_unsaved_words(scroll: &ChatScroll, last: Option<&ScrollChunk>) -> bool {
     let saved = |m: &ScrollMessage| {
         last.is_some_and(|c| {
@@ -1133,8 +1134,9 @@ pub fn read_scroll(db: &Database, session_id: &str) -> Result<Option<ChatScroll>
 
 /// Phase 4 storage hygiene: deletes scrolls with fewer than `thin_below` messages that
 /// have not changed for `older_than_ms` (what is left of a session after its chunks were
-/// saved, or a chat in which next to nothing was said). One with words of the person that no chunk
-/// holds stays until [`sweep_short_scrolls`] has saved it. Chunks and nodes are never touched, and the
+/// saved, or a chat in which next to nothing was said). One in which the person wrote
+/// [`SHORT_CHAT_MIN_BYTES`] or more that no chunk holds stays until [`sweep_short_scrolls`] has saved
+/// it; a shorter one goes unsaved. Chunks and nodes are never touched, and the
 /// per-session chunk counter is kept while the session has chunks (a new chunk must not
 /// reuse an old chunk id). Returns how many scrolls were removed.
 pub fn prune_thin_idle_scrolls(
