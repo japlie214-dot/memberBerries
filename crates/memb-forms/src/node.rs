@@ -7,7 +7,7 @@
 use crate::def::{DescMode, Extra, FormDef, SlotDef};
 use memb_core::{
     canonicalize_edges, hygiene_warnings, validate_desc, validate_edge_label, validate_properties,
-    validate_title, Edge, EdgeDir, EdgeSpec, ValidationError, MAX_EDGES,
+    validate_title, Edge, EdgeDir, EdgeSpec, Form, ValidationError, MAX_EDGES,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -115,7 +115,13 @@ pub fn validate_node(
             return Err(bad(format!("form \"{form}\" allows no property \"{k}\"")));
         }
     }
-    validate_properties(&properties)?;
+    // The details of a lesson have room of their own; every other form counts all it has.
+    let counted_as = if form == "lesson" {
+        Form::Lesson
+    } else {
+        Form::Fact
+    };
+    validate_properties(counted_as, &properties)?;
 
     let edges = check_edges(def, input.edges, &target)?;
 

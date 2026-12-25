@@ -43,13 +43,13 @@ pub struct NodeBrief {
     pub score: f32,
     /// What the node says in `projects`.
     pub projects: Option<serde_json::Value>,
-    /// The rest of a lesson: when, aim, unless, triggers, start.
+    /// The rest of a lesson: when, aim, unless, triggers, start, details.
     pub lesson: Option<serde_json::Value>,
 }
 
 /// What a lesson says besides its title and `desc`; `None` for other forms.
 pub fn lesson_parts(node: &Node) -> Option<serde_json::Value> {
-    let parts = ["when", "aim", "unless", "triggers", "start"];
+    let parts = ["when", "aim", "unless", "triggers", "start", "details"];
     (node.form == Form::Lesson).then(|| {
         let of = |k: &str| Some((k.to_owned(), node.properties.get(k)?.clone()));
         serde_json::Value::Object(parts.iter().filter_map(|k| of(k)).collect())

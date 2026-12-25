@@ -1917,6 +1917,16 @@ fn asks_to_remember(text: &str) -> bool {
     PHRASES.iter().any(|p| text.contains(&format!(" {p}")))
 }
 
+/// Claude Code puts a hook's answer of more than 10,000 characters into a file and shows the agent only
+/// its beginning (measured with 2.1.346). What is added stays below that, whatever the settings allow.
+const MOST_CONTEXT: usize = 9_500;
+
+/// What is left of `budget` beside `parts`, so that all of it arrives.
+fn room_beside(budget: usize, parts: &[&str]) -> usize {
+    let used: usize = parts.iter().map(|p| p.len() + 1).sum();
+    budget.min(MOST_CONTEXT.saturating_sub(used))
+}
+
 /// Adds text to what the model reads, the way each host takes it.
 fn add_context(event: &str, cli: &str, parts: &[String]) {
     let parts: Vec<&str> = parts
@@ -2202,7 +2212,8 @@ fn run_hook(
         }
         shown.extend(given);
         activity.lessons = shown.len();
-        let lines = project_lines(&store, &session_key, cwd.unwrap_or(""), budget, activity)?;
+        let left = room_beside(budget, &[&lessons, &book]);
+        let lines = project_lines(&store, &session_key, cwd.unwrap_or(""), left, activity)?;
         add_context(event, cli, &[lessons, book, lines]);
         keep_shown(&store, &session_key, now_ms()?, &shown, reset, activity);
         return Ok(if activity.lines + activity.lessons > 0 {
@@ -2310,8 +2321,6 @@ fn run_hook(
     let budget = cfg.inject_budget_bytes();
     store.with_db(|db| memb_scroll::pending::forget_now(root, db, &session))?;
     memb_rag::project::work_in(cwd.map(Path::new));
-    // However short the prompt is: "Deploy" is when a rule of the project counts.
-    let lines = project_lines(&store, &session, cwd.unwrap_or(""), budget, activity)?;
     let reset = limits.dedup_reset_chunks;
     let mut seen = store.with_db(|db| memb_scroll::shown_nodes(db, &session, reset))?;
     // Where no session start was reported, the first message brings those of the start. A trigger
@@ -2327,6 +2336,12 @@ fn run_hook(
         && !store
             .with_db(|db| memb_scroll::was_shown(db, &session, memb_core::handbook::LONG_CHAT))?;
     let (book, given) = from_handbook(content, &seen, long_chat, most);
+    // However short the prompt is: "Deploy" is when a rule of the project counts. Lessons found by
+    // meaning come later, so they have their room kept.
+    let named_text = memb_rag::lesson::list(&lessons.iter().collect::<Vec<_>>()).0;
+    let kept = budget.min(MOST_CONTEXT.saturating_sub(room * memb_rag::lesson::MOST_LINE));
+    let left = room_beside(kept, &[&named_text, &book, &nudge]);
+    let lines = project_lines(&store, &session, cwd.unwrap_or(""), left, activity)?;
     if !memb_scroll::should_retrieve_for_prompt_with(content, &limits) {
         activity.why = "short";
         let (text, shown) = memb_rag::lesson::list(&lessons.iter().collect::<Vec<_>>());
@@ -2374,6 +2389,7 @@ fn run_hook(
     let mut shown: Vec<(u64, u64)> = listed.iter().map(|n| (n.id, n.updated_at_ms)).collect();
     shown.extend(given);
     activity.lessons = shown.len();
+    let budget = room_beside(budget, &[&lesson_text, &book, &lines, &nudge]);
     for node in nodes {
         let text = serde_json::to_string(&node).map_err(|_| "serialization")?;
         let cost = text.len() + usize::from(!selected.is_empty());
@@ -3623,11 +3639,12 @@ fn validation_hint(error: &str) -> Option<&'static str> {
         "Claim nodes require #..=# edges" => "a claim node needs 1 to 8 edges, all of them to active fact nodes",
         "edges of a fact, claim or lesson must point out of it" => "the edges of a fact, claim or lesson must point out of it (leave \"dir\" out, or use \"out\")",
         "Lesson nodes require #..=# edges" => "a lesson node needs 1 to 8 edges, all of them to active topic nodes",
-        "lesson desc exceeds # bytes" => "a lesson's desc is too long: 500 UTF-8 bytes at most; say what to do and leave the rest out",
+        "lesson desc exceeds # bytes" => "a lesson's desc is too long: 500 UTF-8 bytes at most; say what to do and put steps and examples in the property \"details\"",
         "lesson property when must be one line of # to # bytes" => "a lesson needs the property \"when\": the situation it is for, one line of 1 to 240 UTF-8 bytes",
         "lesson property aim must be one line of # to # bytes" => "a lesson needs the property \"aim\": what the person really wants with it, one line of 1 to 240 UTF-8 bytes",
         "lesson property unless must be one line of # to # bytes" => "a lesson's property \"unless\" must be one line of 1 to 240 UTF-8 bytes",
         "lesson property triggers must be a list of up to # phrases of # characters to # bytes" => "a lesson's property \"triggers\" must be a list of up to 12 phrases, each of 4 characters to 60 UTF-8 bytes",
+        "lesson property details must be text of # to # bytes" => "a lesson's property \"details\" must be text of 1 to 4096 UTF-8 bytes; shorten it, or make a second lesson of what is another situation",
         "lesson property start must be true or false" => "a lesson's property \"start\" must be true or false",
         "lesson property projects must be a list of project names" => "a lesson's property \"projects\" must be a list of project names",
         other if other.starts_with("all # start places are taken by ") => "all 7 lessons a session starts with are chosen already: set \"start\" to false on a weaker one first (search with form lesson and where start true lists them)",
@@ -3781,7 +3798,7 @@ fn tool_list() -> Vec<Value> {
     for (name, description, props, required, readonly, destructive) in [
         (
             "remember",
-            "Save a node. Save only durable facts, decisions and verified observations that will matter in later sessions. Do not save trivia, raw dumps (logs, code, tables, transcripts), task progress or TODOs, things easy to search for, temporary paths, or a secret the user did not explicitly ask you to save; procedures belong in a skill or doc. The optional property `projects` is a list of the projects the node is really about (the folder's name each), not merely the folder you are in; leave it out for anything else. A `warnings` entry in the result flags a node that looks like a dump or is very large; the node is still saved, so consider updating it. Forms: `topic` (no edges), `fact` (pass `edges`: 1 to 8 edges to topic nodes, label `about` unless you give one), `claim` (pass `edges`: 1 to 8 edges to fact nodes, label `cites` unless you give one) and `lesson` (how the person wants work done: `desc` says what to do, the properties `when` and `aim` the situation and the goal behind it, `unless` when it does not apply, `triggers` up to 12 phrases the person writes when it is needed; edges to topics like a fact); create or search for the target first. A label is free text of 1 to 10 characters. In a custom pocket pass `pocket` and a `form` attached to it; call describe_form first to read that form's fields, edge rules and limits.",
+            "Save a node. Save only durable facts, decisions and verified observations that will matter in later sessions. Do not save trivia, raw dumps (logs, code, tables, transcripts), task progress or TODOs, things easy to search for, temporary paths, or a secret the user did not explicitly ask you to save; procedures belong in a skill or doc. The optional property `projects` is a list of the projects the node is really about (the folder's name each), not merely the folder you are in; leave it out for anything else. A `warnings` entry in the result flags a node that looks like a dump or is very large; the node is still saved, so consider updating it. Forms: `topic` (no edges), `fact` (pass `edges`: 1 to 8 edges to topic nodes, label `about` unless you give one), `claim` (pass `edges`: 1 to 8 edges to fact nodes, label `cites` unless you give one) and `lesson` (how the person wants work done: `desc` says what to do, the properties `when` and `aim` the situation and the goal behind it, `unless` when it does not apply, `triggers` up to 12 phrases the person writes when it is needed, `details` up to 4,096 bytes of steps, examples, what was tried and pitfalls, which a chat reads only when it opens the lesson; edges to topics like a fact); create or search for the target first. A label is free text of 1 to 10 characters. In a custom pocket pass `pocket` and a `form` attached to it; call describe_form first to read that form's fields, edge rules and limits.",
             draft.clone(),
             json!(["title", "desc", "form"]),
             false,
@@ -4489,7 +4506,7 @@ mod limit_sentence_tests {
             "k".to_string(),
             serde_json::json!("z".repeat(MAX_PROPERTIES_BYTES)),
         );
-        let big = hint(validate_properties(&props).unwrap_err());
+        let big = hint(validate_properties(memb_core::Form::Fact, &props).unwrap_err());
         assert!(
             big.starts_with("properties are too large")
                 && big.contains(&MAX_PROPERTIES_BYTES.to_string()),

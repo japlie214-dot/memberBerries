@@ -49,12 +49,12 @@ impl Env {
             command.env(k, v);
         }
         let mut child = command.spawn().unwrap();
-        child
+        // A hook that is switched off may end before it has read anything.
+        let _ = child
             .stdin
             .take()
             .unwrap()
-            .write_all(payload.to_string().as_bytes())
-            .unwrap();
+            .write_all(payload.to_string().as_bytes());
         let out = child.wait_with_output().unwrap();
         (String::from_utf8(out.stdout).unwrap(), out.status.success())
     }
@@ -960,6 +960,71 @@ fn each_message_keeps_which_memories_it_brought_up() {
     e.capture("cc", "session-start", &compacted);
     assert!(!e.capture("cc", "prompt-submit", &ask("r")).0.is_empty());
     assert_eq!(read().1.len(), 2);
+}
+
+/// Claude Code shows an agent only the beginning of more than 10,000 characters.
+#[test]
+fn all_that_a_hook_adds_arrives_whatever_the_settings_allow() {
+    let e = Env::new("whole");
+    let config = "[retrieval]\nmax_inject_tokens = 8000\n";
+    std::fs::write(e.data.join("config.toml"), config).unwrap();
+    let repo = e.root.join("pierconsole");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let store = Store::open(&e.data).unwrap();
+    let add = |title: String, desc: String, form: Form, topic: Option<u64>, props: Value| {
+        let draft = Draft {
+            title,
+            desc,
+            form,
+            edges: topic.map(memb_core::EdgeSpec::to).into_iter().collect(),
+            properties: serde_json::from_value(props).unwrap(),
+        };
+        store.remember(draft).unwrap().id
+    };
+    let topic = add("Pier".into(), "Pier.".into(), Form::Topic, None, json!({}));
+    let long = "w".repeat(240);
+    for i in 0..9 {
+        let props = json!({"when": long, "aim": long, "unless": long, "start": i < 7,
+            "triggers": [format!("commit crane {i}")], "details": "Look under the hood"});
+        let desc = format!("{i} {}", "d".repeat(490));
+        add(
+            format!("Lesson {i}"),
+            desc,
+            Form::Lesson,
+            Some(topic),
+            props,
+        );
+    }
+    for i in 0..150 {
+        let title = format!("orchard irrigation schedule {i} {}", "t".repeat(110));
+        let desc = format!("water the orchard row {i} {}", "z".repeat(700));
+        let props = json!({"projects": ["pierconsole"]});
+        add(title, desc, Form::Fact, Some(topic), props);
+    }
+    drop(store);
+    let payload = json!({"session_id": "s", "cwd": repo, "source": "startup"});
+    let first = e.capture("cc", "session-start", &payload).0;
+    let text = "remember this: commit crane 7, commit crane 8, orchard irrigation schedule 3";
+    let ask = |session: &str| {
+        let payload = json!({"session_id": session, "cwd": repo, "prompt": text});
+        e.capture("cc", "prompt-submit", &payload).0
+    };
+    let (next, late) = (ask("s"), ask("late"));
+    for (what, out) in [("start", &first), ("message", &next), ("late", &late)] {
+        let context = context_of(out).unwrap();
+        assert!(context.len() <= 9_500, "{what}: {}", context.len());
+        assert!(
+            context.len() > 4_000,
+            "{what} uses its room: {}",
+            context.len()
+        );
+        assert!(context.contains("before you do it."), "{what}: {context}");
+    }
+    // The Handbook brings its details along, however much else there is.
+    assert!(first.contains("Details: Example: `Show the changed files ·`"));
+    for out in [&next, &late] {
+        assert!(out.contains("Weak: `Update parser.rs`"), "{out}");
+    }
 }
 
 #[test]

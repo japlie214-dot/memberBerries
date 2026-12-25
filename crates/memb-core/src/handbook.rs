@@ -31,6 +31,8 @@ struct Lesson {
     when: &'static str,
     aim: &'static str,
     unless: &'static str,
+    /// Given with the rule, unlike the details of a lesson of the person.
+    details: &'static str,
     triggers: &'static [&'static str],
     start: bool,
     /// When these words were written: a chat that was shown older ones gets them again.
@@ -46,9 +48,10 @@ const LESSONS: &[Lesson] = &[
         when: "Running a shell command.",
         aim: "memb can see that what was said at the start is still followed.",
         unless: "",
+        details: "Example: `Show the changed files ·`. It counts for every shell command of the chat, also a short one, one in the background and one after a compaction.",
         triggers: &[],
         start: true,
-        written_ms: 1_798_000_000_000,
+        written_ms: 1_798_201_800_000,
     },
     Lesson {
         id: FIRST + 2,
@@ -57,9 +60,13 @@ const LESSONS: &[Lesson] = &[
         when: "About to make a git commit.",
         aim: "An independent tester or a later reader can tell from the commit alone what was intended, how to check it and what is still unsure.",
         unless: "The repository has its own commit format; then keep that format and fit these points into it.",
+        details: "Example: `Long messages keep their end`, then `Why: a pasted log lost the request that stood after it.`, `Check: cargo test long_message; it fails without the change.`, `On purpose: the middle is left out, and the text says so.`, `Not tested: Windows.` \
+Before writing: read the staged diff and leave out files that do not belong to the purpose. Two purposes are two commits. \
+A repair names the fault as a person would notice it, and a limit you know of is said, not left for others to find. \
+Weak: `Update parser.rs`, `Fix bug`, `Various improvements`, `All tests pass` without the command.",
         triggers: &["commit", "commits", "push it"],
         start: false,
-        written_ms: 1_798_000_000_000,
+        written_ms: 1_798_201_800_000,
     },
 ];
 
@@ -82,6 +89,9 @@ pub fn nodes(long_chat: bool) -> BTreeMap<u64, Node> {
             ]);
             if !l.unless.is_empty() {
                 properties.insert("unless".to_owned(), json!(l.unless));
+            }
+            if !l.details.is_empty() {
+                properties.insert(crate::DETAILS.to_owned(), json!(l.details));
             }
             if !l.triggers.is_empty() {
                 properties.insert("triggers".to_owned(), json!(l.triggers));
