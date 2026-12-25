@@ -10,8 +10,9 @@ adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the 
 The curator works only with memb's tools. memb reads no result out of a model's answer any more.
 
 - **Summaries are saved with a tool.** The agent reads a chunk page by page to its end, long messages included, and saves the summary with `save_summary`; memb refuses one of a chunk that was read only in part. Before, every model wrote its summaries into its answer and memb took them out of the text.
-- **`agy` and `codex` work as agents too.** Until now they got one prompt and memb read proposals out of their reply. memb switches off as many of their own tools as each allows. This follows their documentation and has not been tried with a real model yet: `memb curate --test` shows whether it works on your machine. When one does not work, the next model takes over.
-- **Claude Haiku is the default curator,** then `agy`, then Codex. A `config.toml` that names its models keeps them.
+- **`agy` and `codex` work as agents too.** Until now they got one prompt and memb read proposals out of their reply. This follows their documentation and has not been tried with a real model yet: `memb curate --test` shows whether it works on your machine. When one does not work, the next model takes over.
+- **The default curators are `agy`, then opencode, then Claude Haiku.** Before, they were `agy` and Codex. A `config.toml` that names its models keeps them; Codex is used where you name it.
+- **Your setup stays out of the curator.** memb switches off the program's own tools, and your plugins, hooks, skills, MCP servers, instruction files and memories, as far as each program allows. For Codex it does so now also with a command of your own.
 - **A script or a web API does not curate any more.** `memb config set`, `memb doctor` and `memb curate` say so and name what works. Nothing is lost meanwhile: no chat expires while nobody can curate.
 - **`curator.protocol` has no effect.** A `config.toml` that names it still loads, and `memb doctor` says which line to remove.
 - **An agent can read a long message to its end.** While judging it saw the first 6,000 characters of what you wrote and 2,500 of a reply, and the rest was out of reach.

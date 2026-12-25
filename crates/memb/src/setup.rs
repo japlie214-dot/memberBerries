@@ -1517,7 +1517,7 @@ fn first_run_with(r: &Resolved, timing: &LockTiming) -> Option<String> {
         }
     }
     lines.push("  - session capture is ON: the host hooks record your conversations in this folder (off: `memb config set scroll.capture false`; per session: MEMB_NO_MEMORY=1)".into());
-    lines.push("  - daily curation is ON when claude, agy, codex or a configured program is found: it reads the conversation text with its model and proposes nodes, and every proposal waits for your approval (off: `memb config set curator.daemon_enabled false`)".into());
+    lines.push("  - daily curation is ON when agy, opencode, claude or a configured program is found: it reads the conversation text with its model and proposes nodes, and every proposal waits for your approval (off: `memb config set curator.daemon_enabled false`)".into());
     lines.push("  - in Claude Code a long chat that no longer follows what was said at its start is compacted by itself, never one below 100,000 tokens; shell command descriptions end with a middle dot (·) for it (off: `memb config set attention.enabled false`)".into());
     lines.push("  - the embedding model (207 MB) is downloaded by the daemon's first routine; to fetch it now: `memb setup model`".into());
     match ensure_task(true) {

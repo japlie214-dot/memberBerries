@@ -154,6 +154,8 @@ impl AgenticLaunch {
             format!("mcp_servers.memb.env={{{}}}", environment.join(",")),
             format!(r#"mcp_servers.memb.env_vars=["{TOKEN_VAR}"]"#),
             r#"mcp_servers.memb.default_tools_approval_mode="approve""#.into(),
+            // No AGENTS.md.
+            "project_doc_max_bytes=0".into(),
             r#"web_search="disabled""#.into(),
             "features.shell_tool=false".into(),
             "features.unified_exec=false".into(),
@@ -200,6 +202,17 @@ const CLAUDE_TOOL_PREFIX: &str = "mcp__memb__";
 
 /// What a configured `agy` command may say; how it is spoken to is up to memb.
 const AGY_FLAGS: [&str; 2] = ["--model", "--effort"];
+
+/// Codex without the user's settings, rules and saved sessions.
+const CODEX_ALONE: [&str; 4] = [
+    "--skip-git-repo-check",
+    "--ephemeral",
+    "--ignore-user-config",
+    "--ignore-rules",
+];
+
+/// What of Codex a curator has no use for, and what could bring the user's setup in.
+const CODEX_FEATURES_OFF: [&str; 4] = ["plugins", "apps", "hooks", "memories"];
 
 /// The configured command with only these flags.
 fn only_flags(argv: &[String], flags: &[&str]) -> Vec<String> {
@@ -277,8 +290,27 @@ impl Backend {
         self
     }
 
-    /// Codex, whose own flags in the command keep the user's setup out of the run.
+    /// Codex. The words that keep the user's setup out of the run are added where the command does
+    /// not have them.
     pub fn with_codex(mut self) -> Self {
+        for word in CODEX_ALONE {
+            if !self.argv.iter().any(|a| a == word) {
+                self.argv.push(word.into());
+            }
+        }
+        for feature in CODEX_FEATURES_OFF {
+            let named = |w: &[String]| w[0] == "--disable" && w[1] == feature;
+            if !self.argv.windows(2).any(named) {
+                self.argv.extend(["--disable".into(), feature.into()]);
+            }
+        }
+        if !self
+            .argv
+            .iter()
+            .any(|a| a == "-s" || a.starts_with("--sandbox"))
+        {
+            self.argv.extend(["-s".into(), "read-only".into()]);
+        }
         self.codex = true;
         self
     }
@@ -2191,6 +2223,21 @@ mod tests {
             .iter()
             .any(|w| w.starts_with("mcp_servers.memb.env={")
                 && w.contains("MEMB_CURATOR_RUN=\"r1\"")));
+    }
+
+    #[test]
+    fn a_codex_command_of_ones_own_leaves_the_setup_out_too() {
+        let argv = |c: &str| Backend::from_command(c).unwrap().with_codex().argv;
+        let own = argv("codex exec -m x --disable hooks").join(" ");
+        for word in [
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--disable plugins",
+            "-s read-only",
+        ] {
+            assert!(own.contains(word), "{own}");
+        }
+        assert_eq!(own.matches("--disable hooks").count(), 1, "{own}");
     }
 
     #[test]

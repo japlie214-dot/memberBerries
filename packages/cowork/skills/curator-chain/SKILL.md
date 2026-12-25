@@ -3,7 +3,7 @@ name: curator-chain
 description: How to choose and set the models that curate memb's memories (the curator's chain, its fallbacks, curator.cli_command). Use before setting or changing the curator model, when curation does nothing or fails, or when memb doctor says that a model does not curate.
 ---
 
-memb's curator is an **agent that memb starts itself**: a coding program that is installed and signed in on this machine. memb gives it the conversations and its curator tools, switches off as many of the program's own tools as it can, and goes by what the agent did with memb's tools. Nothing is read from its answer. You only name the program and the model.
+memb's curator is an **agent that memb starts itself**: a coding program that is installed and signed in on this machine. memb gives it the conversations and its curator tools, switches off the program's own tools and the user's plugins, hooks, skills and MCP servers as far as it can, and goes by what the agent did with memb's tools. Nothing is read from its answer. You only name the program and the model.
 
 **The rule.** The command begins with the program itself: `claude`, `opencode`, `agy` or `codex`. No script around it, no `cmd /C`, `npx` or `python`, no call to a web API, no API key. memb goes by that first word: behind a wrapper it cannot give the program its tools, and it does not curate.
 
@@ -18,7 +18,7 @@ memb's curator is an **agent that memb starts itself**: a coding program that is
    | opencode 1 | `opencode run --pure --print-logs --format json --variant high -m <provider/model>` |
    | opencode 2 | `opencode run --standalone --print-logs --format json -m <provider/model>#high` |
    | Antigravity | `agy --model gemini-4-hydrogen-medium` |
-   | Codex | the full command is in `config.example.toml` and the wiki page Configuration |
+   | Codex | the full command is in `config.example.toml` |
 
    ```
    memb config set curator.cli_command "claude -p --model claude-haiku-5-5 --effort medium"

@@ -1119,7 +1119,7 @@ fn daemon_curate(store: &Store, cfg: &config::Config, now: u64) {
     }
     // On by default, but only worth running when a curation program exists on this machine.
     if !curation_program_found(cfg) {
-        daemon_log("memb: curation skipped: no program that can curate (claude, opencode, agy or codex) was found on PATH; install one or set curator.cli_command");
+        daemon_log("memb: curation skipped: no program that can curate (agy, opencode, claude or codex) was found on PATH; install one or set curator.cli_command");
         return;
     }
     let curated = curate::models_for(cfg, store.root())
