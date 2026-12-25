@@ -7,7 +7,7 @@
 //!
 //! The download is done by Windows' own `curl.exe` (resumable, follows redirects, no extra
 //! dependency in memb). Nothing is downloaded without the user's consent: `install` asks, or
-//! needs `--yes`; the daily routine downloads only when `embeddings.auto_download = true`.
+//! needs `--yes`; the daemon downloads only when `embeddings.auto_download = true`.
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
