@@ -113,7 +113,7 @@ def check_hooks(name, archive, exe, tmp):
             if event == "session-start":
                 # With no memories yet a chat still starts with what the Handbook has for it, and nothing else.
                 text = json.loads(said)["hookSpecificOutput"]["additionalContext"]
-                assert text.startswith("From memb's Handbook") and "#1000001 " in text and "\u00b7" in text, text
+                assert text.startswith("From memb's Handbook") and all(f"#{lesson} " in text for lesson in (1000002, 1000003, 1000004, 1000005)), text
                 said = ""
             assert run.returncode == 0 and said == "", (name, event, extra, run.returncode, run.stdout)
     return len(commands)

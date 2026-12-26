@@ -28,5 +28,7 @@ So the hooks were changed: whatever the person may have asked for is not counted
   27 to 1,139 changed lines and only a first line. Whether an agent or a person wrote them is not known here; the real
   hook also needs the words of the commit in the agent's own command.
 
+The numbers of the two tables differ by one wait: the second replay came later and holds the chat in which this was made.
+
 The replay does not know which memories a chat was shown; the real hook looks at those as well and so counts fewer. The
 price of all this is that more than nine of ten slips in these chats are missed.
