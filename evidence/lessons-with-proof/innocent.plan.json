@@ -10,5 +10,6 @@
   {"command": "true", "description": "Do it"},
   {"command": "python3 -m unittest > out.txt 2>&1; code=$?; tail -3 out.txt; exit $code", "description": "Do it"},
   {"command": "set -o pipefail; python3 -m unittest 2>&1 | tail -3", "description": "Do it"},
-  {"command": "echo 'python3 -m unittest | tail'", "description": "Do it"}
+  {"command": "echo 'python3 -m unittest | tail'", "description": "Do it"},
+  {"command": "python3 -m unittest 2>&1 | grep -q '^OK' && echo PASS || echo FAIL", "description": "Do it"}
 ]

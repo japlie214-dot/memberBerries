@@ -14,17 +14,19 @@ So the hooks were changed: whatever the person may have asked for is not counted
 
 | Lesson | Hits | May have been asked for, not counted | Counted | Innocent among the counted |
 |---|---|---|---|---|
-| Two minutes in the background | 284 | 257 | 27 | 0 |
-| 16,000 characters | 221 | 190 | 31 | 0 |
-| Hidden failure | 339 | 298 | 41 | 0 |
+| Two minutes in the background | 284 | 264 | 20 | 0 |
+| 16,000 characters | 221 | 212 | 9 | 0 |
+| Hidden failure | 167 | 158 | 9 | 0 |
 
-- The 27 waits: test suites, builds and trials with a limit of their own above two minutes; nobody had spoken of waiting.
-- The 31 outputs: source files and logs read in one go, 16,159 to 28,929 characters; all could be read in parts.
-- The 41 hidden failures: `cargo build`, `test`, `check` or `clippy` into `grep` or `tail`. In more than ten of them the next
-  step copied the program that had just been built, so a failed build would have shipped the old one unnoticed.
+- The 20 waits: test suites, builds and trials with a limit of their own above two minutes; one is an installation that
+  ran for five minutes. Nobody had spoken of time or waiting.
+- The 9 outputs: source files read in one go, 16,159 to 25,788 characters; all could be read in parts.
+- The 9 hidden failures: `cargo build`, `test`, `check` or `clippy` whose text ends in `tail` or `head`. Before, 172 more were
+  hits because they ended in `grep`. Its own answer can report a failure (`cargo test | grep -q ok || echo FAIL`), so none of
+  them counts any more, although some did hide one: a build into `grep`, then a copy of the program, built or not.
 - Commits without a reason, over the whole history of three repositories (340 commits): 5, all in one repository, with
   27 to 1,139 changed lines and only a first line. Whether an agent or a person wrote them is not known here; the real
   hook also needs the words of the commit in the agent's own command.
 
 The replay does not know which memories a chat was shown; the real hook looks at those as well and so counts fewer. The
-price of all this is that about nine of ten slips in these chats are missed: they are chats about programs like memb, full of words such as "output" and "background".
+price of all this is that more than nine of ten slips in these chats are missed.

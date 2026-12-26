@@ -513,9 +513,30 @@ test('a hidden failure is read from the command', async ($, on) => {
     'set -o pipefail; cargo test | tail', 'cargo test | tail; echo ${PIPESTATUS[0]}', 'cargo test > out.txt 2>&1; code=$?; tail -20 out.txt; exit $code',
     'cargo test || tail log', 'cargo test; ls | head', 'cargo test && ls | head', 'echo "cargo test | tail"', "git commit -m 'cargo test | tail'", '# cargo test | tail\nls',
     "cat > f <<'E'\ncargo test | tail\nE", 'cat <<E\ncargo test | tail\nE', 'cargo test --help | head', 'cargo --version | head', 'pytest --collect-only | tail', 'cargo test -- --list | wc -l',
+    'python3 -m unittest 2>&1 | grep -q "OK" && echo PASS || echo FAIL', 'cargo test 2>&1 | grep -q "test result: ok" || { echo FAIL; exit 1; }', 'cargo test | tail -3 | grep -q ok',
+    'cargo test | tee log; ! grep -q FAILED log', 'cargo test | tail -3 > end; grep -q ok end', 'cargo test | sed "/FAILED/q1"', 'cargo test | ./judge',
     'ls | grep cargo test', 'cargo tree | head', 'make -n | head', 'make help | head', 'echo cargo test | tail', 'tail log | cargo test', 'cargo test >| out.txt', 'cargo test 2>&1',
     'echo "it\'s"; echo "x; cargo test | tail"', "echo 'open", 'echo "$(cargo test | tail)"', 'bash -c "cargo test | tail"', 'ls # a; cargo test | tail', 'echo "$(echo "a; cargo test | tail")"', 'cargo testing | tail',
   ]) expect([command, hidesFailure(command)]).toEqual([command, false])
+})
+
+test('many ways to ask for it are known', () => {
+  const ways = {
+    wait: [
+      "Run the full test suite and take your time, I don't care how long it takes.", "Migrate the database; it will be slow, that's fine, just let it run.", 'no rush, run them all in one go and stay with it',
+      'Do not hand it off, sit and watch it', 'run it until it is done', 'I have an hour, just do it here and finish', 'be patient with the build', 'run the tests one after another, please', 'jalankan sampai selesai ya', 'santai saja, jangan dipindah',
+    ],
+    output: [
+      'show me the file', 'I want to see it all', 'dump the table here please', 'read the notes and tell me', 'paste the log please', 'please list the files of this folder', 'do not shorten it', 'give me every line of the report', 'go through it line by line', 'the full thing please', 'tolong baca filenya',
+    ],
+    commit: [
+      'commit, one line is enough', 'just commit it quickly, no explanation', 'commit as wip', 'commit with message "x"', "commit this as 'Fix it'", 'keep the messages short', 'use conventional style', 'commit dengan pesan singkat',
+      'Then commit without a body', 'a commit per file, titles only',
+    ],
+    failure: ['only show the last lines', 'just the summary please', 'I do not care if the tests fail, so ignore them', 'pipe it through less', 'run the tests, short output please', 'keep it brief', 'give me only the result', 'build it even if the tests fail', 'cukup hasil terakhir saja'],
+  }
+  for (const [subject, texts] of Object.entries(ways)) for (const text of texts) expect([text, mayAsk(text).includes(subject as any)]).toEqual([text, true])
+  for (const text of ['commit', 'Commit it', 'Please commit the work', 'yes, commit and push', 'Repair the button', 'Yes, fix it', 'go on', 'make this the next fix']) expect([text, mayAsk(text)]).toEqual([text, []])
 })
 
 test('the words of the person are read apart from what stands beside them', () => {

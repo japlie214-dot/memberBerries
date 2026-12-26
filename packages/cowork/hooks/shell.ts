@@ -1,5 +1,6 @@
 // Whether a command hides that a test, a build or a linter failed: it runs into another command without
-// `pipefail`, so the shell answers with the exit code of the last one. Read from the command alone.
+// `pipefail`, so the shell answers with the exit code of the last one, and that one only shows text: it
+// answers the same whatever it reads. Read from the command alone.
 // What is not plainly so is false: an unknown program, a shell text that is hard to read.
 
 /** The command without its quoted texts, comments and here-documents; null when it is not surely readable. */
@@ -67,6 +68,9 @@ const CHECK = new RegExp(BEFORE + CHECKS + String.raw`(?=\s|$|\d?>)`)
 /** Asked for help, a version, a list or a rehearsal, the program checks nothing. */
 const IS_NO_CHECK = /\s(?:--?h(?:elp)?|--?version|-V|--?list|--collect-only|--co|--dry-run|-n|--showConfig|--fixtures|--markers)(?=\s|=|$)/
 
+/** Programs whose exit code says nothing about what they read. `grep` is none: `… | grep -q ok` reports a failure. */
+const ONLY_SHOWS = /^\s*(?:tail|head|cat|cut|sort|uniq|wc|nl|tr|fold|column)(?=\s|$)/
+
 export function hidesFailure(command: string): boolean {
   // Whoever takes care of the exit codes in any way knows about them.
   if (/pipefail|pipestatus|\bset\b|\bsetopt\b|\beval\b|\balias\b/i.test(command)) return false
@@ -80,6 +84,9 @@ export function hidesFailure(command: string): boolean {
     .split(/&&|\|\||[;&\n]/)
     .some(part => {
       const programs = part.split('|')
+      const last = programs[programs.length - 1] ?? ''
+      // Kept in a file, the text may be looked at by the next command.
+      if (!ONLY_SHOWS.test(last) || last.includes('>')) return false
       return programs.slice(0, -1).some(one => CHECK.test(one) && !IS_NO_CHECK.test(one))
     })
 }
