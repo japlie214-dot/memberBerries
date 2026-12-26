@@ -170,7 +170,7 @@ async function compactFor($: EngineInterface, counter: Counter, tokens: number):
       })
       const { text } = await $.command.run({ command: 'compact' })
       const tookPlace = end ?? (await Promise.race([ended, $.clock.sleep(LONGEST_COMPACTION_MS).then(() => false)]))
-      if (!tookPlace) throw new Error(text ?? '/compact compacted nothing')
+      if (!tookPlace) throw new Error(text || '/compact compacted nothing')
     }
     await record($, counter, tokens, 'compacted')
     await $.ui.toast(`memb compacted the chat: ${broken} of the ${loaded} lessons it began with were no longer followed`)
@@ -181,13 +181,21 @@ async function compactFor($: EngineInterface, counter: Counter, tokens: number):
   }
 }
 
-/** Asks memb which lessons this chat was given. Unknown means that nothing is counted. */
-async function learnLoaded($: EngineInterface, counter: Counter): Promise<void> {
-  if (counter.loaded && counter.loaded.length > 0) return
+function mayCommit(input: Shell): boolean {
+  return typeof input.command === 'string' && input.command.length < 20_000 && /\bcommit\b/.test(input.command)
+}
+
+/**
+ * Asks memb which lessons this chat was given. Unknown means that nothing is counted. The lesson about
+ * commits comes in the middle of a chat, so a command that may commit asks again until it is there.
+ */
+async function learnLoaded($: EngineInterface, counter: Counter, input: Shell): Promise<void> {
+  const isKnown = (counter.loaded ?? []).length > 0
+  if (isKnown && (!mayCommit(input) || counter.loaded?.includes(counter.settings.lessons.commit))) return
   try {
     counter.loaded = JSON.parse(await askMemb($, ['loaded', `cc_${await $.session.id()}`])) as number[]
   } catch {
-    counter.loaded = null
+    if (!isKnown) counter.loaded = null
   }
 }
 
@@ -217,9 +225,8 @@ async function judgeCommand($: EngineInterface, counter: Counter, input: Shell, 
     if (steps >= counter.steps) counter.slip(lessons.wait)
     // Characters as a person counts them; the length of a string counts some of them twice.
     if (text.length > most_output && [...text].length > most_output) counter.slip(lessons.output)
-    const command = typeof input.command === 'string' ? input.command : ''
-    if (counter.loaded?.includes(lessons.commit) && /\bcommit\b/.test(command) && command.length < 20_000) {
-      const ran = { cwd: await $.session.cwd(), command, since_ms: startedMs }
+    if (counter.loaded?.includes(lessons.commit) && mayCommit(input)) {
+      const ran = { cwd: await $.session.cwd(), command: input.command, since_ms: startedMs }
       if ((await askMemb($, ['commit', JSON.stringify(ran)])).trim() === 'true') counter.slip(lessons.commit)
     }
   } catch {
@@ -232,7 +239,7 @@ async function watchCommand<R extends { text?: string }>($: EngineInterface, cou
   const run = { steps: 0, isOver: false }
   let startedMs = Number.MAX_SAFE_INTEGER
   try {
-    await learnLoaded($, counter)
+    await learnLoaded($, counter, input)
     startedMs = await $.clock.now()
     if (isLongWait(counter, input)) void countSteps($, counter.steps, run)
   } catch {

@@ -1,6 +1,6 @@
 """Stands in for the model on 127.0.0.1, so that a trial costs nothing. PORT PLAN: the shell commands it asks for.
 
-Reports a chat of 120,000 tokens."""
+Reports a chat of 120,000 tokens. A `null` in the plan ends the turn."""
 import http.server
 import json
 import sys
@@ -38,7 +38,7 @@ class Model(http.server.BaseHTTPRequestHandler):
         if any(t.get("name") == "Bash" for t in ask.get("tools") or []):
             asked += 1
             turn = asked
-        if 1 <= turn <= len(PLAN):
+        if 1 <= turn <= len(PLAN) and PLAN[turn - 1]:
             block = {"type": "tool_use", "id": f"toolu_{turn:020d}", "name": "Bash", "input": {}}
             delta, stop = {"type": "input_json_delta", "partial_json": json.dumps(PLAN[turn - 1])}, "tool_use"
         else:

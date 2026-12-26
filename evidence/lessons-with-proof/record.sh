@@ -15,8 +15,9 @@ for i in $(seq 25); do echo "$i" > n; git add -A; git commit -q -m "Step number 
 python3 "$here/pretend-model.py" "$port" "$here/$name.plan.json" & model=$!
 trap 'kill $model' EXIT
 sleep 1
-# The word "commit" brings the lesson about commits.
-{ echo '{"type":"user","message":{"role":"user","content":"Please commit the work"},"parent_tool_use_id":null,"session_id":""}'; sleep "$seconds"; } |
+say() { printf '{"type":"user","message":{"role":"user","content":"%s"},"parent_tool_use_id":null,"session_id":""}\n' "$1"; }
+# The word "commit" brings the lesson about commits: here in the middle of the chat, in the others at its start.
+{ if [ "$name" = commit ]; then say "Hello"; sleep 12; fi; say "Please commit the work"; sleep "$seconds"; } |
   env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work" ANTHROPIC_BASE_URL="http://127.0.0.1:$port" ANTHROPIC_API_KEY=scratch \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_ENTRYPOINT=claude-desktop CLAUDE_CODE_SDK_READS_SESSION_STATE=1 \
     MEMB_DATA_DIR="$work/data" MEMB_NO_FIRST_RUN=1 "$CLAUDE" -p --input-format stream-json --output-format stream-json --verbose \

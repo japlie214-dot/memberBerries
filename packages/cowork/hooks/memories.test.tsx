@@ -29,7 +29,7 @@ const fresh = () => ({
   given: [1000001] as number[], isCommitBare: false, asked: [] as string[],
   // What a command does: seconds awake while it runs, what it prints, whether the computer sleeps meanwhile.
   now: 5000, stopReason: 'tool_use', runs: 0, prints: '', sleeps: 0, input: {} as Record<string, unknown>,
-  tokens: 300_000, compacted: 0, refuses: false, toasts: [] as string[], entry: 'cli', commands: [] as string[], answersFirst: false, compact: async () => {}, notes: [] as string[], log: [] as any[], replies: [] as (string | undefined)[][],
+  tokens: 300_000, compacted: 0, refuses: false, refusal: 'Compaction blocked by PreCompact hook: not now', toasts: [] as string[], entry: 'cli', commands: [] as string[], answersFirst: false, compact: async () => {}, notes: [] as string[], log: [] as any[], replies: [] as (string | undefined)[][],
 })
 let watch = fresh()
 let stepOver = () => {}
@@ -89,7 +89,7 @@ function engine(on: any, answer: (argv: string[]) => ReturnType<typeof out>) {
   // evidence/compact-in-the-app holds what Claude Code did. memb must not depend on the order, so both are tried.
   on('command.run', async (_: unknown, e: any) => {
     watch.commands.push(e.command)
-    if (watch.refuses) return { text: 'Compaction blocked by PreCompact hook: not now' }
+    if (watch.refuses) return { text: watch.refusal }
     if (watch.answersFirst) void settle().then(watch.compact)
     else await watch.compact()
     return {}
@@ -241,7 +241,7 @@ async function turn($: any, replies: (string | undefined)[][], agentId?: string,
   await $.turn.start({ turnId: 't', text: said, ...who })
   for (const index of [...replies.keys()]) {
     for await (const _ of $.turn.step({ turnId: 't', index, model: 'claude-x', messageCount: 1, ...who })) void _
-    for (const description of replies[index]) await $.tool.run({ tool: 'Bash', command: 'ls', description, ...watch.input, ...who })
+    for (const description of replies[index] ?? []) await $.tool.run({ tool: 'Bash', command: 'ls', description, ...watch.input, ...who })
   }
   await $.turn.complete({ turnId: 't', reason: 'answer', answer: '', durationMs: 1, ...who })
   await $.session.state({ status: 'idle' })
@@ -342,6 +342,16 @@ test('a compaction that ends after the command has answered counts too', async (
   await turn($, [...times(6, good), ...times(3, bad)])
   expect(await until(async () => watch.toasts.length > 0)).toBeTruthy()
   expect([watch.compacted, watch.toasts.length, watch.log[watch.log.length - 1].event]).toEqual([1, 1, 'compacted'])
+})
+
+test('a refusal without a word still leaves a reason in the log', async ($, on) => {
+  engine(on, () => out('{"memories":[]}'))
+  watch.entry = 'claude-desktop'
+  watch.refuses = true
+  watch.refusal = ''
+  await start($, false)
+  await turn($, [...times(6, good), ...times(3, bad)])
+  expect(watch.notes.join()).toContain('/compact compacted nothing')
 })
 
 test('a command that compacted nothing is not called a compaction', async ($, on) => {
@@ -447,14 +457,14 @@ test('a commit is judged by git, only after its lesson was given, and is no sign
   await commands($, 4, { input: { command: 'git commit -m "Big change"' } })
   expect([watch.asked.length, slipsOf(1000002)]).toEqual([0, 0])
   watch.given = [...ALL, 1000002]
-  await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'all of it', toolUses: [], toolResults: [] }] })
+  // The lesson comes in the middle of a chat, with a message about a commit.
   const before = watch.compacted
   // One of the three is broken; the commits must not make it two.
   await commands($, 3, { input: {}, prints: 'x'.repeat(20_000) })
   watch.prints = ''
   await commands($, 4, { input: { command: 'git commit -m "Big change"' } })
   expect([watch.asked.length, slipsOf(1000002), watch.compacted]).toEqual([4, 4, before])
-  expect(JSON.parse(watch.asked[0])).toEqual({ cwd: '/project', command: 'git commit -m "Big change"', since_ms: watch.now })
+  expect(JSON.parse(watch.asked[0] ?? '')).toEqual({ cwd: '/project', command: 'git commit -m "Big change"', since_ms: watch.now })
   await commands($, 1, { input: { command: 'git status' } })
   watch.isCommitBare = false
   await commands($, 1, { input: { command: 'git commit -m "Small"' } })
@@ -462,7 +472,7 @@ test('a commit is judged by git, only after its lesson was given, and is no sign
 })
 
 test('half of the lessons, rounded up, is context rot', () => {
-  for (const [given, needed] of [[1, 1], [2, 1], [3, 2], [4, 2], [5, 3], [6, 3], [7, 4]]) {
+  for (const [given, needed] of [[1, 1], [2, 1], [3, 2], [4, 2], [5, 3], [6, 3], [7, 4]] as const) {
     const counter = new Counter({ ...fresh().settings, compact: false }, true, true)
     // Ids of their own: the rule must hold for lessons that do not exist yet.
     counter.loaded = Array.from({ length: given }, (_, i) => 2_000_000 + i)
