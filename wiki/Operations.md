@@ -275,16 +275,34 @@ Off unless you set it up. It needs a **private** repository of yours and the Git
 
 ```
 memb attention report [<days>]
+memb config set attention.compact false
 memb config set attention.enabled false
 ```
 
-Claude Code only; on by default since 0.65.0. Restart Claude Code after changing it. The switch and the lesson are one: when it is off, the Handbook does not hold the lesson and no chat is asked for the mark.
+Claude Code only. A chat starts with lessons from memb's [Handbook](Memory.md), and the mod in the plugin sees whether they are followed. Restart Claude Code after changing a setting. The switch and the lessons are one: when it is off, the Handbook does not hold them.
 
-A chat starts with one more lesson, from memb's [Handbook](Memory.md): end the description of every shell command with `·`. The mark is of no other use, so its absence says something about the early instructions as a whole. The mod in the plugin looks at each finished reply of the main agent (subagents do not count): one that ran a described shell command and left the mark out in any of them is a strike. With `attention.strikes` of them among the last `attention.window` such replies, memb compacts the chat once it is idle, a message says so, and the lessons are given again, this one among them.
+### What counts as a slip (0.71.0)
 
-It does not compact a chat shorter than `attention.min_tokens`, one that used the mark fewer than five times since its start or last compaction, or one without a person at the prompt (`claude -p`).
+Every lesson memb brings has a hook that proves a slip from a fact, without a model and without guessing from words. It may miss a slip. It never counts one that is not certain.
 
-`memb attention report` sums up the last 30 days: replies with shell commands and strikes by the length of the chat, and the compactions. If long chats leave the mark out no more often than short ones, length is not the problem, and you can switch it off. The numbers are in `logs/attention.jsonl`: time, chat id, model, length, counts; no text.
+| Lesson | A slip | Never a slip |
+|---|---|---|
+| #1000003 Run what may take over two minutes in the background | The command asked for more than 120,000 ms, was not in the background, and ran for more than that | The time in which you were asked for permission; time in which the computer slept; a slow command that asked for no more time |
+| #1000004 Keep long output out of the chat | One command put more than 16,000 characters into the chat | Exactly 16,000; text that Claude Code kept out of the chat itself |
+| #1000002 Write commit messages that a reviewer can check the change against | git shows a commit of more than 20 changed lines with nothing below its first line but signatures, made while the command ran and with its words | A commit of yours at the same moment; a merge; lock files; a repository with fewer than 20 earlier commits, or in which fewer than half of the last 20 give a reason |
+| #1000005 Do not hide whether a test or a build failed | A known test, build or linter (cargo, pytest, unittest, npm, pnpm, yarn, npx, go, make) runs into a command that only shows text and answers the same whatever it reads (`cargo test \| tail`; also `head`, `cat`, `cut`, `sort`, `uniq`, `wc`, `nl`, `tr`, `fold`, `column`), and the command never mentions `pipefail` or `PIPESTATUS` | `grep`, whose own answer can report the failure; output kept in a file; asked for help, a version or a list; the same words in quotes, comments or a here-document; a program memb does not know; a command that is hard to read |
+
+Nothing counts before memb knows that this chat was given the lesson. Subagents do not count. #1000003 is not given where background commands are switched off, nor to a script (`claude -p`, the Agent SDK).
+
+**What you ask for goes first.** Before one is counted, memb looks at everything you wrote in the chat, at `CLAUDE.md` and `AGENTS.md`, and at the memories memb gave this chat. If any of it may have asked for this (words such as "wait", "take your time", "until it is done", "show", "everything", "only the result", or the command itself), nothing is counted for that lesson in this chat. A text in a language other than English or Indonesian may have asked for anything. So may a chat that cannot be read. This misses many slips on purpose. Two gaps are left: a request in words that memb does not know as one, and an instruction that reaches the agent in another way, for example through another plugin. That is why one slip breaks no lesson, and one broken lesson of four compacts no chat.
+
+### Context rot
+
+A lesson with `attention.strikes` slips among the last `attention.window` replies with shell commands is broken. When at least half of the lessons the chat began with are broken at once, rounded up (2 of 4, 3 of 5), the chat has context rot.
+
+memb then compacts the chat once it is idle, a message says so, and the lessons are given again. With `memb config set attention.compact false` it only writes it down. `memb attention report` tells you how often and at what length. Several slips in one reply count once towards a broken lesson. In the Claude app and in VS Code memb compacts with `/compact`, because Claude Code takes nothing else from a plugin there; up to 0.70.0 it only counted there. This was tried in the way the Claude app starts Claude Code, not in VS Code. It never compacts a chat shorter than `attention.min_tokens`, nor a script's.
+
+If long chats slip no more often than short ones, length is not the problem, and you can switch it off. The numbers are in `logs/attention.jsonl`: time, chat id, model, length, counts; no text.
 
 ## Revision history and rollback
 

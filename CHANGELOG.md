@@ -5,6 +5,16 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.71.0 (2026-12-26)
+
+Every lesson that memb brings can be checked, and three new ones keep the chat free and short, and failures in sight.
+
+- **Three new lessons in Claude Code.** memb asks your assistant to run what may take over two minutes in the background, so you can keep talking to it; to put no more than 16,000 characters from one command into the chat, so the chat stays short; and never to run a test or a build into another command that hides its failure: after `cargo test | tail` an agent is told that all is well, whatever the tests said. They are given at the start of a chat, and the lesson about commits now too.
+- **Every lesson memb brings now comes with its proof.** A hook sees from a fact whether it was broken: a time, a size, a commit, a command. It may miss a slip; it does not count one that is not certain, nor one where your own words, in many ways of putting it, may have asked for it. The lesson about commits has a hook now too. `memb attention report` shows the slips for each lesson.
+- **No more dot.** Agents are no longer asked to end shell descriptions with `·`. That lesson only tested the agent and did not help anybody.
+- **A chat has context rot when at least half of the lessons it began with are broken**, rounded up; before, the missing dot alone decided. memb compacts such a chat by itself, as before never one below 100,000 tokens. `memb config set attention.compact false` lets it only count.
+- **This works in the Claude app too.** Up to 0.70.0 memb could only count there: Claude Code calls such a chat "not interactive", like a script, and memb left it alone. VS Code takes the same way, but was not tried. A script (`claude -p`) is still only counted.
+
 ## 0.70.0 (2026-12-25)
 
 The curator works only with memb's tools. memb reads no result out of a model's answer any more.

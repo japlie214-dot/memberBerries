@@ -1020,10 +1020,48 @@ fn all_that_a_hook_adds_arrives_whatever_the_settings_allow() {
         );
         assert!(context.contains("before you do it."), "{what}: {context}");
     }
-    // The Handbook brings its details along, however much else there is.
-    assert!(first.contains("Details: Example: `Show the changed files ·`"));
-    for out in [&next, &late] {
-        assert!(out.contains("Weak: `Update parser.rs`"), "{out}");
+    // The Handbook brings its lessons and their details along, however much else there is.
+    let of_each = [
+        "Weak: `Update parser.rs`",
+        "120000 ms",
+        "16,000 characters",
+        "exit $code",
+    ];
+    for part in of_each {
+        assert!(first.contains(part) && late.contains(part), "{part}");
+        assert!(!next.contains(part), "{part} comes twice");
+    }
+}
+
+#[test]
+fn a_chat_that_cannot_run_commands_in_the_background_is_not_asked_to() {
+    let e = Env::new("background");
+    std::fs::remove_file(e.data.join("config.toml")).unwrap();
+    let start = |session: &str, name: &str, value: &str| {
+        let payload = json!({"session_id": session, "cwd": cwd(&e), "source": "startup"});
+        let env = [("MEMB_SCROLL_CAPTURE", "1"), (name, value)];
+        e.run("cc", "session-start", &payload, &env).0
+    };
+    let (off, by) = (
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
+        "CLAUDE_CODE_ENTRYPOINT",
+    );
+    for (session, name, value, is_asked) in [
+        ("a", off, "1", false),
+        ("b", off, "true", false),
+        ("c", off, "0", true),
+        ("d", by, "sdk-cli", false),
+        ("e", by, "sdk-py", false),
+        ("f", by, "cli", true),
+        ("g", by, "claude-desktop", true),
+    ] {
+        let said = start(session, name, value);
+        assert_eq!(
+            said.contains("#1000003 "),
+            is_asked,
+            "{name}={value}: {said}"
+        );
+        assert!(said.contains("#1000004 "), "{said}");
     }
 }
 
@@ -1040,18 +1078,29 @@ fn the_handbook_opens_a_chat_and_comes_with_its_triggers() {
         let payload = json!({"session_id": "s", "cwd": cwd(&e), "prompt": text});
         e.capture("cc", "prompt-submit", &payload).0
     };
-    let mark =
-        "#1000001 When: Running a shell command. Do: End its description with the character ·";
+    let mark = "#1000004 When: Running a shell command that may print a lot.";
     let commit = "#1000002 When: About to make a git commit.";
     let first = start("cc", "s", "startup");
-    assert!(first.contains(mark) && !first.contains(commit), "{first}");
-    assert!(first.contains("From memb's Handbook") && first.contains("has 1 more lesson"));
+    assert!(first.contains(mark) && first.contains(commit), "{first}");
+    assert!(first.contains("From memb's Handbook") && !first.contains("more lesson"));
+    assert!(
+        first.contains("#1000003 When: ") && first.contains("#1000005 When: "),
+        "{first}"
+    );
+    let loaded = |session: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_memb"))
+            .args(["attention", "loaded", session])
+            .env("MEMB_DATA_DIR", &e.data)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    assert_eq!(loaded("cc_s"), "[1000002,1000003,1000004,1000005]");
+    assert_eq!(loaded("cc_never"), "[]");
     // Never again within the chat, or its absence would say nothing.
     assert_eq!(say("ok"), "");
     assert_eq!(start("cc", "s", "resume"), "");
-    let named = say("Commit it");
-    assert!(named.contains(commit) && !named.contains(mark), "{named}");
-    assert_eq!(say("commit"), "");
+    assert_eq!(say("Commit it"), "");
     assert!(start("cc", "s", "compact").contains(mark));
     // Where no start was reported the first message brings it, once, also when a stretch of the chat
     // is over and other lessons may come again.
@@ -1062,6 +1111,10 @@ fn the_handbook_opens_a_chat_and_comes_with_its_triggers() {
     assert!(hi("cc", "late").contains(mark));
     assert_eq!(hi("cc", "late"), "");
     assert_eq!(hi("codex", "late"), "");
+    // Elsewhere the lesson about commits comes when one is near.
+    let payload = json!({"session_id": "late", "cwd": cwd(&e), "prompt": "Commit it"});
+    let named = e.capture("codex", "prompt-submit", &payload).0;
+    assert!(named.contains(commit) && !named.contains(mark), "{named}");
     // The person's own lessons take no place from it.
     let store = Store::open(&e.data).unwrap();
     let draft =
@@ -1090,6 +1143,17 @@ fn the_handbook_opens_a_chat_and_comes_with_its_triggers() {
         all.contains("Do: One.") && all.contains("Do: Two.") && all.contains(commit),
         "{all}"
     );
+    // The mod reads what a chat was shown, because the person's words go before memb's.
+    let shown = |session: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_memb"))
+            .args(["attention", "shown", session])
+            .env("MEMB_DATA_DIR", &e.data)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert_eq!(shown("cc_own"), "One One. Writing \nTwo Two. Writing \n");
+    assert_eq!(shown("cc_late"), "");
     // The watch works in Claude Code only.
     let codex = start("codex", "x", "startup");
     assert!(

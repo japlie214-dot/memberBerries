@@ -1230,7 +1230,7 @@ fn run_inspect_node(args: &[String]) -> i32 {
                 );
                 0
             }
-            None if id == memb_core::handbook::LONG_CHAT => {
+            None if memb_core::handbook::WATCHED.contains(&id) => {
                 eprintln!("memb: that lesson belongs to the watch over long chats, which is switched off; `memb config set attention.enabled true` brings both back");
                 1
             }
@@ -2034,7 +2034,8 @@ fn from_handbook(
     long_chat: bool,
     most: usize,
 ) -> (String, Vec<(u64, u64)>) {
-    let given = handbook::for_chat(message, seen, long_chat, most);
+    let mut given = handbook::for_chat(message, seen, long_chat, most);
+    given.retain(|n| n.id != memb_core::handbook::NO_WAIT || attention::can_run_in_background());
     let (text, shown) = memb_rag::lesson::list_under(
         memb_rag::lesson::HANDBOOK_HEADING,
         &given.iter().collect::<Vec<_>>(),
@@ -2344,12 +2345,11 @@ fn run_hook(
     let room = memb_rag::lesson::MOST_PER_MESSAGE - named;
     // Beside the person's own, not in what they leave over.
     let most = memb_rag::lesson::MOST_PER_MESSAGE;
-    // The request of the watch is never made twice in one context, however long it is, or its being
-    // forgotten would not show.
+    // The lessons of the watch are never given twice in one context, however long it is, or their
+    // being forgotten would not show. Every chat that is given any of them is given this one.
     let long_chat = cfg.attention.enabled
         && cli == "cc"
-        && !store
-            .with_db(|db| memb_scroll::was_shown(db, &session, memb_core::handbook::LONG_CHAT))?;
+        && !store.with_db(|db| memb_scroll::was_shown(db, &session, memb_core::handbook::SHORT))?;
     let (book, given) = from_handbook(content, &seen, long_chat, most);
     // However short the prompt is: "Deploy" is when a rule of the project counts. Lessons found by
     // meaning come later, so they have their room kept.

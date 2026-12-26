@@ -805,21 +805,23 @@ fn the_handbook_is_there_for_the_owner_beside_a_pocket_of_that_name() {
     );
     assert_eq!(read.out, named.out);
     // The lesson of the watch over long chats comes and goes with the watch.
-    ok(&root, &["inspect", "node", "1000001"]);
+    ok(&root, &["inspect", "node", "1000003"]);
     ok(&root, &["config", "set", "attention.enabled", "false"]);
-    let off = refused(&root, &["inspect", "node", "1000001"]).err;
-    assert!(off.contains("attention.enabled true"), "{off}");
+    for id in ["1000003", "1000004", "1000005"] {
+        let off = refused(&root, &["inspect", "node", id]).err;
+        assert!(off.contains("attention.enabled true"), "{off}");
+    }
     refused(
         &root,
-        &["inspect", "node", "1000001", "--pocket", "Handbook"],
+        &["inspect", "node", "1000003", "--pocket", "Handbook"],
     );
     let small = refused(&root, &["pocket", "show", "handbook"]).err;
     assert!(small.contains("\"Handbook\""), "{small}");
     // The two numbers of the watch are checked together, and the reply says which to change.
-    let window = refused(&root, &["config", "set", "attention.window", "2"]).err;
+    let window = refused(&root, &["config", "set", "attention.window", "1"]).err;
     assert!(window.contains("lower attention.strikes first"), "{window}");
-    ok(&root, &["config", "set", "attention.strikes", "2"]);
-    ok(&root, &["config", "set", "attention.window", "2"]);
+    ok(&root, &["config", "set", "attention.strikes", "1"]);
+    ok(&root, &["config", "set", "attention.window", "1"]);
     // A pocket of one's own with that name is another one, everywhere.
     ok(
         &root,

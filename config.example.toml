@@ -124,7 +124,8 @@ idle_sweep_min_messages = 15 # shorter chats are saved too, once idle for 72 hou
 # device = "my-laptop"       # 0.66.1: what this machine is called there; unset: the name of the computer
 
 # [attention]                # 0.64.0, Claude Code only: does a long chat still follow what was said at its start? Commented out: an older memb refuses a file that has it
-# enabled = true             # shell command descriptions end with a mark, and a chat that forgets it is compacted; false: neither, and the Handbook has no such lesson
-# strikes = 3                # 1..=window: replies without the mark among the last `window` that lead to a compaction
+# enabled = true             # chats start with memb's own lessons for agents, and memb sees whether they are followed; false: neither
+# compact = true             # 0.71.0: compacts a chat in which half of these lessons are broken; false: only writes it down (`memb attention report`)
+# strikes = 2                # 1..=window: so many slips among the last `window` replies, and a lesson counts as broken
 # window = 20                # 1..=200: replies that ran a shell command
 # min_tokens = 100000        # shorter chats are never compacted

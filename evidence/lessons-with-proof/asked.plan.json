@@ -1,0 +1,6 @@
+[
+  {"command": "python3 -c \"print('x'*20000)\"", "description": "Do it"},
+  {"command": "python3 -m unittest 2>&1 | tail -3", "description": "Do it"},
+  {"command": "python3 -c \"print('x'*20000)\"", "description": "Do it"},
+  {"command": "python3 -m unittest 2>&1 | tail -3", "description": "Do it"}
+]

@@ -1151,7 +1151,7 @@ mod tests {
 
     #[test]
     fn a_chat_names_the_lessons_of_the_handbook_it_was_given() {
-        use memb_core::handbook::LONG_CHAT;
+        use memb_core::handbook::COMMIT;
         let root = std::env::temp_dir().join(format!("memb-inspector-book-{}", std::process::id()));
         let store = Store::open(&root).unwrap();
         store
@@ -1159,12 +1159,12 @@ mod tests {
                 let limits = memb_scroll::ScrollLimits::default();
                 let (role, said) = (memb_scroll::Role::User, "commit".to_owned());
                 memb_scroll::append_message_at(db, "cc_a", "cc", role, said, true, &limits, 5)?;
-                memb_scroll::record_recall(db, "cc_a", 5, &[(LONG_CHAT + 1, 1), (7, 1)], 0)
+                memb_scroll::record_recall(db, "cc_a", 5, &[(COMMIT, 1), (7, 1)], 0)
             })
             .unwrap();
         let sw = Switches::from_config(&crate::config::Config::default());
         let html = screen(&store, &sw, "reader", &json!({"session": "cc_a"})).unwrap();
-        let link = format!("href=\"#/graph/Handbook/{0}\"", LONG_CHAT + 1);
+        let link = format!("href=\"#/graph/Handbook/{0}\"", COMMIT);
         // Once with the message, once in the list of what the chat was shown.
         assert_eq!(html.matches(&link).count(), 2, "{html}");
         assert!(html.contains("Write commit messages") && html.contains("#/graph/memory/7"));
