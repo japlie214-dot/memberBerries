@@ -159,11 +159,11 @@ async function compactFor($: EngineInterface, counter: Counter, tokens: number):
       if ('skip' in result) throw new Error(String(result.skip))
       await startOver($, counter)
     } else {
-      // Without a terminal Claude Code refuses that call and takes `/compact`, which answers nothing:
-      // only the compaction itself, seen by its event, tells that it took place.
+      // Without a terminal Claude Code refuses that call and takes `/compact`. That answers
+      // when the compaction has ended (compact.fixture.ts); its event tells whether it took place.
       const before = counter.compactions
-      await $.command.run({ command: 'compact' })
-      if (counter.compactions === before) throw new Error('/compact compacted nothing')
+      const { text } = await $.command.run({ command: 'compact' })
+      if (counter.compactions === before) throw new Error(text ?? '/compact compacted nothing')
     }
     await record($, counter, tokens, 'compacted')
     await $.ui.toast(`memb compacted the chat: ${missed} of the last ${seen} replies with commands did not follow the first instructions`)

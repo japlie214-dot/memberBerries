@@ -1,6 +1,7 @@
 // Run with `claude plugin test packages/cowork`; not part of the package.
 import { expect, test } from 'claude-code/testing'
 
+import { RECORDED } from './compact.fixture'
 import { REPLIES } from './memories.fixture'
 
 const PANE = {
@@ -21,7 +22,7 @@ let panes = [OPEN]
 
 const fresh = () => ({
   settings: { enabled: true, strikes: 3, window: 20, min_tokens: 100_000, mark: '·' },
-  tokens: 300_000, compacted: 0, refuses: false, toasts: [] as string[], entry: 'cli', commands: [] as string[], compact: async () => {}, log: [] as any[], replies: [] as (string | undefined)[][],
+  tokens: 300_000, compacted: 0, refuses: false, toasts: [] as string[], entry: 'cli', commands: [] as string[], compact: async () => {}, notes: [] as string[], log: [] as any[], replies: [] as (string | undefined)[][],
 })
 let watch = fresh()
 
@@ -54,13 +55,14 @@ function engine(on: any, answer: (argv: string[]) => ReturnType<typeof out>) {
     watch.compacted += 1
     return watch.refuses ? { skip: 'no' } : { messages: [{ role: 'user', text: 'summary', toolUses: [], toolResults: [] }] }
   })
-  on('ui.log', () => ({ value: undefined }))
+  on('ui.log', (_: unknown, e: any) => { watch.notes.push(e.text ?? e.message ?? ''); return { value: undefined } })
   on('env.get', (_: unknown, e: any) => ({ value: e.name === 'CLAUDE_CODE_ENTRYPOINT' ? watch.entry : undefined }))
-  // As Claude Code does it: `/compact` compacts by the event, and answers without a word either way.
+  // In the order Claude Code was recorded with: the compaction ends, then the command answers.
   on('command.run', async (_: unknown, e: any) => {
     watch.commands.push(e.command)
-    if (!watch.refuses) await watch.compact()
-    return {}
+    if (watch.refuses) return RECORDED.blocked.answer
+    await watch.compact()
+    return RECORDED.slow.answer
   })
   on('ui.toast', (_: unknown, e: any) => { watch.toasts.push(e.text ?? e.message ?? ''); return { value: undefined } })
 }
@@ -308,6 +310,7 @@ test('a command that compacted nothing is not called a compaction', async ($, on
   await start($, false)
   await turn($, [...times(6, good), ...times(3, bad)])
   expect([watch.compacted, watch.toasts.length, watch.log[watch.log.length - 1].event]).toEqual([0, 0, 'failed'])
+  expect(watch.notes.join()).toContain('Compaction blocked by PreCompact hook')
 })
 
 test('a script that uses Claude Code is counted and never compacted', async ($, on) => {
