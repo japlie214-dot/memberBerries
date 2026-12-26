@@ -1,7 +1,6 @@
 // Run with `claude plugin test packages/cowork`; not part of the package.
 import { expect, test } from 'claude-code/testing'
 
-import { RECORDED } from './compact.fixture'
 import { REPLIES } from './memories.fixture'
 
 const PANE = {
@@ -22,7 +21,7 @@ let panes = [OPEN]
 
 const fresh = () => ({
   settings: { enabled: true, strikes: 3, window: 20, min_tokens: 100_000, mark: '·' },
-  tokens: 300_000, compacted: 0, refuses: false, toasts: [] as string[], entry: 'cli', commands: [] as string[], compact: async () => {}, notes: [] as string[], log: [] as any[], replies: [] as (string | undefined)[][],
+  tokens: 300_000, compacted: 0, refuses: false, toasts: [] as string[], entry: 'cli', commands: [] as string[], answersFirst: false, compact: async () => {}, notes: [] as string[], log: [] as any[], replies: [] as (string | undefined)[][],
 })
 let watch = fresh()
 
@@ -32,6 +31,8 @@ function engine(on: any, answer: (argv: string[]) => ReturnType<typeof out>) {
   on('command.register', () => ({ value: { command: 'memb-nodes' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/p' } }))
+  // Only the longest wait for a compaction sleeps: it is over at once, or never when one is still to come.
+  on('clock.sleep', () => (watch.answersFirst ? new Promise(() => {}) : { value: undefined }))
   on('clock.now', () => ({ value: 5000 }))
   on('session.id', () => ({ value: 'abc' }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
@@ -57,12 +58,13 @@ function engine(on: any, answer: (argv: string[]) => ReturnType<typeof out>) {
   })
   on('ui.log', (_: unknown, e: any) => { watch.notes.push(e.text ?? e.message ?? ''); return { value: undefined } })
   on('env.get', (_: unknown, e: any) => ({ value: e.name === 'CLAUDE_CODE_ENTRYPOINT' ? watch.entry : undefined }))
-  // In the order Claude Code was recorded with: the compaction ends, then the command answers.
+  // evidence/compact-in-the-app holds what Claude Code did. memb must not depend on the order, so both are tried.
   on('command.run', async (_: unknown, e: any) => {
     watch.commands.push(e.command)
-    if (watch.refuses) return RECORDED.blocked.answer
-    await watch.compact()
-    return RECORDED.slow.answer
+    if (watch.refuses) return { text: 'Compaction blocked by PreCompact hook: not now' }
+    if (watch.answersFirst) void settle().then(watch.compact)
+    else await watch.compact()
+    return {}
   })
   on('ui.toast', (_: unknown, e: any) => { watch.toasts.push(e.text ?? e.message ?? ''); return { value: undefined } })
 }
@@ -302,6 +304,16 @@ for (const entry of ['claude-desktop', 'claude-vscode']) {
     expect(watch.toasts[0]).toContain('3 of the last 9')
   })
 }
+
+test('a compaction that ends after the command has answered counts too', async ($, on) => {
+  engine(on, () => out('{"memories":[]}'))
+  watch.entry = 'claude-desktop'
+  watch.answersFirst = true
+  await start($, false)
+  await turn($, [...times(6, good), ...times(3, bad)])
+  expect(await until(async () => watch.toasts.length > 0)).toBeTruthy()
+  expect([watch.compacted, watch.toasts.length, watch.log[watch.log.length - 1].event]).toEqual([1, 1, 'compacted'])
+})
 
 test('a command that compacted nothing is not called a compaction', async ($, on) => {
   engine(on, () => out('{"memories":[]}'))

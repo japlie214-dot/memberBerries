@@ -24,6 +24,8 @@ const USES: Record<string, Use> = {
 // Far more different memories than a chat uses; the oldest go first.
 const MOST = 2000
 const SHELLS = ['Bash', 'PowerShell']
+// A real one takes about half a minute.
+const LONGEST_COMPACTION_MS = 10 * 60_000
 // Where a person reads along although Claude Code has no terminal: its app and its editors.
 const APPS = ['claude-desktop', 'claude-desktop-3p', 'claude-vscode']
 
@@ -159,15 +161,20 @@ async function compactFor($: EngineInterface, counter: Counter, tokens: number):
       if ('skip' in result) throw new Error(String(result.skip))
       await startOver($, counter)
     } else {
-      // Without a terminal Claude Code refuses that call and takes `/compact`. That answers
-      // when the compaction has ended (compact.fixture.ts); its event tells whether it took place.
-      const before = counter.compactions
+      // Without a terminal Claude Code refuses that call and takes `/compact`. Only the compaction
+      // itself tells how it ended, before or after the command answers; the answer has at most the reason.
+      let end: boolean | null = null
+      const ended = new Promise<boolean>(resolve => {
+        counter.heard = tookPlace => resolve((end = tookPlace))
+      })
       const { text } = await $.command.run({ command: 'compact' })
-      if (counter.compactions === before) throw new Error(text ?? '/compact compacted nothing')
+      const tookPlace = end ?? (await Promise.race([ended, $.clock.sleep(LONGEST_COMPACTION_MS).then(() => false)]))
+      if (!tookPlace) throw new Error(text ?? '/compact compacted nothing')
     }
     await record($, counter, tokens, 'compacted')
     await $.ui.toast(`memb compacted the chat: ${missed} of the last ${seen} replies with commands did not follow the first instructions`)
   } catch (error) {
+    counter.heard = null
     $.ui.log(`compaction refused: ${error instanceof Error ? error.message : String(error)}`)
     await record($, counter, tokens, 'failed')
   }
@@ -215,9 +222,11 @@ export const register: Register = on => {
   // Also when the person or Claude Code itself compacts.
   on('session.compact', async ($, e, next) => {
     const result = await next(e)
-    if (counter && !('skip' in result) && !e.agentId && e.trigger !== 'precompute') {
-      counter.compactions += 1
-      await startOver($, counter)
+    if (counter && !e.agentId && e.trigger !== 'precompute') {
+      const tookPlace = !('skip' in result)
+      if (tookPlace) await startOver($, counter)
+      counter.heard?.(tookPlace)
+      counter.heard = null
     }
     return result
   })

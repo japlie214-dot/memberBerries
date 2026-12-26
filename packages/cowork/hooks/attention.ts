@@ -16,8 +16,8 @@ export class Counter {
   /** The length at which a compaction became due. */
   due: number | null = null
 
-  /** Compactions of this chat, whoever asked for them. */
-  compactions = 0
+  /** Hears how the next compaction ends, whoever asked for it: true when it took place. */
+  heard: ((tookPlace: boolean) => void) | null = null
 
   constructor(readonly settings: Settings, readonly canCompact: boolean, readonly hasTerminal: boolean) {}
 
