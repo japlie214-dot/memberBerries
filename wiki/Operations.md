@@ -282,7 +282,7 @@ Claude Code only; on by default since 0.65.0. Restart Claude Code after changing
 
 A chat starts with one more lesson, from memb's [Handbook](Memory.md): end the description of every shell command with `·`. The mark is of no other use, so its absence says something about the early instructions as a whole. The mod in the plugin looks at each finished reply of the main agent (subagents do not count): one that ran a described shell command and left the mark out in any of them is a strike. With `attention.strikes` of them among the last `attention.window` such replies, memb compacts the chat once it is idle, a message says so, and the lessons are given again, this one among them.
 
-It does not compact a chat shorter than `attention.min_tokens`, one that used the mark fewer than five times since its start or last compaction, or one without a person at the prompt (`claude -p`).
+It does not compact a chat shorter than `attention.min_tokens`, one that used the mark fewer than five times since its start or last compaction, or one that a script runs (`claude -p`, the Agent SDK): that is counted only. In the Claude app and in VS Code memb compacts with `/compact`, because Claude Code takes nothing else from a plugin there; up to 0.70.0 it only counted there and never compacted.
 
 `memb attention report` sums up the last 30 days: replies with shell commands and strikes by the length of the chat, and the compactions. If long chats leave the mark out no more often than short ones, length is not the problem, and you can switch it off. The numbers are in `logs/attention.jsonl`: time, chat id, model, length, counts; no text.
 

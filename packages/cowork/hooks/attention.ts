@@ -16,7 +16,10 @@ export class Counter {
   /** The length at which a compaction became due. */
   due: number | null = null
 
-  constructor(readonly settings: Settings, readonly canCompact: boolean) {}
+  /** Compactions of this chat, whoever asked for them. */
+  compactions = 0
+
+  constructor(readonly settings: Settings, readonly canCompact: boolean, readonly hasTerminal: boolean) {}
 
   /** One finished reply, by the descriptions of its shell commands; several are still one reply. */
   reply(descriptions: unknown[]): void {

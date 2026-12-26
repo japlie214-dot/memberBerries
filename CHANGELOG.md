@@ -5,6 +5,10 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## Unreleased
+
+- **memb compacts a chat in the Claude app and in VS Code too.** Up to 0.70.0 the watch over long chats only counted there: Claude Code calls such a chat "not interactive", like a script, and memb left it alone. A script (`claude -p`) is still only counted.
+
 ## 0.70.0 (2026-12-25)
 
 The curator works only with memb's tools. memb reads no result out of a model's answer any more.

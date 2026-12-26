@@ -21,7 +21,7 @@ let panes = [OPEN]
 
 const fresh = () => ({
   settings: { enabled: true, strikes: 3, window: 20, min_tokens: 100_000, mark: '·' },
-  tokens: 300_000, compacted: 0, refuses: false, toasts: [] as string[], log: [] as any[], replies: [] as (string | undefined)[][],
+  tokens: 300_000, compacted: 0, refuses: false, toasts: [] as string[], entry: 'cli', commands: [] as string[], compact: async () => {}, log: [] as any[], replies: [] as (string | undefined)[][],
 })
 let watch = fresh()
 
@@ -54,6 +54,14 @@ function engine(on: any, answer: (argv: string[]) => ReturnType<typeof out>) {
     watch.compacted += 1
     return watch.refuses ? { skip: 'no' } : { messages: [{ role: 'user', text: 'summary', toolUses: [], toolResults: [] }] }
   })
+  on('ui.log', () => ({ value: undefined }))
+  on('env.get', (_: unknown, e: any) => ({ value: e.name === 'CLAUDE_CODE_ENTRYPOINT' ? watch.entry : undefined }))
+  // As Claude Code does it: `/compact` compacts by the event, and answers without a word either way.
+  on('command.run', async (_: unknown, e: any) => {
+    watch.commands.push(e.command)
+    if (!watch.refuses) await watch.compact()
+    return {}
+  })
   on('ui.toast', (_: unknown, e: any) => { watch.toasts.push(e.text ?? e.message ?? ''); return { value: undefined } })
 }
 
@@ -66,7 +74,10 @@ async function until(find: () => Promise<unknown>) {
   return null
 }
 
-const start = ($: any, isInteractive = true) => $.session.start({ cwd: '/', surface: 'terminal', isInteractive })
+const start = ($: any, isInteractive = true) => {
+  watch.compact = () => $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'all of it', toolUses: [], toolResults: [] }] })
+  return $.session.start({ cwd: '/', surface: 'terminal', isInteractive })
+}
 
 test('memories are grouped by type and unfold, titles about the project stay apart', async ($, on) => {
   const asked: string[][] = []
@@ -274,4 +285,35 @@ test('a scripted chat is counted and never compacted', async ($, on) => {
   await start($, false)
   await turn($, [...times(6, good), ...times(9, bad)])
   expect([watch.compacted, watch.log[0].missed]).toEqual([0, 9])
+})
+
+// The app and the editors run Claude Code without a terminal: it says that nobody is at the prompt, and
+// refuses the direct way.
+for (const entry of ['claude-desktop', 'claude-vscode']) {
+  test(`a chat in ${entry} is compacted by the command`, async ($, on) => {
+    engine(on, () => out('{"memories":[]}'))
+    watch.entry = entry
+    await start($, false)
+    await turn($, [...times(6, good), ...times(3, bad)])
+    expect([watch.commands, watch.compacted]).toEqual([['compact'], 1])
+    expect(watch.log[watch.log.length - 1].event).toBe('compacted')
+    expect(watch.toasts[0]).toContain('3 of the last 9')
+  })
+}
+
+test('a command that compacted nothing is not called a compaction', async ($, on) => {
+  engine(on, () => out('{"memories":[]}'))
+  watch.entry = 'claude-desktop'
+  watch.refuses = true
+  await start($, false)
+  await turn($, [...times(6, good), ...times(3, bad)])
+  expect([watch.compacted, watch.toasts.length, watch.log[watch.log.length - 1].event]).toEqual([0, 0, 'failed'])
+})
+
+test('a script that uses Claude Code is counted and never compacted', async ($, on) => {
+  engine(on, () => out('{"memories":[]}'))
+  watch.entry = 'sdk-cli'
+  await start($, false)
+  await turn($, [...times(6, good), ...times(9, bad)])
+  expect([watch.commands, watch.compacted, watch.log[0].missed]).toEqual([[], 0, 9])
 })

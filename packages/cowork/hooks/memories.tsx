@@ -24,6 +24,8 @@ const USES: Record<string, Use> = {
 // Far more different memories than a chat uses; the oldest go first.
 const MOST = 2000
 const SHELLS = ['Bash', 'PowerShell']
+// Where a person reads along although Claude Code has no terminal: its app and its editors.
+const APPS = ['claude-desktop', 'claude-desktop-3p', 'claude-vscode']
 
 type Row = {
   id: number; form: string; title: string; desc: string; active: boolean
@@ -152,9 +154,17 @@ async function compactFor($: EngineInterface, counter: Counter, tokens: number):
   const { seen, missed } = counter.last()
   counter.due = null
   try {
-    const result = await $.session.compact()
-    if ('skip' in result) throw new Error(String(result.skip))
-    await startOver($, counter)
+    if (counter.hasTerminal) {
+      const result = await $.session.compact()
+      if ('skip' in result) throw new Error(String(result.skip))
+      await startOver($, counter)
+    } else {
+      // Without a terminal Claude Code refuses that call and takes `/compact`, which answers nothing:
+      // only the compaction itself, seen by its event, tells that it took place.
+      const before = counter.compactions
+      await $.command.run({ command: 'compact' })
+      if (counter.compactions === before) throw new Error('/compact compacted nothing')
+    }
     await record($, counter, tokens, 'compacted')
     await $.ui.toast(`memb compacted the chat: ${missed} of the last ${seen} replies with commands did not follow the first instructions`)
   } catch (error) {
@@ -171,8 +181,9 @@ export const register: Register = on => {
     await $.command.register({ name: PANE, description: 'Show the memories used in this chat in a pane' })
     try {
       const settings = JSON.parse(await askMemb($, ['settings'])) as Settings
-      // Without a person at the prompt Claude Code compacts only by itself: then memb only counts.
-      counter = settings.enabled ? new Counter(settings, e.isInteractive) : null
+      // Claude Code calls the app "not interactive", like a script (`claude -p`). A script is only counted.
+      const isApp = APPS.includes((await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? '')
+      counter = settings.enabled ? new Counter(settings, e.isInteractive || isApp, e.isInteractive) : null
     } catch {
       counter = null
     }
@@ -205,6 +216,7 @@ export const register: Register = on => {
   on('session.compact', async ($, e, next) => {
     const result = await next(e)
     if (counter && !('skip' in result) && !e.agentId && e.trigger !== 'precompute') {
+      counter.compactions += 1
       await startOver($, counter)
     }
     return result
