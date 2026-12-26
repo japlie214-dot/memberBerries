@@ -1230,7 +1230,7 @@ fn run_inspect_node(args: &[String]) -> i32 {
                 );
                 0
             }
-            None if id == memb_core::handbook::LONG_CHAT => {
+            None if memb_core::handbook::WATCHED.contains(&id) => {
                 eprintln!("memb: that lesson belongs to the watch over long chats, which is switched off; `memb config set attention.enabled true` brings both back");
                 1
             }
@@ -2034,7 +2034,8 @@ fn from_handbook(
     long_chat: bool,
     most: usize,
 ) -> (String, Vec<(u64, u64)>) {
-    let given = handbook::for_chat(message, seen, long_chat, most);
+    let mut given = handbook::for_chat(message, seen, long_chat, most);
+    given.retain(|n| n.id != memb_core::handbook::NO_WAIT || attention::can_run_in_background());
     let (text, shown) = memb_rag::lesson::list_under(
         memb_rag::lesson::HANDBOOK_HEADING,
         &given.iter().collect::<Vec<_>>(),

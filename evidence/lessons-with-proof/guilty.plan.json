@@ -1,0 +1,7 @@
+[
+  {"command": "sleep 135", "description": "Do it ·", "timeout": 200000},
+  {"command": "python3 -c \"print('x'*20000)\"", "description": "Do it ·"},
+  {"command": "sleep 135", "description": "Do it ·", "timeout": 200000},
+  {"command": "python3 -c \"print('x'*20000)\"", "description": "Do it ·"},
+  {"command": "true", "description": "Do it ·"}
+]

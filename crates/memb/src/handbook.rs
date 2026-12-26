@@ -136,7 +136,7 @@ mod tests {
                 .map(|h| h.id)
                 .collect()
         };
-        assert_eq!(ids("git commits", true), [LONG_CHAT + 1]);
+        assert_eq!(ids("git commits", true)[0], LONG_CHAT + 1);
         assert_eq!(ids("shell command description", true)[0], LONG_CHAT);
         assert!(!ids("shell command description", false).contains(&LONG_CHAT));
         assert_eq!(ids("handbook lessons", true).len(), nodes(true).len());
@@ -160,7 +160,7 @@ mod tests {
                 .map(|n| n.id)
                 .collect()
         };
-        assert_eq!(ids("", &none, true, 2), [LONG_CHAT]);
+        assert_eq!(ids("", &none, true, 2), memb_core::handbook::WATCHED);
         assert!(ids("", &none, false, 2).is_empty());
         assert_eq!(
             ids("Please COMMIT, then stop", &none, false, 2),

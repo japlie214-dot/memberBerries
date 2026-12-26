@@ -1112,7 +1112,7 @@ fn the_handbook_is_read_like_a_pocket_and_changed_by_nobody() {
         (&row["id"], &row["mode"], &row["built_in"]),
         (&json!("Handbook"), &json!("read-only"), &json!(true))
     );
-    assert_eq!(row["by_form"], json!({"lesson": 2}));
+    assert_eq!(row["by_form"], json!({"lesson": 4}));
     // Every key the row of the Memory Pocket has.
     for key in all["pockets"][0].as_object().unwrap().keys() {
         assert!(row.get(key).is_some(), "{key} is missing: {row}");

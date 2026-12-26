@@ -166,7 +166,8 @@ mod tests {
         assert_eq!(shown.len(), book.len());
         assert!(text.len() < 4000, "{}", text.len());
         for n in book.values() {
-            let details = memb_core::details(n).expect("each has details");
+            assert!(text.contains(&n.desc), "#{}", n.id);
+            let details = memb_core::details(n).unwrap_or_default();
             assert!(text.contains(details), "#{}", n.id);
         }
         let long = "x".repeat(memb_core::MAX_LESSON_FIELD_BYTES);

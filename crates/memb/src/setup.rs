@@ -353,6 +353,9 @@ const KEYS: &[(&str, Getter)] = &[
     ("attention.enabled", |c: &Config| {
         c.attention.enabled.to_string()
     }),
+    ("attention.compact", |c: &Config| {
+        c.attention.compact.to_string()
+    }),
     ("attention.strikes", |c: &Config| {
         c.attention.strikes.to_string()
     }),
@@ -603,6 +606,9 @@ fn newer_table(key: &str) -> Option<(&'static str, &'static str)> {
 fn older_memb(key: &str) -> String {
     if canonical_key(key) == "backup.device" {
         return "A memb from before 0.66.1 refuses a config.toml that names backup.device; `memb config unset backup.device` before you go back to one.".into();
+    }
+    if canonical_key(key) == "attention.compact" {
+        return "A memb from before 0.71.0 refuses a config.toml that names attention.compact; `memb config unset attention.compact` before you go back to one.".into();
     }
     match newer_table(key) {
         None | Some(("pockets", _)) => OLDER_MEMB_CONFIG.to_owned(),
@@ -1521,7 +1527,7 @@ fn first_run_with(r: &Resolved, timing: &LockTiming) -> Option<String> {
     }
     lines.push("  - session capture is ON: the host hooks record your conversations in this folder (off: `memb config set scroll.capture false`; per session: MEMB_NO_MEMORY=1)".into());
     lines.push("  - daily curation is ON when agy, opencode, claude or a configured program is found: it reads the conversation text with its model and proposes nodes, and every proposal waits for your approval (off: `memb config set curator.daemon_enabled false`)".into());
-    lines.push("  - in Claude Code a long chat that no longer follows what was said at its start is compacted by itself, never one below 100,000 tokens; shell command descriptions end with a middle dot (·) for it (off: `memb config set attention.enabled false`)".into());
+    lines.push("  - in Claude Code memb watches whether a long chat still follows the lessons of its start; shell command descriptions end with a middle dot (·) for it (what it saw: `memb attention report`; off: `memb config set attention.enabled false`). It compacts a chat for it only when you say so: `memb config set attention.compact true`".into());
     lines.push("  - the daemon downloads the model for searching by meaning (207 MB) when it starts, loads it and keeps it loaded, about 290 MB of memory (to load it only when a search needs it: `memb config set embeddings.keep_loaded false`; no download: `memb config set embeddings.auto_download false`)".into());
     match ensure_task(true) {
         Ok(result) => lines.push(format!("  - daemon task: {result}")),
@@ -2998,6 +3004,7 @@ mod tests {
             let said = older_memb(key);
             assert!(said.contains(table) && said.contains(since), "{said}");
         }
+        assert!(older_memb("attention.compact").contains("0.71.0"));
         assert_eq!(older_memb("pockets.enabled"), OLDER_MEMB_CONFIG);
         assert!(newer_table("curator.auto_apply").is_none());
     }

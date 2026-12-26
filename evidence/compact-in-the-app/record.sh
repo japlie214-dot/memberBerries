@@ -28,6 +28,7 @@ if sys.argv[2]:
 (hooks / "hooks.json").write_text(json.dumps(config))
 P
 rm "$work/plugin/.mcp.json"
+printf '[attention]\ncompact = true\nstrikes = 3\n' > "$work/data/config.toml"
 python3 "$here/pretend-model.py" "$port" "$seconds" & model=$!
 trap 'kill $model' EXIT
 sleep 1; cd "$work/project"

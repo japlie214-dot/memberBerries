@@ -7,6 +7,9 @@ adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the 
 
 ## Unreleased
 
+- **Two new lessons for every agent.** What may take over two minutes runs in the background, so you can keep talking to your assistant while it works. And one command never puts more than 16,000 characters into the chat, so the chat stays short. Both are given at the start in Claude Code.
+- **Every lesson memb brings now comes with its proof.** A hook sees from a fact whether it was broken: a character, a time, a size, a commit. It may miss a slip; it does not count one that is not certain. The lesson about commits has a hook now too. `memb attention report` shows the slips for each lesson.
+- **A chat has context rot when at least half of the lessons it began with are broken**, rounded up; before, the missing dot alone decided. memb only writes it down at first. `memb config set attention.compact true` lets it compact such a chat. If you relied on the compaction of 0.64.0 in a terminal, set this.
 - **memb compacts a chat in the Claude app and in VS Code too.** Up to 0.70.0 the watch over long chats only counted there: Claude Code calls such a chat "not interactive", like a script, and memb left it alone. A script (`claude -p`) is still only counted.
 
 ## 0.70.0 (2026-12-25)

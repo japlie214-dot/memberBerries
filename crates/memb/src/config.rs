@@ -35,7 +35,9 @@ pub struct Attention {
     /// On by default since 0.65.0. It is also the switch of the Handbook's lesson: without the watch
     /// no chat is asked for the mark.
     pub enabled: bool,
-    /// So many replies without the mark among the last `window` lead to a compaction.
+    /// Whether memb compacts a chat with context rot, or only writes down that it would have.
+    pub compact: bool,
+    /// So many slips among the last `window` replies, and a lesson counts as broken.
     pub strikes: u32,
     pub window: u32,
     /// Shorter chats are never compacted: their length cannot be the reason.
@@ -46,7 +48,8 @@ impl Default for Attention {
     fn default() -> Self {
         Self {
             enabled: true,
-            strikes: 3,
+            compact: false,
+            strikes: 2,
             window: 20,
             min_tokens: 100_000,
         }

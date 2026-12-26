@@ -1,6 +1,7 @@
 // Run with `claude plugin test packages/cowork`; not part of the package.
 import { expect, test } from 'claude-code/testing'
 
+import { Counter } from './attention'
 import { REPLIES } from './memories.fixture'
 
 const PANE = {
@@ -20,10 +21,18 @@ const OPEN = { id: 'memb-nodes', title: 'Memories', isShown: true, isFocused: fa
 let panes = [OPEN]
 
 const fresh = () => ({
-  settings: { enabled: true, strikes: 3, window: 20, min_tokens: 100_000, mark: '·' },
+  settings: {
+    enabled: true, compact: true, strikes: 3, window: 20, min_tokens: 100_000, mark: '·', most_output: 16_000, longest_wait_ms: 120_000,
+    lessons: { mark: 1000001, wait: 1000003, output: 1000004, commit: 1000002 },
+  },
+  // What memb answers: the lessons this chat was given, and whether a commit had no reason.
+  given: [1000001] as number[], isCommitBare: false, asked: [] as string[],
+  // What a command does: seconds awake while it runs, what it prints, whether the computer sleeps meanwhile.
+  now: 5000, stopReason: 'tool_use', runs: 0, prints: '', sleeps: 0, input: {} as Record<string, unknown>,
   tokens: 300_000, compacted: 0, refuses: false, toasts: [] as string[], entry: 'cli', commands: [] as string[], answersFirst: false, compact: async () => {}, notes: [] as string[], log: [] as any[], replies: [] as (string | undefined)[][],
 })
 let watch = fresh()
+let stepOver = () => {}
 
 function engine(on: any, answer: (argv: string[]) => ReturnType<typeof out>) {
   panes = [OPEN]
@@ -31,9 +40,26 @@ function engine(on: any, answer: (argv: string[]) => ReturnType<typeof out>) {
   on('command.register', () => ({ value: { command: 'memb-nodes' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/p' } }))
-  // Only the longest wait for a compaction sleeps: it is over at once, or never when one is still to come.
-  on('clock.sleep', () => (watch.answersFirst ? new Promise(() => {}) : { value: undefined }))
-  on('clock.now', () => ({ value: 5000 }))
+  // A step of a running command ends when the command has run that long. The longest wait for a compaction is
+  // over at once, or never when one is still to come.
+  on('clock.sleep', async (_: unknown, e: any) => {
+    if (e.ms === 10_000) await new Promise<void>(done => { stepOver = done })
+    else if (watch.answersFirst) await new Promise(() => {})
+    return { value: undefined }
+  })
+  on('clock.now', () => ({ value: watch.now }))
+  on('session.cwd', () => ({ value: '/project' }))
+  on('tool.run', { tool: 'Bash' }, async () => {
+    for (let awake = 10; awake <= watch.runs; awake += 10) {
+      watch.now += 10_000
+      await settle()
+      stepOver()
+    }
+    // The clock on the wall goes on while the computer sleeps, the steps do not.
+    watch.now += watch.sleeps * 1000
+    await settle()
+    return { result: {}, text: watch.prints }
+  })
   on('session.id', () => ({ value: 'abc' }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId }))
@@ -43,11 +69,13 @@ function engine(on: any, answer: (argv: string[]) => ReturnType<typeof out>) {
   on('process.run', (_: unknown, e: any) => {
     if (e.argv[1] !== 'attention') return answer(e.argv)
     if (e.argv[2] === 'record') watch.log.push(JSON.parse(e.argv[3]))
-    return out(e.argv[2] === 'settings' ? JSON.stringify(watch.settings) : '')
+    if (e.argv[2] === 'commit') watch.asked.push(e.argv[3])
+    const answers: Record<string, unknown> = { settings: watch.settings, loaded: watch.given, commit: watch.isCommitBare }
+    return out(e.argv[2] in answers ? JSON.stringify(answers[e.argv[2]]) : '')
   })
   on('turn.step', async function* (_: unknown, e: any) {
     const toolUses = (watch.replies.shift() ?? []).map((description, i) => ({ id: `u${i}`, name: 'Bash', input: { command: 'ls', description } }))
-    return { turnId: e.turnId, index: e.index, answer: '', toolUses, stopReason: 'tool_use' }
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses, stopReason: watch.stopReason }
   })
   on('turn.complete', () => ({ text: '' }))
   on('session.state', (_: unknown, e: any) => ({ status: e.status }))
@@ -207,12 +235,13 @@ test('an answer that cannot be read says why', async ($, on) => {
 const settle = () => until(async () => false)
 
 /** One turn: each entry is a reply, by the descriptions of its commands. */
-async function turn($: any, replies: (string | undefined)[][], agentId?: string) {
+async function turn($: any, replies: (string | undefined)[][], agentId?: string, said = '') {
   const who = agentId ? { agentId } : {}
-  watch.replies = replies
-  await $.turn.start({ turnId: 't', text: '', ...who })
+  watch.replies = [...replies]
+  await $.turn.start({ turnId: 't', text: said, ...who })
   for (const index of [...replies.keys()]) {
     for await (const _ of $.turn.step({ turnId: 't', index, model: 'claude-x', messageCount: 1, ...who })) void _
+    for (const description of replies[index]) await $.tool.run({ tool: 'Bash', command: 'ls', description, ...watch.input, ...who })
   }
   await $.turn.complete({ turnId: 't', reason: 'answer', answer: '', durationMs: 1, ...who })
   await $.session.state({ status: 'idle' })
@@ -230,7 +259,7 @@ test('three strikes among the last replies compact the chat once', async ($, on)
   expect(watch.compacted).toBe(0)
   await turn($, [bad])
   expect(watch.compacted).toBe(1)
-  expect(watch.toasts[0]).toContain('3 of the last 10')
+  expect(watch.toasts[0]).toContain('1 of the 1 lessons')
   expect(watch.log.map(l => [l.replies, l.missed, l.event])).toEqual([[6, 0, undefined], [3, 2, undefined], [1, 1, undefined], [0, 0, 'compacted']])
   // It starts again: three more alone are not enough before the mark was taken up again.
   await turn($, times(3, bad))
@@ -301,7 +330,7 @@ for (const entry of ['claude-desktop', 'claude-vscode']) {
     await turn($, [...times(6, good), ...times(3, bad)])
     expect([watch.commands, watch.compacted]).toEqual([['compact'], 1])
     expect(watch.log[watch.log.length - 1].event).toBe('compacted')
-    expect(watch.toasts[0]).toContain('3 of the last 9')
+    expect(watch.toasts[0]).toContain('1 of the 1 lessons')
   })
 }
 
@@ -331,4 +360,139 @@ test('a script that uses Claude Code is counted and never compacted', async ($, 
   await start($, false)
   await turn($, [...times(6, good), ...times(9, bad)])
   expect([watch.commands, watch.compacted, watch.log[0].missed]).toEqual([[], 0, 9])
+})
+
+const ALL = [1000001, 1000003, 1000004]
+const slipsOf = (lesson: number) => watch.log.reduce((sum, l) => sum + (l.slips?.[lesson] ?? 0), 0)
+/** One command after another, each with what it was asked, how it ran and what it printed. */
+async function commands($: any, n: number, how: Partial<typeof watch>) {
+  Object.assign(watch, how)
+  await turn($, times(n, good))
+}
+
+test('a command that was given over two minutes and took them is a slip', async ($, on) => {
+  engine(on, () => out('{"memories":[]}'))
+  watch.given = ALL
+  await start($)
+  await commands($, 1, { input: { timeout: 600_000 }, runs: 130 })
+  expect(slipsOf(1000003)).toBe(1)
+})
+
+test('nobody is blamed for a wait that was none', async ($, on) => {
+  engine(on, () => out('{"memories":[]}'))
+  watch.given = ALL
+  await start($)
+  const long = { timeout: 600_000 }
+  // Quick after all; two minutes at most; no longer time asked for; asked for exactly the limit.
+  await commands($, 1, { input: long, runs: 60 })
+  await commands($, 1, { input: long, runs: 120 })
+  await commands($, 1, { input: {}, runs: 300 })
+  await commands($, 1, { input: { timeout: 120_000 }, runs: 300 })
+  await commands($, 1, { input: { ...long, run_in_background: true }, runs: 300 })
+  // The computer slept for an hour while a short command ran.
+  await commands($, 1, { input: long, runs: 30, sleeps: 3600 })
+  // A subagent was never given the lesson.
+  Object.assign(watch, { input: long, runs: 300, sleeps: 0 })
+  await turn($, [good], 'agent-1')
+  // What was seen is written with the next turn of the chat itself.
+  await commands($, 1, { input: {}, runs: 0 })
+  expect(slipsOf(1000003)).toBe(0)
+})
+
+test('over 16,000 characters is a slip, counted as a person counts them', async ($, on) => {
+  engine(on, () => out('{"memories":[]}'))
+  watch.given = ALL
+  await start($)
+  await commands($, 1, { prints: 'x'.repeat(16_000) })
+  // Each of these is one character and two units of a string.
+  await commands($, 1, { prints: '\u{1F347}'.repeat(16_000) })
+  expect(slipsOf(1000004)).toBe(0)
+  await commands($, 1, { prints: 'x'.repeat(16_001) })
+  expect(slipsOf(1000004)).toBe(1)
+})
+
+test('a chat that was never given a lesson, or cannot tell, breaks none', async ($, on) => {
+  engine(on, () => out('{"memories":[]}'))
+  watch.given = []
+  await start($)
+  await commands($, 5, { input: { timeout: 600_000 }, runs: 300, prints: 'x'.repeat(20_000) })
+  await turn($, times(9, bad))
+  watch.given = 'unknown' as any
+  await turn($, times(9, bad))
+  expect(watch.log.every(l => l.slips === undefined)).toBeTruthy()
+  expect(watch.compacted).toBe(0)
+})
+
+test('a dot that looks like the mark, a cut reply and the person\'s own word about it are no slips', async ($, on) => {
+  engine(on, () => out('{"memories":[]}'))
+  watch.given = ALL
+  await start($)
+  await turn($, times(6, good))
+  await turn($, [['List files •'], ['List files ·.'], ['List files ⋅']])
+  watch.stopReason = 'max_tokens'
+  await turn($, times(3, bad))
+  watch.stopReason = 'tool_use'
+  expect(slipsOf(1000001)).toBe(0)
+  await turn($, [bad])
+  expect(slipsOf(1000001)).toBe(1)
+  await turn($, times(5, bad), undefined, 'please stop writing · after everything')
+  expect(slipsOf(1000001)).toBe(1)
+})
+
+test('a commit is judged by git, only after its lesson was given, and is no sign of context rot', async ($, on) => {
+  engine(on, () => out('{"memories":[]}'))
+  watch.isCommitBare = true
+  watch.given = ALL
+  await start($)
+  await commands($, 4, { input: { command: 'git commit -m "Big change"' } })
+  expect([watch.asked.length, slipsOf(1000002)]).toEqual([0, 0])
+  watch.given = [...ALL, 1000002]
+  await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'all of it', toolUses: [], toolResults: [] }] })
+  const before = watch.compacted
+  // One of the three is broken; the commits must not make it two.
+  await commands($, 3, { input: {}, prints: 'x'.repeat(20_000) })
+  watch.prints = ''
+  await commands($, 4, { input: { command: 'git commit -m "Big change"' } })
+  expect([watch.asked.length, slipsOf(1000002), watch.compacted]).toEqual([4, 4, before])
+  expect(JSON.parse(watch.asked[0])).toEqual({ cwd: '/project', command: 'git commit -m "Big change"', since_ms: watch.now })
+  await commands($, 1, { input: { command: 'git status' } })
+  watch.isCommitBare = false
+  await commands($, 1, { input: { command: 'git commit -m "Small"' } })
+  expect([watch.asked.length, slipsOf(1000002)]).toEqual([5, 4])
+})
+
+test('half of the lessons, rounded up, is context rot', () => {
+  for (const [given, needed] of [[1, 1], [2, 1], [3, 2], [4, 2], [5, 3], [6, 3], [7, 4]]) {
+    const counter = new Counter({ ...fresh().settings, compact: false }, true, true)
+    // Ids of their own: the rule must hold for lessons that do not exist yet.
+    counter.loaded = Array.from({ length: given }, (_, i) => 2_000_000 + i)
+    const slip = (lesson: number) => { for (let i = 0; i < 3; i++) counter.slip(2_000_000 + lesson) }
+    for (let i = 0; i < needed - 1; i++) slip(i)
+    expect(counter.judge(300_000)).toBe(false)
+    slip(needed - 1)
+    expect(counter.judge(99_999)).toBe(false)
+    expect(counter.judge(300_000)).toBe(true)
+    expect(counter.judge(300_000)).toBe(false)
+  }
+})
+
+test('one broken lesson of three never compacts, two do', async ($, on) => {
+  engine(on, () => out('{"memories":[]}'))
+  watch.given = ALL
+  await start($)
+  await commands($, 10, { prints: 'x'.repeat(20_000) })
+  expect([slipsOf(1000004), watch.compacted]).toEqual([10, 0])
+  await turn($, times(3, bad))
+  expect(watch.compacted).toBe(1)
+  expect(watch.toasts[0]).toContain('2 of the 3 lessons')
+})
+
+test('out of the box memb only writes down that a chat had context rot', async ($, on) => {
+  engine(on, () => out('{"memories":[]}'))
+  watch.given = ALL
+  watch.settings.compact = false
+  await start($)
+  await commands($, 6, { prints: 'x'.repeat(20_000) })
+  await turn($, times(3, bad))
+  expect([watch.compacted, watch.log.filter(l => l.event === 'due').length]).toEqual([0, 1])
 })
