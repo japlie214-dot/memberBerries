@@ -300,7 +300,7 @@ What the hooks cannot know: that you asked for a slip yourself, for example to w
 
 A lesson with `attention.strikes` slips among the last `attention.window` replies with shell commands is broken. When at least half of the lessons the chat began with are broken at once, rounded up (2 of 3, 2 of 4, 3 of 5), the chat has context rot. #1000002 comes later in a chat and does not count here.
 
-memb writes it down, and `memb attention report` tells you how often and at what length. It compacts such a chat only after `memb config set attention.compact true`: once the chat is idle, a message says so, and the lessons are given again. In the Claude app and in VS Code memb compacts with `/compact`, because Claude Code takes nothing else from a plugin there; up to 0.70.0 it only counted there. It never compacts a chat shorter than `attention.min_tokens`, nor a script's.
+memb writes it down, and `memb attention report` tells you how often and at what length. It compacts such a chat only after `memb config set attention.compact true`: once the chat is idle, a message says so, and the lessons are given again. In the Claude app and in VS Code memb compacts with `/compact`, because Claude Code takes nothing else from a plugin there; up to 0.70.0 it only counted there. This was tried in the way the Claude app starts Claude Code, not in VS Code. It never compacts a chat shorter than `attention.min_tokens`, nor a script's.
 
 If long chats slip no more often than short ones, length is not the problem, and you can switch it off. The numbers are in `logs/attention.jsonl`: time, chat id, model, length, counts; no text.
 
