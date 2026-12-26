@@ -3,7 +3,7 @@ pub mod pending;
 pub use redb::Database;
 use redb::{ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SCROLL_MAX_MESSAGES: usize = 30;
@@ -1419,6 +1419,31 @@ pub fn was_shown(db: &Database, session_id: &str, id: u64) -> Result<bool, Strin
         }
     }
     Ok(false)
+}
+
+/// Every memory the session was shown since it began or was last compacted, a title in the list about
+/// its project included.
+pub fn all_shown(db: &Database, session_id: &str) -> Result<BTreeSet<u64>, String> {
+    let r = db.begin_read().map_err(|e| e.to_string())?;
+    let mut shown = BTreeSet::new();
+    let table = match r.open_table(INJECTIONS_TABLE) {
+        Ok(t) => t,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(shown),
+        Err(e) => return Err(e.to_string()),
+    };
+    let prefix = shown_prefix(session_id);
+    for entry in table.range(prefix.as_str()..).map_err(|e| e.to_string())? {
+        let (key, _) = entry.map_err(|e| e.to_string())?;
+        let Some(rest) = key.value().strip_prefix(prefix.as_str()) else {
+            break;
+        };
+        shown.extend(
+            rest.rsplit(':')
+                .next()
+                .and_then(|id| id.parse::<u64>().ok()),
+        );
+    }
+    Ok(shown)
 }
 
 fn total_chunks(

@@ -1,2 +1,2 @@
-{"ts_ms":1798287208513,"session":"85e91eec-7e39-499b-9f78-12fed0130006","model":"claude-opus-5-6","tokens":120000,"replies":5,"missed":0,"slips":{"1000003":2,"1000004":2}}
-{"ts_ms":1798287208825,"session":"85e91eec-7e39-499b-9f78-12fed0130006","model":"claude-opus-5-6","tokens":120000,"replies":0,"missed":0,"event":"compacted"}
+{"ts_ms":1798289998036,"session":"350737fb-287f-4a22-a38f-c6dca8d84128","model":"claude-opus-5-6","tokens":120000,"replies":6,"slips":{"1000003":2,"1000004":2,"1000005":1}}
+{"ts_ms":1798289998424,"session":"350737fb-287f-4a22-a38f-c6dca8d84128","model":"claude-opus-5-6","tokens":120000,"replies":0,"event":"compacted"}

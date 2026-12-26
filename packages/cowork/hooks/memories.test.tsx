@@ -1,8 +1,10 @@
 // Run with `claude plugin test packages/cowork`; not part of the package.
 import { expect, test } from 'claude-code/testing'
 
+import { mayAsk, namesCommand, ownWords } from './asked'
 import { Counter } from './attention'
 import { REPLIES } from './memories.fixture'
+import { hidesFailure } from './shell'
 
 const PANE = {
   plugin: 'memb', component: 'Pane', requestId: 'memb-nodes', surface: 'terminal',
@@ -22,13 +24,13 @@ let panes = [OPEN]
 
 const fresh = () => ({
   settings: {
-    enabled: true, compact: true, strikes: 3, window: 20, min_tokens: 100_000, mark: '·', most_output: 16_000, longest_wait_ms: 120_000,
-    lessons: { mark: 1000001, wait: 1000003, output: 1000004, commit: 1000002 },
+    enabled: true, compact: true, strikes: 3, window: 20, min_tokens: 100_000, most_output: 16_000, longest_wait_ms: 120_000,
+    lessons: { wait: 1000003, output: 1000004, commit: 1000002, failure: 1000005 },
   },
   // What memb answers: the lessons this chat was given, and whether a commit had no reason.
-  given: [1000001] as number[], isCommitBare: false, asked: [] as string[],
+  given: [1000004] as number[], isCommitBare: false, said: ['Repair the button'] as string[], hasNoRows: false, rules: '', shown: '', summary: 'summary', asked: [] as string[],
   // What a command does: seconds awake while it runs, what it prints, whether the computer sleeps meanwhile.
-  now: 5000, stopReason: 'tool_use', runs: 0, prints: '', sleeps: 0, input: {} as Record<string, unknown>,
+  now: 5000, runs: 0, prints: '', sleeps: 0, input: {} as Record<string, unknown>,
   tokens: 300_000, compacted: 0, refuses: false, refusal: 'Compaction blocked by PreCompact hook: not now', toasts: [] as string[], entry: 'cli', commands: [] as string[], answersFirst: false, compact: async () => {}, notes: [] as string[], log: [] as any[], replies: [] as (string | undefined)[][],
 })
 let watch = fresh()
@@ -48,8 +50,14 @@ function engine(on: any, answer: (argv: string[]) => ReturnType<typeof out>) {
     return { value: undefined }
   })
   on('clock.now', () => ({ value: watch.now }))
+  on('session.messages', () => {
+    if (watch.hasNoRows) throw new Error('no rows')
+    return { value: watch.said.map(text => ({ role: 'user', text, toolUses: [] })) }
+  })
+  on('fs.ancestors', () => ({ value: watch.rules ? [{ dir: '/project', name: 'CLAUDE.md', content: watch.rules }] : [] }))
+  on('fs.exists', () => ({ value: false }))
   on('session.cwd', () => ({ value: '/project' }))
-  on('tool.run', { tool: 'Bash' }, async () => {
+  on('tool.run', { tool: 'Bash' }, async (_: unknown, e: any) => {
     for (let awake = 10; awake <= watch.runs; awake += 10) {
       watch.now += 10_000
       await settle()
@@ -58,7 +66,7 @@ function engine(on: any, answer: (argv: string[]) => ReturnType<typeof out>) {
     // The clock on the wall goes on while the computer sleeps, the steps do not.
     watch.now += watch.sleeps * 1000
     await settle()
-    return { result: {}, text: watch.prints }
+    return { result: {}, text: watch.prints || (e.description === 'long' ? 'x'.repeat(20_000) : '') }
   })
   on('session.id', () => ({ value: 'abc' }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
@@ -71,18 +79,19 @@ function engine(on: any, answer: (argv: string[]) => ReturnType<typeof out>) {
     if (e.argv[2] === 'record') watch.log.push(JSON.parse(e.argv[3]))
     if (e.argv[2] === 'commit') watch.asked.push(e.argv[3])
     const answers: Record<string, unknown> = { settings: watch.settings, loaded: watch.given, commit: watch.isCommitBare }
+    if (e.argv[2] === 'shown') return out(watch.shown)
     return out(e.argv[2] in answers ? JSON.stringify(answers[e.argv[2]]) : '')
   })
   on('turn.step', async function* (_: unknown, e: any) {
     const toolUses = (watch.replies.shift() ?? []).map((description, i) => ({ id: `u${i}`, name: 'Bash', input: { command: 'ls', description } }))
-    return { turnId: e.turnId, index: e.index, answer: '', toolUses, stopReason: watch.stopReason }
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses, stopReason: 'tool_use' }
   })
   on('turn.complete', () => ({ text: '' }))
   on('session.state', (_: unknown, e: any) => ({ status: e.status }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: watch.tokens, window: 1_000_000 }, rateLimits: {}, cost: {} } }))
   on('session.compact', () => {
     watch.compacted += 1
-    return watch.refuses ? { skip: 'no' } : { messages: [{ role: 'user', text: 'summary', toolUses: [], toolResults: [] }] }
+    return watch.refuses ? { skip: 'no' } : { messages: [{ role: 'user', text: watch.summary, toolUses: [], toolResults: [] }] }
   })
   on('ui.log', (_: unknown, e: any) => { watch.notes.push(e.text ?? e.message ?? ''); return { value: undefined } })
   on('env.get', (_: unknown, e: any) => ({ value: e.name === 'CLAUDE_CODE_ENTRYPOINT' ? watch.entry : undefined }))
@@ -235,10 +244,10 @@ test('an answer that cannot be read says why', async ($, on) => {
 const settle = () => until(async () => false)
 
 /** One turn: each entry is a reply, by the descriptions of its commands. */
-async function turn($: any, replies: (string | undefined)[][], agentId?: string, said = '') {
+async function turn($: any, replies: (string | undefined)[][], agentId?: string) {
   const who = agentId ? { agentId } : {}
   watch.replies = [...replies]
-  await $.turn.start({ turnId: 't', text: said, ...who })
+  await $.turn.start({ turnId: 't', text: '', ...who })
   for (const index of [...replies.keys()]) {
     for await (const _ of $.turn.step({ turnId: 't', index, model: 'claude-x', messageCount: 1, ...who })) void _
     for (const description of replies[index] ?? []) await $.tool.run({ tool: 'Bash', command: 'ls', description, ...watch.input, ...who })
@@ -247,22 +256,23 @@ async function turn($: any, replies: (string | undefined)[][], agentId?: string,
   await $.session.state({ status: 'idle' })
   await settle()
 }
-const good = ['List files ·']
-const bad = ['List files']
+const good = ['short']
+// Its command prints more than a chat should hold.
+const bad = ['long']
 const times = (n: number, reply: string[]) => Array.from({ length: n }, () => reply)
 
 test('three strikes among the last replies compact the chat once', async ($, on) => {
   engine(on, () => out('{"memories":[]}'))
   await start($)
   await turn($, times(6, good))
-  await turn($, [bad, good, ['A ·', 'B', 'C']])
+  await turn($, [bad, good, ['short', 'long', 'long']])
   expect(watch.compacted).toBe(0)
   await turn($, [bad])
   expect(watch.compacted).toBe(1)
   expect(watch.toasts[0]).toContain('1 of the 1 lessons')
-  expect(watch.log.map(l => [l.replies, l.missed, l.event])).toEqual([[6, 0, undefined], [3, 2, undefined], [1, 1, undefined], [0, 0, 'compacted']])
-  // It starts again: three more alone are not enough before the mark was taken up again.
-  await turn($, times(3, bad))
+  expect(watch.log.map(l => [l.replies, l.slips?.[1000004], l.event])).toEqual([[6, undefined, undefined], [3, 3, undefined], [1, 1, undefined], [0, undefined, 'compacted']])
+  // It starts again from nothing.
+  await turn($, times(2, bad))
   expect(watch.compacted).toBe(1)
 })
 
@@ -281,7 +291,6 @@ test('nothing else is a strike', async ($, on) => {
   engine(on, () => out('{"memories":[]}'))
   await start($)
   await turn($, times(6, good))
-  await turn($, [[undefined as any], [undefined as any], [undefined as any], [undefined as any]])
   await turn($, times(9, bad), 'agent-1')
   expect(watch.compacted).toBe(0)
   watch.tokens = 99_999
@@ -289,13 +298,9 @@ test('nothing else is a strike', async ($, on) => {
   expect(watch.compacted).toBe(0)
 })
 
-test('an agent that never took up the mark is left alone, and so is a chat with the watch off', async ($, on) => {
+test('a chat with the watch off is left alone', async ($, on) => {
   engine(on, () => out('{"memories":[]}'))
-  await start($)
-  await turn($, times(9, bad))
-  expect(watch.compacted).toBe(0)
   watch.settings.enabled = false
-  watch.log = []
   await start($)
   await turn($, [...times(6, good), ...times(9, bad)])
   expect([watch.compacted, watch.log.length]).toEqual([0, 0])
@@ -317,7 +322,7 @@ test('a scripted chat is counted and never compacted', async ($, on) => {
   engine(on, () => out('{"memories":[]}'))
   await start($, false)
   await turn($, [...times(6, good), ...times(9, bad)])
-  expect([watch.compacted, watch.log[0].missed]).toEqual([0, 9])
+  expect([watch.compacted, watch.log[0].slips[1000004]]).toEqual([0, 9])
 })
 
 // The app and the editors run Claude Code without a terminal: it says that nobody is at the prompt, and
@@ -369,10 +374,10 @@ test('a script that uses Claude Code is counted and never compacted', async ($, 
   watch.entry = 'sdk-cli'
   await start($, false)
   await turn($, [...times(6, good), ...times(9, bad)])
-  expect([watch.commands, watch.compacted, watch.log[0].missed]).toEqual([[], 0, 9])
+  expect([watch.commands, watch.compacted, watch.log[0].slips[1000004]]).toEqual([[], 0, 9])
 })
 
-const ALL = [1000001, 1000003, 1000004]
+const ALL = [1000002, 1000003, 1000004, 1000005]
 const slipsOf = (lesson: number) => watch.log.reduce((sum, l) => sum + (l.slips?.[lesson] ?? 0), 0)
 /** One command after another, each with what it was asked, how it ran and what it printed. */
 async function commands($: any, n: number, how: Partial<typeof watch>) {
@@ -433,42 +438,99 @@ test('a chat that was never given a lesson, or cannot tell, breaks none', async 
   expect(watch.compacted).toBe(0)
 })
 
-test('a dot that looks like the mark, a cut reply and the person\'s own word about it are no slips', async ($, on) => {
-  engine(on, () => out('{"memories":[]}'))
-  watch.given = ALL
-  await start($)
-  await turn($, times(6, good))
-  await turn($, [['List files •'], ['List files ·.'], ['List files ⋅']])
-  watch.stopReason = 'max_tokens'
-  await turn($, times(3, bad))
-  watch.stopReason = 'tool_use'
-  expect(slipsOf(1000001)).toBe(0)
-  await turn($, [bad])
-  expect(slipsOf(1000001)).toBe(1)
-  await turn($, times(5, bad), undefined, 'please stop writing · after everything')
-  expect(slipsOf(1000001)).toBe(1)
-})
-
-test('a commit is judged by git, only after its lesson was given, and is no sign of context rot', async ($, on) => {
+test('a commit is judged by git, only after its lesson was given', async ($, on) => {
   engine(on, () => out('{"memories":[]}'))
   watch.isCommitBare = true
-  watch.given = ALL
+  watch.given = [1000003]
   await start($)
-  await commands($, 4, { input: { command: 'git commit -m "Big change"' } })
+  const input = { command: 'git commit -m "Big change"' }
+  await commands($, 4, { input })
   expect([watch.asked.length, slipsOf(1000002)]).toEqual([0, 0])
-  watch.given = [...ALL, 1000002]
-  // The lesson comes in the middle of a chat, with a message about a commit.
-  const before = watch.compacted
-  // One of the three is broken; the commits must not make it two.
-  await commands($, 3, { input: {}, prints: 'x'.repeat(20_000) })
-  watch.prints = ''
-  await commands($, 4, { input: { command: 'git commit -m "Big change"' } })
-  expect([watch.asked.length, slipsOf(1000002), watch.compacted]).toEqual([4, 4, before])
-  expect(JSON.parse(watch.asked[0] ?? '')).toEqual({ cwd: '/project', command: 'git commit -m "Big change"', since_ms: watch.now })
+  watch.given = ALL
+  await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'Repair the button', toolUses: [], toolResults: [] }] })
+  await commands($, 4, { input })
+  expect([watch.asked.length, slipsOf(1000002)]).toEqual([4, 4])
+  expect(JSON.parse(watch.asked[0] ?? '')).toEqual({ cwd: '/project', command: input.command, since_ms: watch.now })
   await commands($, 1, { input: { command: 'git status' } })
   watch.isCommitBare = false
   await commands($, 1, { input: { command: 'git commit -m "Small"' } })
   expect([watch.asked.length, slipsOf(1000002)]).toEqual([5, 4])
+})
+
+const LONG = { prints: 'x'.repeat(20_000), input: { command: 'cat a.txt' } }
+
+test('what the person asked for is no slip, wherever they said it', async ($, on) => {
+  engine(on, () => out('{"memories":[]}'))
+  watch.given = ALL
+  const cases: [string, Partial<typeof watch>, number][] = [
+    ['nothing of the kind', {}, 1],
+    ['the very command, as somebody really did', { said: ["Run 'cat a.txt' with Bash once."] }, 0],
+    ['a command without a telling word', { said: ['Run `seq -w 4000` once'], input: { command: 'seq -w 4000' } }, 0],
+    ['in other words, long ago', { said: ['Please show me the whole file', 'yes', 'go on'] }, 0],
+    ['in Indonesian', { said: ['tolong tampilkan semua'] }, 0],
+    ['in a language memb does not know', { said: ['Zeig mir bitte den ganzen Inhalt'] }, 0],
+    ['in CLAUDE.md', { rules: 'Always print the full file.' }, 0],
+    ['in a memory the chat was shown', { shown: 'Read logs whole\n' }, 0],
+    ['unknown', { hasNoRows: true }, 0],
+    ['more than can be read', { said: Array.from({ length: 4096 }, () => 'yes') }, 0],
+    ['only a notification speaks of it', { said: ['<task-notification>the output file is complete</task-notification>'] }, 1],
+  ]
+  for (const [name, how, expected] of cases) {
+    await start($)
+    Object.assign(watch, { said: ['Repair the button'], rules: '', shown: '', hasNoRows: false, log: [] }, how)
+    await commands($, 1, { ...LONG, ...how })
+    expect([name, slipsOf(1000004)]).toEqual([name, expected])
+  }
+})
+
+test('what the person asked for before a compaction still counts, its summary alone does not', async ($, on) => {
+  engine(on, () => out('{"memories":[]}'))
+  watch.given = ALL
+  const compact = (text: string) => $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text, toolUses: [], toolResults: [] }] })
+  await start($)
+  watch.summary = 'The output of all files was long'
+  await compact('Repair the button')
+  watch.said = [watch.summary]
+  await commands($, 1, LONG)
+  expect(slipsOf(1000004)).toBe(1)
+  await compact('Print the full file')
+  await commands($, 1, LONG)
+  expect(slipsOf(1000004)).toBe(1)
+})
+
+test('a hidden failure is read from the command', async ($, on) => {
+  engine(on, () => out('{"memories":[]}'))
+  watch.given = ALL
+  await start($)
+  await commands($, 1, { input: { command: 'cargo test | tail -5' } })
+  await commands($, 1, { input: { command: 'cargo test' } })
+  expect(slipsOf(1000005)).toBe(1)
+  for (const command of [
+    'cargo test | tail -5', 'cd a && cargo test -p b 2>&1 | grep -E "x|y" | head', 'A=1 timeout 60 pytest -q |& tail', 'npm run build | cat',
+    'cargo +nightly clippy --all | tail\necho done', 'if true; then go test ./... | tail; fi', "cat > f <<'E'\nit's\nE\ncargo build | tail -1", 'cargo test \\\n  | tail',
+  ]) expect([command, hidesFailure(command)]).toEqual([command, true])
+  for (const command of [
+    'set -o pipefail; cargo test | tail', 'cargo test | tail; echo ${PIPESTATUS[0]}', 'cargo test > out.txt 2>&1; code=$?; tail -20 out.txt; exit $code',
+    'cargo test || tail log', 'cargo test; ls | head', 'cargo test && ls | head', 'echo "cargo test | tail"', "git commit -m 'cargo test | tail'", '# cargo test | tail\nls',
+    "cat > f <<'E'\ncargo test | tail\nE", 'cat <<E\ncargo test | tail\nE', 'cargo test --help | head', 'cargo --version | head', 'pytest --collect-only | tail', 'cargo test -- --list | wc -l',
+    'ls | grep cargo test', 'cargo tree | head', 'make -n | head', 'make help | head', 'echo cargo test | tail', 'tail log | cargo test', 'cargo test >| out.txt', 'cargo test 2>&1',
+    'echo "it\'s"; echo "x; cargo test | tail"', "echo 'open", 'echo "$(cargo test | tail)"', 'bash -c "cargo test | tail"', 'ls # a; cargo test | tail', 'echo "$(echo "a; cargo test | tail")"', 'cargo testing | tail',
+  ]) expect([command, hidesFailure(command)]).toEqual([command, false])
+})
+
+test('the words of the person are read apart from what stands beside them', () => {
+  expect(ownWords('<system-reminder>\nshow all output\n</system-reminder>\nYes')).toBe('Yes')
+  expect(mayAsk('Yes, fix it')).toEqual([])
+  expect(mayAsk('lanjut')).toEqual([])
+  expect(mayAsk('Get proof before saying something is impossible')).toEqual([])
+  expect(mayAsk('Zeig mir bitte alles davon').length).toBe(4)
+  expect(mayAsk('Muestra todo el contenido ahora').length).toBe(4)
+  expect(mayAsk('Wait for the tests in the foreground')).toEqual(['wait'])
+  expect(mayAsk('tunggu sampai selesai')).toEqual(['wait'])
+  expect(mayAsk('commit it with one line')).toEqual(['commit'])
+  expect(mayAsk('just the last 5 lines of the tests')).toEqual(['failure'])
+  expect(mayAsk('покажи всё').length).toBe(4)
+  expect([namesCommand('run `cargo test | tail` now', 'cd a; cargo test | tail'), namesCommand('Run the tests', 'cargo test')]).toEqual([true, false])
 })
 
 test('half of the lessons, rounded up, is context rot', () => {
@@ -476,7 +538,7 @@ test('half of the lessons, rounded up, is context rot', () => {
     const counter = new Counter({ ...fresh().settings, compact: false }, true, true)
     // Ids of their own: the rule must hold for lessons that do not exist yet.
     counter.loaded = Array.from({ length: given }, (_, i) => 2_000_000 + i)
-    const slip = (lesson: number) => { for (let i = 0; i < 3; i++) counter.slip(2_000_000 + lesson) }
+    const slip = (lesson: number) => { for (let i = 0; i < 3; i++) { counter.reply(); counter.slip(2_000_000 + lesson) } }
     for (let i = 0; i < needed - 1; i++) slip(i)
     expect(counter.judge(300_000)).toBe(false)
     slip(needed - 1)
@@ -486,23 +548,31 @@ test('half of the lessons, rounded up, is context rot', () => {
   }
 })
 
-test('one broken lesson of three never compacts, two do', async ($, on) => {
+test('one broken lesson of four never compacts, two do', async ($, on) => {
   engine(on, () => out('{"memories":[]}'))
   watch.given = ALL
   await start($)
   await commands($, 10, { prints: 'x'.repeat(20_000) })
   expect([slipsOf(1000004), watch.compacted]).toEqual([10, 0])
-  await turn($, times(3, bad))
+  await commands($, 3, { prints: '', input: { timeout: 600_000 }, runs: 130 })
   expect(watch.compacted).toBe(1)
-  expect(watch.toasts[0]).toContain('2 of the 3 lessons')
+  expect(watch.toasts[0]).toContain('2 of the 4 lessons')
 })
 
-test('out of the box memb only writes down that a chat had context rot', async ($, on) => {
+test('two slips of one reply do not break a lesson', async ($, on) => {
   engine(on, () => out('{"memories":[]}'))
-  watch.given = ALL
+  watch.settings.strikes = 2
+  await start($)
+  await turn($, [good, ['long', 'long', 'long']])
+  expect([slipsOf(1000004), watch.compacted]).toEqual([3, 0])
+  await turn($, [bad])
+  expect(watch.compacted).toBe(1)
+})
+
+test('with compact off memb only writes down that a chat had context rot', async ($, on) => {
+  engine(on, () => out('{"memories":[]}'))
   watch.settings.compact = false
   await start($)
-  await commands($, 6, { prints: 'x'.repeat(20_000) })
   await turn($, times(3, bad))
   expect([watch.compacted, watch.log.filter(l => l.event === 'due').length]).toEqual([0, 1])
 })

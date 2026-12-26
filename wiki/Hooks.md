@@ -53,7 +53,7 @@ Each is one line: `#12 When: ... Do: ... Aim: ... Not when: ...`. One with `deta
 
 ## Lessons of the Handbook (0.65.0)
 
-The [Handbook](Memory.md) holds lessons that come with memb. They are given in the same two moments, with their `details` (0.69.0), under a heading of their own after the person's lessons: at the start those marked for it, at most 7 beside the 7 of the Memory Pocket, and with a message up to 2 with a trigger in it, beside the person's own. One line at the start says how many more there are to look up. The lessons of [the watch over a long chat](Operations.md) are given in Claude Code only, at the start and after a compaction (with the first message where no start was reported), never twice in between, and only while `attention.enabled` is on.
+The [Handbook](Memory.md) holds lessons that come with memb. They are given in the same two moments, with their `details` (0.69.0), under a heading of their own after the person's lessons: at the start those marked for it, at most 7 beside the 7 of the Memory Pocket, and with a message up to 2 with a trigger in it, beside the person's own. One line at the start says how many more there are to look up. The lessons of [the watch over a long chat](Operations.md) are given in Claude Code only, at the start and after a compaction (with the first message where no start was reported), never twice in between, and only while `attention.enabled` is on. The one about commits is also given without the watch and in other assistants, when a message speaks of a commit.
 
 ## All of it arrives (0.69.0)
 

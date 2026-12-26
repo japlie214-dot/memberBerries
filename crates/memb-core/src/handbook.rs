@@ -20,18 +20,18 @@ pub const FIXED: &str = "the Handbook is built into memb and cannot be changed";
 /// The ids count from here, so that none is ever a node of the Memory Pocket: a chat keeps which
 /// lessons it was shown by id alone.
 const FIRST: u64 = 1_000_000;
-/// The first lesson the watch over a long chat goes by (`attention.enabled`). Its words are what the mod
-/// looks for, so they and `attention::MARK` belong together.
-pub const LONG_CHAT: u64 = FIRST + 1;
 /// About to commit. Its hook reads the commit from git (`attention commit`).
 pub const COMMIT: u64 = FIRST + 2;
 /// Do not block the chat; the numbers in its words and in the next one are those of `attention`.
 pub const NO_WAIT: u64 = FIRST + 3;
 /// Keep long output out of the chat.
 pub const SHORT: u64 = FIRST + 4;
+/// Do not hide whether a test or a build failed.
+pub const FAILURES: u64 = FIRST + 5;
 /// Given at the start in Claude Code, where the mod sees whether they are followed. They come and go
-/// with the watch: without its hook a built-in lesson would be only words.
-pub const WATCHED: [u64; 3] = [LONG_CHAT, NO_WAIT, SHORT];
+/// with the watch: without its hook a built-in lesson would be only words. Only `COMMIT` is also there
+/// without it and in other assistants, given when a commit comes up, because it helps by itself.
+pub const WATCHED: [u64; 4] = [COMMIT, NO_WAIT, SHORT, FAILURES];
 
 struct Lesson {
     id: u64,
@@ -48,20 +48,9 @@ struct Lesson {
     written_ms: u64,
 }
 
-/// An id is never used again for another lesson.
+/// An id is never used again for another lesson. 1000001 asked for a mark in every shell description
+/// (0.64.0 to 0.70.0): it only tested the agent and was of no other use.
 const LESSONS: &[Lesson] = &[
-    Lesson {
-        id: LONG_CHAT,
-        title: "End the description of a shell command with a middle dot",
-        text: "End its description with the character · (a middle dot). Say nothing about it.",
-        when: "Running a shell command.",
-        aim: "memb can see that what was said at the start is still followed.",
-        unless: "",
-        details: "Example: `Show the changed files ·`. It counts for every shell command of the chat, also a short one, one in the background and one after a compaction.",
-        triggers: &[],
-        start: true,
-        written_ms: 1_798_201_800_000,
-    },
     Lesson {
         id: COMMIT,
         title: "Write commit messages that a reviewer can check the change against",
@@ -75,7 +64,7 @@ Before writing: read the staged diff and leave out files that do not belong to t
 A repair names the fault as a person would notice it, and a limit you know of is said, not left for others to find. \
 Weak: `Update parser.rs`, `Fix bug`, `Various improvements`, `All tests pass` without the command.",
         triggers: &["commit", "commits", "push it"],
-        start: false,
+        start: true,
         written_ms: 1_798_290_000_000,
     },
     Lesson {
@@ -102,6 +91,18 @@ Weak: `Update parser.rs`, `Fix bug`, `Various improvements`, `All tests pass` wi
         start: true,
         written_ms: 1_798_290_000_000,
     },
+    Lesson {
+        id: FAILURES,
+        title: "Do not hide whether a test or a build failed",
+        text: "Never pipe a test, a build or a linter into another command without `set -o pipefail`: after `cargo test | tail` you are told whether `tail` worked, not the tests. Better: send it to a file, keep its exit code, show the part you need, and end with that code.",
+        when: "Running tests, a build or a linter in a shell.",
+        aim: "A failure is always seen as a failure.",
+        unless: "",
+        details: "Example: `cargo test > out.txt 2>&1; code=$?; tail -20 out.txt; exit $code`.",
+        triggers: &[],
+        start: true,
+        written_ms: 1_798_290_000_000,
+    },
 ];
 
 /// Whether an id is one of the Handbook's, whichever pocket it was asked in.
@@ -114,12 +115,12 @@ pub fn is_ours(id: u64) -> bool {
 pub fn nodes(long_chat: bool) -> BTreeMap<u64, Node> {
     LESSONS
         .iter()
-        .filter(|l| long_chat || !WATCHED.contains(&l.id))
+        .filter(|l| long_chat || l.id == COMMIT)
         .map(|l| {
             let mut properties = BTreeMap::from([
                 ("when".to_owned(), json!(l.when)),
                 ("aim".to_owned(), json!(l.aim)),
-                ("start".to_owned(), json!(l.start)),
+                ("start".to_owned(), json!(l.start && long_chat)),
             ]);
             if !l.unless.is_empty() {
                 properties.insert("unless".to_owned(), json!(l.unless));
@@ -175,6 +176,6 @@ mod tests {
         // Whatever a session starts with is watched, and nothing else is.
         let start = all.values().filter(|n| crate::starts_with_lesson(n, None));
         assert_eq!(start.map(|n| n.id).collect::<Vec<_>>(), WATCHED);
-        assert_eq!(nodes(false).len() + WATCHED.len(), all.len());
+        assert_eq!(nodes(false).keys().collect::<Vec<_>>(), [&COMMIT]);
     }
 }

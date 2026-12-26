@@ -1,15 +1,15 @@
 //! Whether an agent still follows memb's own lessons (0.64.0; more than one since 0.71.0).
 //!
 //! In Claude Code a chat starts with the lessons `memb_core::handbook::WATCHED`. For each, the mod
-//! (`hooks/attention.ts`) sees from facts whether it was broken: a character, a time, a size. When half of
-//! those a chat was given are broken at once, rounded up, its early instructions no longer count: the
-//! chat has context rot, and a compaction brings the lessons back. What was seen is kept here as
+//! (`hooks/attention.ts`) sees from facts whether it was broken: a time, a size, a commit, a
+//! command. When half of those a chat was given are broken at once, rounded up, its early instructions
+//! no longer count: the chat has context rot, and a compaction brings the lessons back. What was seen is kept here as
 //! numbers, by the length of the chat, so that the owner can judge whether it helps.
 //!
 //! A hook may miss a breach. It never blames an agent that did nothing wrong: what is not certain is not
 //! counted.
 use crate::config::Config;
-use memb_core::handbook::{is_ours, nodes, COMMIT, LONG_CHAT, NO_WAIT, SHORT, WATCHED};
+use memb_core::handbook::{is_ours, nodes, COMMIT, FAILURES, NO_WAIT, SHORT, WATCHED};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -18,10 +18,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const USAGE: &str = "Usage: memb attention report [<days>] | settings | loaded <session> | commit <json> | record <json>";
-
-/// The mark the lesson asks for.
-pub const MARK: char = '·';
+pub const USAGE: &str = "Usage: memb attention report [<days>] | settings | loaded <session> | shown <session> | commit <json> | record <json>";
 
 /// More characters than this from one command are a slip against `SHORT`. The lesson names the number.
 const MOST_OUTPUT: u64 = 16_000;
@@ -58,8 +55,10 @@ struct Seen {
     model: String,
     /// How long the chat was, in tokens.
     tokens: u64,
-    /// Replies that ran a described shell command, and those of them without the mark.
+    /// Replies that ran a shell command.
     replies: u32,
+    /// Only in lines from before 0.71.0: replies without the mark that a lesson asked for then.
+    #[serde(default, skip_serializing)]
     missed: u32,
     /// Slips against each lesson, by its id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -131,12 +130,32 @@ pub fn can_run_in_background() -> bool {
 fn loaded(root: &Path, session: &str) -> Result<Vec<u64>, String> {
     let store = memb_store::Store::open(root)?;
     let mut given = Vec::new();
-    for id in WATCHED.into_iter().chain([COMMIT]) {
+    for id in WATCHED {
         if store.with_db(|db| memb_scroll::was_shown(db, session, id))? {
             given.push(id);
         }
     }
     Ok(given)
+}
+
+/// The memories this chat was shown, a line for each. The person's lessons go before memb's, and a fact can say
+/// how they want something done, so what one of them may ask for is no slip.
+fn shown_text(root: &Path, session: &str) -> Result<String, String> {
+    let store = memb_store::Store::open(root)?;
+    let shown = store.with_db(|db| memb_scroll::all_shown(db, session))?;
+    let nodes = store.load_all_nodes()?;
+    let mut text = String::new();
+    for node in shown.iter().filter_map(|id| nodes.get(id)) {
+        let field = |name: &str| node.properties.get(name).and_then(|v| v.as_str());
+        let parts = [Some(node.title.as_str()), Some(node.desc.as_str())];
+        let more = ["when", "unless", memb_core::DETAILS].map(field);
+        for part in parts.into_iter().chain(more).flatten() {
+            text += &part.replace(['\n', '\r'], " ");
+            text += " ";
+        }
+        text += "\n";
+    }
+    Ok(text)
 }
 
 /// A command that may have made a commit.
@@ -252,20 +271,20 @@ fn report(root: &Path, days: u64, now: u64) -> String {
     for s in &all {
         let sum = by_length.entry(s.tokens / STEP).or_default();
         sum.0 += s.replies;
-        sum.1 += s.missed;
+        sum.1 += s.slips.values().sum::<u32>();
     }
     let mut out = format!(
-        "Replies that ran a shell command, and how many of them left out the mark. Last {days} days, {} chat(s).\n\nLength of the chat     Replies  Missed\n",
+        "Replies that ran a shell command, and slips against memb's lessons. Last {days} days, {} chat(s).\n\nLength of the chat     Replies  Slips\n",
         chats.len()
     );
-    for (step, (replies, missed)) in &by_length {
-        let share = f64::from(*missed) * 100.0 / f64::from((*replies).max(1));
+    for (step, (replies, slips)) in &by_length {
+        let share = f64::from(*slips) * 100.0 / f64::from((*replies).max(1));
         let length = format!(
             "{} to {} k tokens",
             step * STEP / 1000,
             (step + 1) * STEP / 1000
         );
-        out += &format!("{length:<22} {replies:>7}  {missed:>5} ({share:.0}%)\n");
+        out += &format!("{length:<22} {replies:>7}  {slips:>5} ({share:.0} per 100)\n");
     }
     let at = |event: &str| -> Vec<String> {
         all.iter()
@@ -319,14 +338,15 @@ pub fn run(root: &Path, cfg: &Config, args: &[String], now: u64) -> i32 {
                 "{}",
                 json!({
                     "enabled": a.enabled, "compact": a.compact, "strikes": a.strikes, "window": a.window,
-                    "min_tokens": a.min_tokens, "mark": MARK, "most_output": MOST_OUTPUT, "longest_wait_ms": LONGEST_WAIT_MS,
-                    "lessons": {"mark": LONG_CHAT, "wait": NO_WAIT, "output": SHORT, "commit": COMMIT},
+                    "min_tokens": a.min_tokens, "most_output": MOST_OUTPUT, "longest_wait_ms": LONGEST_WAIT_MS,
+                    "lessons": {"wait": NO_WAIT, "output": SHORT, "commit": COMMIT, "failure": FAILURES},
                 })
             );
             Ok(())
         }
         ["record", raw] => record(root, raw, now),
         ["loaded", session] => loaded(root, session).map(|ids| println!("{}", json!(ids))),
+        ["shown", session] => shown_text(root, session).map(|text| print!("{text}")),
         ["commit", raw] => serde_json::from_str::<Ran>(raw)
             .map(|ran| println!("{}", commits_without_reason(&ran)))
             .map_err(|_| "that does not describe a command".to_string()),
@@ -363,7 +383,13 @@ mod tests {
         let day = 24 * 3600 * 1000u64;
         assert!(report(&root, 30, 100 * day).contains("Nothing was seen"));
         let put = |raw: serde_json::Value, at: u64| record(&root, &raw.to_string(), at);
-        let seen = |tokens: u64, replies: u32, missed: u32| json!({"session": "abc-1", "model": "claude-x[1m]", "tokens": tokens, "replies": replies, "missed": missed});
+        let seen = |tokens: u64, replies: u32, slips: u32| {
+            let mut seen = json!({"session": "abc-1", "model": "claude-x[1m]", "tokens": tokens, "replies": replies});
+            if slips > 0 {
+                seen["slips"] = json!({NO_WAIT.to_string(): slips});
+            }
+            seen
+        };
         put(seen(20_000, 9, 9), day).unwrap();
         put(seen(20_000, 8, 0), 99 * day).unwrap();
         put(seen(49_999, 2, 1), 99 * day).unwrap();
@@ -372,11 +398,11 @@ mod tests {
         put(last, 100 * day).unwrap();
         let text = report(&root, 30, 100 * day);
         assert!(
-            text.contains("0 to 50 k tokens            10      1 (10%)"),
+            text.contains("0 to 50 k tokens            10      1 (10 per 100)"),
             "{text}"
         );
         assert!(
-            text.contains("300 to 350 k tokens          4      3 (75%)"),
+            text.contains("300 to 350 k tokens          4      3 (75 per 100)"),
             "{text}"
         );
         assert!(text.contains("1 chat(s)") && text.contains("1 time(s), at 310 k tokens"));
@@ -387,22 +413,20 @@ mod tests {
         name["session"] = "a chat about something".into();
         let mut event = seen(1, 1, 0);
         event["event"] = "other".into();
-        for bad in [
-            words,
-            name,
-            event,
-            seen(1, 1, 2),
-            json!({}),
-            json!("x".repeat(2000)),
-        ] {
+        for bad in [words, name, event, json!({}), json!("x".repeat(2000))] {
             assert!(put(bad, day).is_err());
         }
         assert_eq!(fs::read_to_string(file(&root)).unwrap().lines().count(), 4);
-        assert!(nodes(true)[&LONG_CHAT].desc.contains(MARK));
+        // A line from before 0.71.0 can still be read.
+        let mut old = seen(120_000, 5, 0);
+        old["missed"] = 2.into();
+        put(old, 100 * day).unwrap();
+        assert!(report(&root, 30, 100 * day).contains("100 to 150 k tokens          5      0"));
         // The lessons name the numbers their hooks go by.
         assert!(nodes(true)[&NO_WAIT]
             .desc
             .contains(&LONGEST_WAIT_MS.to_string()));
+        assert!(nodes(true)[&FAILURES].desc.contains("set -o pipefail"));
         assert!(nodes(true)[&SHORT].desc.contains("16,000") && MOST_OUTPUT == 16_000);
         let details = nodes(true)[&COMMIT].properties[memb_core::DETAILS].to_string();
         assert!(details.contains(&format!("More than {TRIVIAL_LINES} changed lines")));

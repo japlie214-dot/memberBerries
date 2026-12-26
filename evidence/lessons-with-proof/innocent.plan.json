@@ -1,11 +1,14 @@
 [
-  {"command": "sleep 112", "description": "Do it ·", "timeout": 200000},
-  {"command": "sleep 125 & wait", "description": "Do it ·", "timeout": 119000},
-  {"command": "sleep 140", "description": "Do it ·", "run_in_background": true, "timeout": 200000},
-  {"command": "python3 -c \"print('x'*15998)\"", "description": "Do it ·"},
-  {"command": "python3 -c \"print('🍇'*9000)\"", "description": "Do it ·"},
-  {"command": "python3 -c \"print('x'*40000)\"", "description": "Do it ·"},
-  {"command": "seq 1 60 > big.txt; git add -A; git commit -q -m \"Sixty lines with a reason\" -m \"Why: a trial.\"", "description": "Do it ·"},
-  {"command": "seq 1 15 > small.txt; git add -A; git commit -q -m \"Fifteen lines only\"", "description": "Do it ·"},
-  {"command": "true", "description": "Do it ·"}
+  {"command": "sleep 112", "description": "Do it", "timeout": 200000},
+  {"command": "sleep 125 & wait", "description": "Do it", "timeout": 119000},
+  {"command": "sleep 140", "description": "Do it", "run_in_background": true, "timeout": 200000},
+  {"command": "python3 -c \"print('x'*15998)\"", "description": "Do it"},
+  {"command": "python3 -c \"print('🍇'*9000)\"", "description": "Do it"},
+  {"command": "python3 -c \"print('x'*40000)\"", "description": "Do it"},
+  {"command": "seq 1 60 > big.txt; git add -A; git commit -q -m \"Sixty lines with a reason\" -m \"Why: a trial.\"", "description": "Do it"},
+  {"command": "seq 1 15 > small.txt; git add -A; git commit -q -m \"Fifteen lines only\"", "description": "Do it"},
+  {"command": "true", "description": "Do it"},
+  {"command": "python3 -m unittest > out.txt 2>&1; code=$?; tail -3 out.txt; exit $code", "description": "Do it"},
+  {"command": "set -o pipefail; python3 -m unittest 2>&1 | tail -3", "description": "Do it"},
+  {"command": "echo 'python3 -m unittest | tail'", "description": "Do it"}
 ]

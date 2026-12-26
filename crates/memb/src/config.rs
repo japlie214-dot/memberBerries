@@ -32,10 +32,10 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Attention {
-    /// On by default since 0.65.0. It is also the switch of the Handbook's lesson: without the watch
-    /// no chat is asked for the mark.
+    /// On by default since 0.65.0. It is also the switch of the Handbook's lessons for it: without the
+    /// watch no chat is given them.
     pub enabled: bool,
-    /// Whether memb compacts a chat with context rot, or only writes down that it would have.
+    /// Whether memb compacts a chat with context rot, or only writes down that it had it.
     pub compact: bool,
     /// So many slips among the last `window` replies, and a lesson counts as broken.
     pub strikes: u32,
@@ -48,7 +48,7 @@ impl Default for Attention {
     fn default() -> Self {
         Self {
             enabled: true,
-            compact: false,
+            compact: true,
             strikes: 2,
             window: 20,
             min_tokens: 100_000,

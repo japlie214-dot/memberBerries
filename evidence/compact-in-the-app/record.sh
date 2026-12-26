@@ -32,7 +32,7 @@ printf '[attention]\ncompact = true\nstrikes = 3\n' > "$work/data/config.toml"
 python3 "$here/pretend-model.py" "$port" "$seconds" & model=$!
 trap 'kill $model' EXIT
 sleep 1; cd "$work/project"
-{ echo '{"type":"user","message":{"role":"user","content":"Go"},"parent_tool_use_id":null,"session_id":""}'; sleep $((seconds * 2 + 10)); } |
+{ echo '{"type":"user","message":{"role":"user","content":"Go"},"parent_tool_use_id":null,"session_id":""}'; sleep $((seconds * 2 + 20)); } |
   env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work" ANTHROPIC_BASE_URL="http://127.0.0.1:$port" ANTHROPIC_API_KEY=scratch \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_ENTRYPOINT=claude-desktop CLAUDE_CODE_SDK_READS_SESSION_STATE=1 \
     MEMB_DATA_DIR="$work/data" MEMB_NO_FIRST_RUN=1 "$CLAUDE" -p --input-format stream-json --output-format stream-json --verbose \

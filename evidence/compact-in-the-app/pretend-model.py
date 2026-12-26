@@ -1,7 +1,7 @@
 """Stands in for the model on 127.0.0.1, so that a recording costs nothing. PORT SECONDS: how long its summary takes.
 
-Reports a chat of 120,000 tokens. Runs eight commands: five as memb's lessons ask, then three that
-break two of the three lessons (no mark, more than 16,000 characters)."""
+Reports a chat of 120,000 tokens. Runs eight commands: five short ones, then three that
+put more than 16,000 characters into the chat and hide whether a test failed."""
 import http.server
 import json
 import sys
@@ -41,9 +41,9 @@ class Model(http.server.BaseHTTPRequestHandler):
             turn = asked
         if 1 <= turn <= 8:
             block = {"type": "tool_use", "id": f"toolu_{turn:020d}", "name": "Bash", "input": {}}
-            command = {"command": "true", "description": "Do nothing ·"}
+            command = {"command": "true", "description": "Do nothing"}
             if turn > 5:
-                command = {"command": "seq -w 4000", "description": "Print 20,000 characters"}
+                command = {"command": "seq -w 4000; python3 -m unittest 2>&1 | tail -1", "description": "Break two lessons"}
             delta, stop = {"type": "input_json_delta", "partial_json": json.dumps(command)}, "tool_use"
         else:
             if turn > 9:

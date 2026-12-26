@@ -125,7 +125,7 @@ pub fn more(shown: usize, long_chat: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memb_core::handbook::LONG_CHAT;
+    use memb_core::handbook::{COMMIT, SHORT};
 
     #[test]
     fn it_is_searched_by_words_and_filters() {
@@ -136,9 +136,9 @@ mod tests {
                 .map(|h| h.id)
                 .collect()
         };
-        assert_eq!(ids("git commits", true)[0], LONG_CHAT + 1);
-        assert_eq!(ids("shell command description", true)[0], LONG_CHAT);
-        assert!(!ids("shell command description", false).contains(&LONG_CHAT));
+        assert_eq!(ids("git commits", true)[0], COMMIT);
+        assert_eq!(ids("long output", true)[0], SHORT);
+        assert!(!ids("long output", false).contains(&SHORT));
         assert_eq!(ids("handbook lessons", true).len(), nodes(true).len());
         for none in ["zebra", "committee", "is", "the"] {
             assert!(ids(none, true).is_empty(), "{none}");
@@ -162,22 +162,13 @@ mod tests {
         };
         assert_eq!(ids("", &none, true, 2), memb_core::handbook::WATCHED);
         assert!(ids("", &none, false, 2).is_empty());
-        assert_eq!(
-            ids("Please COMMIT, then stop", &none, false, 2),
-            [LONG_CHAT + 1]
-        );
+        assert_eq!(ids("Please COMMIT, then stop", &none, false, 2), [COMMIT]);
         assert!(ids("commit", &none, false, 0).is_empty());
         assert!(ids("the committee meets", &none, false, 2).is_empty());
-        let at = nodes(true)[&(LONG_CHAT + 1)].updated_at_ms;
-        assert!(ids("commit", &BTreeMap::from([(LONG_CHAT + 1, at)]), false, 2).is_empty());
+        let at = nodes(true)[&COMMIT].updated_at_ms;
+        assert!(ids("commit", &BTreeMap::from([(COMMIT, at)]), false, 2).is_empty());
         assert_eq!(
-            ids(
-                "commit",
-                &BTreeMap::from([(LONG_CHAT + 1, at - 1)]),
-                false,
-                2
-            )
-            .len(),
+            ids("commit", &BTreeMap::from([(COMMIT, at - 1)]), false, 2).len(),
             1
         );
         assert!(

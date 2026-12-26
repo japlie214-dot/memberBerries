@@ -2345,12 +2345,11 @@ fn run_hook(
     let room = memb_rag::lesson::MOST_PER_MESSAGE - named;
     // Beside the person's own, not in what they leave over.
     let most = memb_rag::lesson::MOST_PER_MESSAGE;
-    // The request of the watch is never made twice in one context, however long it is, or its being
-    // forgotten would not show.
+    // The lessons of the watch are never given twice in one context, however long it is, or their
+    // being forgotten would not show. Every chat that is given any of them is given this one.
     let long_chat = cfg.attention.enabled
         && cli == "cc"
-        && !store
-            .with_db(|db| memb_scroll::was_shown(db, &session, memb_core::handbook::LONG_CHAT))?;
+        && !store.with_db(|db| memb_scroll::was_shown(db, &session, memb_core::handbook::SHORT))?;
     let (book, given) = from_handbook(content, &seen, long_chat, most);
     // However short the prompt is: "Deploy" is when a rule of the project counts. Lessons found by
     // meaning come later, so they have their room kept.

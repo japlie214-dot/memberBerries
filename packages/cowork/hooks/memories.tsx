@@ -3,7 +3,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
+import { mayAsk, namesCommand, ownWords, SUBJECTS, type Subject } from './asked'
 import { Counter, STEP_MS } from './attention'
+import { hidesFailure } from './shell'
 import type { Settings } from './attention'
 import type { Attention, Memory, Shown, Touched, Use } from '../types'
 
@@ -181,21 +183,52 @@ async function compactFor($: EngineInterface, counter: Counter, tokens: number):
   }
 }
 
-function mayCommit(input: Shell): boolean {
-  return typeof input.command === 'string' && input.command.length < 20_000 && /\bcommit\b/.test(input.command)
-}
-
-/**
- * Asks memb which lessons this chat was given. Unknown means that nothing is counted. The lesson about
- * commits comes in the middle of a chat, so a command that may commit asks again until it is there.
- */
-async function learnLoaded($: EngineInterface, counter: Counter, input: Shell): Promise<void> {
-  const isKnown = (counter.loaded ?? []).length > 0
-  if (isKnown && (!mayCommit(input) || counter.loaded?.includes(counter.settings.lessons.commit))) return
+/** Asks memb which lessons this chat was given. Unknown means that nothing is counted. */
+async function learnLoaded($: EngineInterface, counter: Counter): Promise<void> {
+  if ((counter.loaded ?? []).length > 0) return
   try {
     counter.loaded = JSON.parse(await askMemb($, ['loaded', `cc_${await $.session.id()}`])) as number[]
   } catch {
-    if (!isKnown) counter.loaded = null
+    counter.loaded = null
+  }
+}
+
+type Said = { role: string; text: string }
+// More rows than this Claude Code does not hand out, so an older one may be missing.
+const MOST_ROWS = 4096
+
+/** Notes what the person may have asked for in these rows of the chat, and returns their texts. */
+function hearPerson(counter: Counter, rows: readonly Said[]): string[] {
+  const said = rows
+    .filter(row => row.role === 'user' && !counter.summaries.has(row.text))
+    .map(row => ownWords(row.text))
+  for (const text of said) for (const subject of mayAsk(text)) counter.asked.add(subject)
+  return said
+}
+
+/** The person's standing words: the memories this chat was shown, and CLAUDE.md and the like. */
+async function hearRules($: EngineInterface, counter: Counter): Promise<void> {
+  const texts = (await askMemb($, ['shown', `cc_${await $.session.id()}`])).split('\n')
+  if (!counter.hasReadFiles) {
+    const names = ['CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md', 'AGENTS.md']
+    for (const file of await $.fs.ancestors({ names })) texts.push(file.content)
+    const home = (await $.env.get('CLAUDE_CONFIG_DIR')) || `${(await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))}/.claude`
+    if (await $.fs.exists(`${home}/CLAUDE.md`)) texts.push(await $.fs.read(`${home}/CLAUDE.md`))
+  }
+  for (const text of texts) for (const subject of mayAsk(text)) counter.asked.add(subject)
+  counter.hasReadFiles = true
+}
+
+/** Whether the person may have asked for this. When that cannot be found out, they may have. */
+async function isTheirs($: EngineInterface, counter: Counter, subject: Subject, command: string): Promise<boolean> {
+  try {
+    const rows = await $.session.messages()
+    if (!Array.isArray(rows) || rows.length >= MOST_ROWS) return true
+    const said = hearPerson(counter, rows)
+    await hearRules($, counter)
+    return counter.asked.has(subject) || said.some(text => namesCommand(text, command))
+  } catch {
+    return true
   }
 }
 
@@ -221,13 +254,18 @@ function isLongWait(counter: Counter, input: Shell): boolean {
 /** A command has ended: its slips, from what it did. */
 async function judgeCommand($: EngineInterface, counter: Counter, input: Shell, steps: number, startedMs: number, text: string): Promise<void> {
   const { lessons, most_output } = counter.settings
+  const command = typeof input.command === 'string' ? input.command : ''
+  const slip = async (subject: Subject): Promise<void> => {
+    if (counter.loaded?.includes(lessons[subject]) && !(await isTheirs($, counter, subject, command))) counter.slip(lessons[subject])
+  }
   try {
-    if (steps >= counter.steps) counter.slip(lessons.wait)
+    if (steps >= counter.steps) await slip('wait')
     // Characters as a person counts them; the length of a string counts some of them twice.
-    if (text.length > most_output && [...text].length > most_output) counter.slip(lessons.output)
-    if (counter.loaded?.includes(lessons.commit) && mayCommit(input)) {
-      const ran = { cwd: await $.session.cwd(), command: input.command, since_ms: startedMs }
-      if ((await askMemb($, ['commit', JSON.stringify(ran)])).trim() === 'true') counter.slip(lessons.commit)
+    if (text.length > most_output && [...text].length > most_output) await slip('output')
+    if (hidesFailure(command)) await slip('failure')
+    if (counter.loaded?.includes(lessons.commit) && /\bcommit\b/.test(command) && command.length < 20_000) {
+      const ran = { cwd: await $.session.cwd(), command, since_ms: startedMs }
+      if ((await askMemb($, ['commit', JSON.stringify(ran)])).trim() === 'true') await slip('commit')
     }
   } catch {
     // What cannot be seen is not counted.
@@ -239,7 +277,7 @@ async function watchCommand<R extends { text?: string }>($: EngineInterface, cou
   const run = { steps: 0, isOver: false }
   let startedMs = Number.MAX_SAFE_INTEGER
   try {
-    await learnLoaded($, counter, input)
+    await learnLoaded($, counter)
     startedMs = await $.clock.now()
     if (isLongWait(counter, input)) void countSteps($, counter.steps, run)
   } catch {
@@ -277,10 +315,7 @@ export const register: Register = on => {
     const reply = yield* next(e)
     if (counter && !e.agentId) {
       counter.model = e.model
-      // A reply that was cut off may have lost the end of a description.
-      if (reply.stopReason === 'tool_use') {
-        counter.reply(reply.toolUses.filter(use => SHELLS.includes(use.name)).map(use => (use.input as { description?: unknown }).description))
-      }
+      if (reply.toolUses.some(use => SHELLS.includes(use.name))) counter.reply()
     }
     return reply
   })
@@ -303,9 +338,20 @@ export const register: Register = on => {
 
   // Also when the person or Claude Code itself compacts.
   on('session.compact', async ($, e, next) => {
+    // The person's own words are gone afterwards.
+    const isMain = counter && !e.agentId && e.trigger !== 'precompute'
+    if (counter && isMain) {
+      hearPerson(counter, e.messages)
+      // memb forgets then what the chat was shown.
+      await hearRules($, counter).catch(() => { for (const subject of SUBJECTS) counter?.asked.add(subject) })
+    }
     const result = await next(e)
-    if (counter && !e.agentId && e.trigger !== 'precompute') {
+    if (counter && isMain) {
       const tookPlace = !('skip' in result)
+      if (!('skip' in result) && e.messages.length < MOST_ROWS) {
+        const before = new Set(e.messages.map(row => row.text))
+        for (const row of result.messages) if (row.role === 'user' && !before.has(row.text)) counter.summaries.add(row.text)
+      }
       if (tookPlace) await startOver($, counter)
       counter.heard?.(tookPlace)
       counter.heard = null
@@ -323,7 +369,6 @@ export const register: Register = on => {
   // memb's prompt hook has recorded its recall when the turn starts. Nothing waits for the reading.
   on('turn.start', ($, e, next) => {
     if (!e.agentId) void refreshOpen($)
-    if (counter && !e.agentId) counter.hears(e.text ?? '')
     return next(e)
   })
 
