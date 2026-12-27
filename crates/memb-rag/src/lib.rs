@@ -282,19 +282,34 @@ pub fn recall(
     query: &str,
     seen: &std::collections::BTreeMap<u64, u64>,
 ) -> Result<Recalled, String> {
+    recall_in(store, query, seen, project::current())
+}
+
+fn recall_in(
+    store: &Store,
+    query: &str,
+    seen: &std::collections::BTreeMap<u64, u64>,
+    here: Option<project::Project>,
+) -> Result<Recalled, String> {
     CLOSENESS.with(|c| c.borrow_mut().take());
     let all = store.load_all_nodes()?;
     let mut filter = Filter {
         seen: seen.clone(),
         ..Filter::default()
     };
-    // A lesson of another project is no help here: left out before the ranking, like what was
-    // seen, so that it takes no place either.
-    let here = project::current().map(|p| p.label);
-    let away = all.values().filter(|n| {
-        n.form == memb_core::Form::Lesson && !memb_core::lesson_counts_in(n, here.as_deref())
+    // A lesson of another project is no help here, nor is another memory of one that the prompt does
+    // not name: left out before the ranking, like what was seen, so that they take no place either.
+    let label = here.as_ref().map(|p| p.label.as_str());
+    let lessons = all
+        .values()
+        .filter(|n| n.form == memb_core::Form::Lesson && !memb_core::lesson_counts_in(n, label));
+    filter.seen.extend(lessons.map(|n| (n.id, u64::MAX)));
+    let elsewhere = here.map_or_else(Default::default, |here| {
+        project::elsewhere(&all, &here, query)
     });
-    filter.seen.extend(away.map(|n| (n.id, u64::MAX)));
+    filter
+        .seen
+        .extend(elsewhere.iter().map(|id| (*id, u64::MAX)));
     let found = with_filter(&filter, || search(store, query))?;
     let close = CLOSENESS.with(|c| c.borrow_mut().take());
     let mut answer = Recalled {
@@ -302,7 +317,7 @@ pub fn recall(
         ..Recalled::default()
     };
     let short = query.chars().count() < RECALL_SHORT_PROMPT;
-    if (close.is_none() && short) || (found.is_empty() && seen.is_empty()) {
+    if (close.is_none() && short) || (found.is_empty() && seen.is_empty() && elsewhere.is_empty()) {
         return Ok(answer);
     }
     let known: Vec<&Node> = all.values().filter(|n| filter.saw(n)).collect();
@@ -329,6 +344,11 @@ pub fn recall(
     let is_known = |id: &u64| all.get(id).is_some_and(|n| filter.saw(n));
     let bar = Bar::new(close.as_ref(), &keyword, short, &is_known);
     answer.nodes = worth_recalling(found, &bar);
+    // They stand out by themselves too, whatever this project has.
+    let bar = Bar::new(close.as_ref(), &keyword, short, &|id| {
+        !elsewhere.contains(id)
+    });
+    answer.hints = hints(&all, &elsewhere, seen, &bar);
     let bar = Bar::new(close.as_ref(), &keyword, short, &|_| false);
     answer.already = known
         .iter()
@@ -339,6 +359,68 @@ pub fn recall(
     Ok(answer)
 }
 
+/// Most topics of other projects that one prompt points to.
+const MOST_HINTS: usize = 2;
+
+/// Work of another project that may save doing it again: the topic, and what matched in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hint {
+    pub topic: Node,
+    /// The title of the memory under the topic that matched, unless the topic did itself.
+    pub because: Option<String>,
+}
+
+/// The topics of the memories in `elsewhere` that pass, the closest first, each topic once.
+fn hints(
+    all: &std::collections::BTreeMap<u64, Node>,
+    elsewhere: &std::collections::BTreeSet<u64>,
+    seen: &std::collections::BTreeMap<u64, u64>,
+    bar: &Bar,
+) -> Vec<Hint> {
+    let mut matched: Vec<&Node> = elsewhere
+        .iter()
+        .filter_map(|id| all.get(id))
+        .filter(|n| !seen.contains_key(&n.id) && bar.passes(n))
+        .collect();
+    matched.sort_by(|a, b| bar.cosine(b).total_cmp(&bar.cosine(a)));
+    let mut found: Vec<Hint> = Vec::new();
+    for n in matched {
+        let Some(topic) = topic_among(all, elsewhere, n) else {
+            continue;
+        };
+        if seen.contains_key(&topic.id) || found.iter().any(|h| h.topic.id == topic.id) {
+            continue;
+        }
+        found.push(Hint {
+            topic: topic.clone(),
+            because: (topic.id != n.id).then(|| n.title.clone()),
+        });
+        if found.len() == MOST_HINTS {
+            break;
+        }
+    }
+    found
+}
+
+/// The topic that a memory hangs under, by a fact in between for a claim, if it is one of `among`.
+fn topic_among<'a>(
+    all: &'a std::collections::BTreeMap<u64, Node>,
+    among: &std::collections::BTreeSet<u64>,
+    node: &'a Node,
+) -> Option<&'a Node> {
+    let mut level = vec![node];
+    // A claim, its fact, the topic.
+    for _ in 0..3 {
+        let topic = |n: &&&Node| n.form == memb_core::Form::Topic && among.contains(&n.id);
+        if let Some(topic) = level.iter().find(topic) {
+            return Some(topic);
+        }
+        let above = level.iter().flat_map(|n| n.edges.iter());
+        level = above.filter_map(|e| all.get(&e.to)).collect();
+    }
+    None
+}
+
 /// What `recall` found for a prompt.
 #[derive(Debug, Default)]
 pub struct Recalled {
@@ -347,6 +429,8 @@ pub struct Recalled {
     pub by_meaning: bool,
     /// How many would have been shown too, but the conversation holds them already.
     pub already: usize,
+    /// Where another project has something like what the prompt is about.
+    pub hints: Vec<Hint>,
 }
 
 /// What a node needs to be shown to someone who did not ask for it.
@@ -2281,6 +2365,76 @@ mod tests {
         let general = lesson(30, &[]);
         let filter: BTreeMap<u64, u64> = facts.iter().map(|n| (n.id, n.updated_at_ms)).collect();
         assert!(ids(&recall(&store, &question, &filter).unwrap()).contains(&general));
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What is about another project takes no place from what is about this one, and counts as
+    /// neither found nor shown before.
+    #[test]
+    fn recall_leaves_other_projects_out_until_they_are_named() {
+        let dir = std::env::temp_dir().join(format!("memb-rag-away-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let add = |i: usize, project: &str| {
+            let projects = ("projects".to_owned(), serde_json::json!([project]));
+            let draft = Draft {
+                title: format!("Tide table {i}"),
+                desc: "Where the tide table is kept.".into(),
+                form: Form::Topic,
+                edges: vec![],
+                properties: BTreeMap::from([projects]),
+            };
+            store.remember(draft).unwrap().id
+        };
+        let there: Vec<u64> = (0..12).map(|i| add(i, "saltMarsh")).collect();
+        let ours = add(12, "dockYard");
+        let ask = |prompt: &str, folder: Option<&str>| {
+            let here = folder.and_then(|f| project::Project::of(&dir.join(f)));
+            let found = recall_in(&store, prompt, &BTreeMap::new(), here).unwrap();
+            assert_eq!(found.already, 0);
+            found.nodes.iter().map(|n| n.id).collect::<Vec<_>>()
+        };
+        let prompt = "where is the tide table kept ".repeat(4);
+        assert_eq!(ask(&prompt, Some("dockYard")), [ours]);
+        let named = ask(&format!("for salt marsh: {prompt}"), Some("dockYard"));
+        assert!(named.iter().any(|id| there.contains(id)), "{named:?}");
+        // Not named: their topics are pointed to, the memory that matched beside its topic.
+        let here = || project::Project::of(&dir.join("dockYard"));
+        let hints = |seen: &BTreeMap<u64, u64>, prompt: &str| {
+            let found = recall_in(&store, prompt, seen, here()).unwrap().hints;
+            let ids = found.iter().map(|h| (h.topic.id, h.because.clone()));
+            ids.collect::<Vec<_>>()
+        };
+        let two = hints(&BTreeMap::new(), &prompt);
+        assert_eq!(two.len(), MOST_HINTS);
+        assert!(two
+            .iter()
+            .all(|(id, why)| there.contains(id) && why.is_none()));
+        // Once in a conversation, and not when the project is named or is this one.
+        let shown = there.iter().map(|id| (*id, u64::MAX)).collect();
+        assert_eq!(hints(&shown, &prompt), []);
+        assert_eq!(
+            hints(&BTreeMap::new(), &format!("for salt marsh: {prompt}")),
+            []
+        );
+        let under = |form: Form, title: &str, to: u64| {
+            let draft = Draft {
+                title: title.into(),
+                desc: title.into(),
+                form,
+                edges: vec![memb_core::EdgeSpec::to(to)],
+                properties: BTreeMap::new(),
+            };
+            store.remember(draft).unwrap().id
+        };
+        let fact = under(Form::Fact, "Nothing alike at all", there[3]);
+        under(Form::Claim, "Buoys glow green after midnight", fact);
+        let buoys = "which buoys glow green after midnight and who has to look after them when the wind turns to the north again";
+        let why = Some("Buoys glow green after midnight".to_string());
+        assert_eq!(hints(&BTreeMap::new(), buoys), [(there[3], why)]);
+        // Without a project nobody can say what is another one.
+        assert!(ask(&prompt, None).iter().any(|id| there.contains(id)));
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }

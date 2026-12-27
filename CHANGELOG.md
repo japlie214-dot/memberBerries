@@ -5,6 +5,16 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.73.0 (2026-12-27)
+
+A chat about one project is no longer given memories of another.
+
+- **A memory of another project comes up by itself only when you name that project.** A question about the ropes of one boat brought up the rules for the ropes of another, because the words were alike. How well a memory matched did not tell useful from useless; whether you had named its project did. The beginning of a name is enough ("parcel" for `parcelBoard`). Most memories of other projects no longer come by themselves, and nearly all of the project's own still do.
+- **Of a project you did not name you get a pointer.** When one of its memories fits, a line of its own names the topic, what it is, and what matched, so that an agent can look there before it makes the same thing again. Once in a chat for each topic, two at most for a message. `hints=` in `hooks.log` counts them.
+- **Topics say what a thing is and does.** The curator and `remember` now write the description of a topic for a reader in another project, and the curator corrects one that only tells what is filed under it.
+- **What is about you, about several projects or about none comes up as before**, and so does everything in a chat that belongs to no project. An assistant that searches memb still finds all of it.
+- **Known limit:** many pointers lead to something that does not help. That is why they are one line, and only the agent's search brings the memories themselves.
+
 ## 0.72.0 (2026-12-27)
 
 memb notices what you keep saying, and keeps it as an ordinary memory.

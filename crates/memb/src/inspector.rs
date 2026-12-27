@@ -862,6 +862,9 @@ fn hook_entry(line: &str) -> Option<Entry> {
     let n = |k: &str| get(k).parse::<u64>().unwrap_or(0);
     let (outcome, took) = (get("outcome"), n("elapsed_ms"));
     let (tone, text) = match outcome {
+        "recall-injected" if n("injected") == 0 && n("hints") > 0 => {
+            ("", "Pointed to another project".to_string())
+        }
         "recall-injected" if n("injected") == 1 => ("", "Recalled 1 memory".to_string()),
         "recall-injected" => ("", format!("Recalled {} memories", n("injected"))),
         "recall-empty" if get("why") == "model-not-ready" => (
@@ -1245,6 +1248,18 @@ mod tests {
         assert_eq!(stamp_ms("2026-12-01 04:27:42Z"), Some(1_796_099_262_000));
         assert_eq!(stamp_ms("2000-02-29 00:00:00Z"), Some(951_782_400_000));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_pointer_to_another_project_is_not_told_as_nothing_recalled() {
+        let told = |injected: u32, hints: &str| {
+            let line = format!("300 host=cc event=prompt-submit outcome=recall-injected stage=recall captured=1 matched=0 injected={injected} elapsed_ms=90 why= ids=7 lines=0 already=0 lessons=0{hints}");
+            hook_entry(&line).unwrap().text
+        };
+        assert_eq!(told(0, " hints=1"), "Pointed to another project");
+        assert_eq!(told(2, " hints=1"), "Recalled 2 memories");
+        // A line from before there were pointers.
+        assert_eq!(told(1, ""), "Recalled 1 memory");
     }
 
     #[test]
