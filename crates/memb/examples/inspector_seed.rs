@@ -468,7 +468,7 @@ fn main() -> Result<(), String> {
     }
     for (name, text) in [
         ("hooks.log", hooks),
-        ("daemon.log", "2026-12-15 08:45:10Z memb: routine done; swept 3, staged 2, pruned 1 thin scroll(s), proposed 0 merge(s)\n2026-12-16 08:45:08Z memb: routine failed at mirror: could not write the snapshot; retrying in 15 minutes\n2026-12-16 09:00:11Z memb: routine done; swept 2, staged 4, pruned 0 thin scroll(s), proposed 1 merge(s)\n".into()),
+        ("daemon.log", "2026-12-15 08:45:10Z memb: routine done; swept 3, staged 2, pruned 1 thin scroll(s)\n2026-12-16 08:45:08Z memb: routine failed at mirror: could not write the snapshot; retrying in 15 minutes\n2026-12-16 09:00:11Z memb: routine done; swept 2, staged 4, pruned 0 thin scroll(s), proposed 1 merge(s)\n".into()),
         ("memb.log", format!("{} search busy the store is in use by another process\n", secs - 70_000)),
     ] {
         std::fs::write(root.join(name), text).map_err(|e| e.to_string())?;
