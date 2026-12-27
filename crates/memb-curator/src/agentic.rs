@@ -40,7 +40,7 @@ pub struct RunPacket {
     pub hash: String,
     pub chunk_ids: Vec<String>,
     pub view: Value,
-    /// The two lessons it asks about; such a packet may have no chunk.
+    /// The two memories it asks about, the one to keep first; two lessons may come without a chunk.
     #[serde(default)]
     pub pair: Option<[u64; 2]>,
 }
@@ -119,6 +119,36 @@ impl RunSpec {
             summarize: false,
             repeats: Vec::new(),
         }
+    }
+
+    /// Whether `proposed` takes something else out of conversations that are here only for the
+    /// question whether two memories are one. They were curated long ago: reading them again for
+    /// more would save what was left out on purpose, and change memories nobody asked about.
+    pub fn strays_from_a_pair(&self, proposed: &Proposed) -> bool {
+        let about: Vec<u64> = match &proposed.action {
+            CuratorAction::Update { id, .. } | CuratorAction::Retract { id, .. } => vec![*id],
+            CuratorAction::LessonMerge {
+                keep_id, retire_id, ..
+            } => vec![*keep_id, *retire_id],
+            _ => Vec::new(),
+        };
+        // Which of the two goes is settled as well: a run that withdrew one and the next run the
+        // other would leave none.
+        let goes = matches!(&proposed.action, CuratorAction::Retract { .. });
+        let allows = |p: &RunPacket| {
+            p.pair.is_none_or(|pair| {
+                let of = if goes { &pair[1..] } else { &pair[..] };
+                !about.is_empty() && about.iter().all(|id| of.contains(id))
+            })
+        };
+        proposed.source_chunks.iter().any(|c| {
+            let mut holding = self
+                .packets
+                .iter()
+                .filter(|p| p.chunk_ids.contains(c))
+                .peekable();
+            holding.peek().is_some() && !holding.any(allows)
+        })
     }
 
     /// A run that writes the summaries of these chunks, each given with its session.
@@ -753,7 +783,7 @@ Guidelines (use your judgment; the method is yours):\n\
 - Write \"the owner\" or \"they\" for the person, never \"he\" or \"she\", unless they said so themself.\n\
 - The topic \"{owner}\" is there from the start. What is about the person themself, or how they like work done in every project, goes under it; never make a second one such as \"User preferences\". Something about one project goes under that project.\n\
 - `properties.start` true on a lesson puts it among the at most {most} a session starts with; a lesson with `projects` takes a place only there. Give the places to what most likely prevents a correction in ordinary work: corrected on several days, in several projects or often in that one. A lesson nobody had to repeat lately is working: move it out only for a stronger one, by an UPDATE of each.\n\
-- A packet with the reason look_alike_but_projects_differ holds two nodes that say nearly the same. Read their chunks. If they are one thing: UPDATE the one you keep (with `patch.parents` and `patch.properties.projects` as they are true now: where the conversations disagree the latest one counts, where both still hold name both) and RETRACT the other. If they are two things, or you cannot tell, leave both and defer.\n\
+- A packet with the reason memories_look_alike or look_alike_but_projects_differ holds two nodes that may be one. Look for what only one of them says: a name, a number, a condition, another feature, another part of the subject. Names that differ (\"the tide table is private\", \"the harbour map is private\") make two memories, and so do two features of one tool. They are one thing only when they answer the same question about the same subject. Then keep the first one: when the other says anything it does not, UPDATE it first, so that its `title` and `desc` hold every name, number and condition of both, with `patch.parents` listing the topics or facts of both; after that RETRACT the second, never the first, citing the packet's chunks. Nothing that either says may get lost: when it does not fit into one `desc`, leave both. When the projects differ, read the chunks and write `patch.properties.projects` as it is true now: where the conversations disagree the latest one counts, where both still hold name both. If they are two things, or you cannot tell, leave both and defer. The chunks of such a packet, and of one with two lessons, were curated long ago: use them only to answer its question, and propose nothing else from them.\n\
 - A packet with the reason lessons_look_alike holds two lessons that may be one (`lesson` has their when, aim, unless, triggers and details); it may have no chunks. Ask of each: would an agent that follows this one, in its spirit, also do what the other asks? If that holds for one of them, they are one lesson: a different example, kind of file or wording, or a narrower case of the same goal, does not make two, and a detail worth keeping goes into the merged text. They are two when they ask for different or opposite behaviour, serve different goals, or one is a rule for one project beside the general one; then, or when you cannot tell, leave both, and defer the packet's chunks if it has any. For one lesson, LESSON_MERGE {{keep_id, retire_id, patch}}: keep the one that says the goal best and write in the patch what the merged lesson should say, in at most 500 bytes of `desc`, with `when`, `aim` and `unless` that still cover both, and only the triggers worth keeping. Their `details` are put one after the other unless the patch gives merged ones. Nothing that either lesson asks for may get lost. The same action joins two lessons you notice yourself. Every merge waits for the person.\n\
 - A message that begins with \"[The agent's summary of the conversation so far\" is the agent's own retelling. Use it to understand what was tried, what failed and what was decided; it can be wrong, and each one repeats the one before. Where the person's own words differ, theirs count, and a repetition is not new evidence.\n\
 - propose queues one proposal (up to {max_proposals} in this run). A fact can hang under a topic you proposed in this run, and a claim under a fact you proposed, by naming it in after_proposals and leaving parents empty. A refusal comes back as an error that names the field: read it and call again. review shows what you queued and what is still unanswered; withdraw takes one of yours back.\n\
@@ -994,6 +1024,8 @@ mod tests {
             "never open a topic for them",
             "A topic is a standing subject",
             "says what the subject is and does",
+            "memories_look_alike",
+            "Nothing that either says may get lost",
             "is ONE node",
             "never a new fact",
             "is not already_known: UPDATE that node",

@@ -193,7 +193,10 @@ pub const PROJECTS_DIFFER: &str = "look_alike_but_projects_differ";
 /// The reason of a packet about two lessons that look alike. It may hold no conversation.
 pub const LESSONS_ALIKE: &str = "lessons_look_alike";
 
-/// The packet for such a pair (see `consolidate::find_pairs` and `lesson_pairs`): both nodes, and the
+/// The reason of a packet that holds two facts, or two claims, that may say the same.
+pub const MEMORIES_ALIKE: &str = "memories_look_alike";
+
+/// The packet for such a pair (see `consolidate::alike_pairs` and `lesson_pairs`): both nodes, and the
 /// conversations they came from that the store still holds.
 pub fn pair_packet(
     reason: &str,
@@ -226,7 +229,7 @@ pub fn pair_packet(
             .collect(),
         conflict_hint: reason == PROJECTS_DIFFER,
         hash: hash.to_owned(),
-        pair: (reason == LESSONS_ALIKE).then(|| pair.map(|n| n.id)),
+        pair: Some(pair.map(|n| n.id)),
         chunks,
     }
 }

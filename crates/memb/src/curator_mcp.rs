@@ -1141,6 +1141,9 @@ impl Curator {
         if !sources.is_empty() && !sources.iter().any(|c| spec.session_of(c).is_some()) {
             return Err("source_chunks must name at least one chunk of this run".into());
         }
+        if spec.strays_from_a_pair(&proposed) {
+            return Err("this chunk is here only for the question whether two memories are one: UPDATE one of the two and RETRACT the second, never the first (LESSON_MERGE for lessons), or defer it; everything else in it was curated before".into());
+        }
         let pairs: Vec<(String, String)> = sources
             .iter()
             .filter_map(|c| session(c).map(|s| (s, c.clone())))

@@ -105,7 +105,7 @@ fn scheduled_outcome(fail_mirror: bool, prefix: &str) -> String {
 fn successful_scheduled_outcome_survives_daemon_exit() {
     scheduled_outcome(
         false,
-        "routine done; swept 0, staged 0, pruned 0 thin scroll(s), proposed 0 merge(s)",
+        "routine done; swept 0, staged 0, pruned 0 thin scroll(s)",
     );
 }
 

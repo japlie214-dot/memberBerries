@@ -5,6 +5,14 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.73.1 (2026-12-27)
+
+memb no longer loses a memory that only looks like another one.
+
+- **Two memories that look alike are read before one of them goes.** Once a day memb joined facts and claims that were close in meaning, by a number alone: it kept the older text and withdrew the other, with all that only the other said. "The tide table is private" could swallow "the harbour map is private". Now the curator gets both, with the chats they came from. It withdraws one only when they are the same memory, and first writes into the other what was missing there. If in doubt, both stay.
+- **What was joined before stays joined until you undo it.** `memb proposals --status applied` lists the steps: an `UPDATE` followed by a `RETRACT` without a run. `memb proposals rollback <id>` brings the memory back, the `RETRACT` first.
+- The line `routine done` in the log no longer counts merges.
+
 ## 0.73.0 (2026-12-27)
 
 A chat about one project is no longer given memories of another.

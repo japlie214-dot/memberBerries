@@ -951,7 +951,6 @@ fn daemon_once(
 #[derive(Default, Debug)]
 struct Maintenance {
     pruned_scrolls: usize,
-    merges_proposed: usize,
     /// Database file size before and after compaction, if it ran.
     compacted: Option<(u64, u64)>,
 }
@@ -1053,9 +1052,6 @@ fn daemon_once_report(
             })
             .map_err(|_| "scroll pruning: could not prune old recall records")?;
         ensure_embedding_model(store.root(), cfg);
-        // Phase 4 consolidation: near-duplicate knowledge or claims become pending merge
-        // proposals (needs an embedding backend; nothing is applied here).
-        report.merges_proposed = curate::consolidate_routine(store, cfg, now);
         // Opt-in only: this sends conversation text to the configured command with nobody
         // at the keyboard. A failing or unavailable model never fails the routine (the
         // sweep, staging and mirror succeeded, and the chunks stay staged for the next
@@ -1393,7 +1389,6 @@ fn run_routine_now() -> i32 {
                     "swept": swept,
                     "staged": staged,
                     "pruned_scrolls": report.pruned_scrolls,
-                    "merges_proposed": report.merges_proposed,
                     "db_bytes_before": report.compacted.map(|c| c.0),
                     "db_bytes_after": report.compacted.map(|c| c.1),
                 })
@@ -1730,9 +1725,8 @@ fn daemon_run(cli_mirror_root: Option<&Path>) -> Result<(), String> {
         let mut report = Maintenance::default();
         match daemon_once_report(&store, &cfg, now_ms()?, mirror_root, false, &mut report) {
             Ok(Some((swept, staged))) => daemon_maintenance_log(log_root, &format!(
-                "memb: routine done; swept {swept}, staged {staged}, pruned {} thin scroll(s), proposed {} merge(s){}",
+                "memb: routine done; swept {swept}, staged {staged}, pruned {} thin scroll(s){}",
                 report.pruned_scrolls,
-                report.merges_proposed,
                 report.compacted.map_or(String::new(), |(a, b)| format!(", database {} -> {} KiB", a / 1024, b / 1024))
             )),
             Ok(None) => {}

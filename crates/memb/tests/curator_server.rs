@@ -1266,6 +1266,46 @@ fn a_second_look_knows_the_first_and_does_not_repeat_it() {
     assert!(!err, "{ok}");
 }
 
+#[test]
+fn the_conversations_of_two_memories_that_look_alike_serve_only_that_question() {
+    let run = Run::new("alike", 8, 600_000);
+    let store = Store::open(&run.root).unwrap();
+    let twin = node(&store, Form::Fact, "The gate of a release", Some(run.topic));
+    let other = node(&store, Form::Fact, "Harbour dues", Some(run.topic));
+    drop(store);
+    let file = run.root.join("curator-run").join("r1.json");
+    let mut spec: RunSpec = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    spec.packets[0].pair = Some([run.fact, twin]);
+    std::fs::write(&file, serde_json::to_vec(&spec).unwrap()).unwrap();
+    let mut a = run.agent();
+    for more in [
+        json!({"action":"CLAIM_ADD","title":"Tags are signed","desc":"Every tag is signed","parents":[run.fact],"source_chunks":[CHUNK]}),
+        json!({"action":"RETRACT","id":other,"source_chunks":[CHUNK]}),
+        // The first is the one to keep.
+        json!({"action":"RETRACT","id":run.fact,"source_chunks":[CHUNK]}),
+    ] {
+        let (told, err) = a.tool("propose", more);
+        assert!(
+            err && told.contains("whether two memories are one"),
+            "{told}"
+        );
+    }
+    let (ok, err) = a.tool(
+        "propose",
+        json!({"action":"RETRACT","id":twin,"source_chunks":[CHUNK]}),
+    );
+    assert!(!err, "{ok}");
+    // The same conversation as evidence of its own is read for everything it holds.
+    drop(a);
+    let mut own = spec.packets[0].clone();
+    (own.index, own.pair) = (2, None);
+    spec.packets.push(own);
+    std::fs::write(&file, serde_json::to_vec(&spec).unwrap()).unwrap();
+    let mut a = run.agent();
+    let (ok, err) = a.tool("propose", json!({"action":"CLAIM_ADD","title":"Tags are signed","desc":"Every tag is signed","parents":[run.fact],"source_chunks":[CHUNK]}));
+    assert!(!err, "{ok}");
+}
+
 /// A run that writes summaries: other tools, and a summary only of what was read to its end.
 #[test]
 fn a_summary_is_saved_once_and_only_of_a_chunk_that_was_read_to_its_end() {

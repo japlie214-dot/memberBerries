@@ -715,13 +715,8 @@ impl Models {
                     notice,
                 );
                 if first && self.second_look && run.result.is_ok() {
-                    // Another agent, with fresh eyes, on what this one has settled. Two lessons that
-                    // look alike are one question, answered already.
-                    let of: Vec<usize> = before
-                        .iter()
-                        .copied()
-                        .filter(|&i| !pass.unsettled.contains(&i) && !packets[i].chunks.is_empty())
-                        .collect();
+                    // Another agent, with fresh eyes, on what this one has settled.
+                    let of = for_a_second_look(&before, &pass.unsettled, packets);
                     if !of.is_empty() {
                         // Without the list a second look would repeat the first: then none.
                         second = earlier_proposals(store, &seen.proposals)
@@ -760,6 +755,18 @@ impl Models {
         }
         Ok(())
     }
+}
+
+/// The packets of `before` that are settled and worth a second look. Whether two memories are one is
+/// a single question, answered already.
+fn for_a_second_look(
+    before: &[usize],
+    unsettled: &[usize],
+    packets: &[&packets::LinkedPacket],
+) -> Vec<usize> {
+    let mut of = before.to_vec();
+    of.retain(|i| !unsettled.contains(i) && packets[*i].pair.is_none());
+    of
 }
 
 /// One finished run of an agent.
@@ -875,18 +882,13 @@ fn known_projects(store: &Store) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// Packets for nodes that look like duplicates but name different projects: code cannot tell which
-/// is right now, so the curator gets both with the conversations they came from. And packets for
-/// lessons that look alike.
-fn disputed_packets(
-    store: &Store,
-    now: u64,
-    ttl: u64,
-) -> Result<Vec<packets::LinkedPacket>, String> {
+/// Packets for memories that look alike, lessons too: code cannot tell whether two are one, so the
+/// curator gets both with the conversations they came from.
+fn alike_packets(store: &Store, now: u64, ttl: u64) -> Result<Vec<packets::LinkedPacket>, String> {
     let Some((_, vectors)) = memb_rag::node_vectors(store)? else {
         return Ok(Vec::new());
     };
-    let mut made = disputes_of(store, &vectors, now, ttl)?;
+    let mut made = alike_memories(store, &vectors, now, ttl)?;
     made.extend(alike_lessons(store, &vectors, now, ttl)?);
     Ok(made)
 }
@@ -904,7 +906,7 @@ fn alike_lessons(
     let mut fresh =
         |p: &LessonPair| store.with_db(|db| links::hash_seen(db, &p.hash, now, ttl)) == Ok(false);
     let mut made = Vec::new();
-    for p in lesson_pairs(&nodes, vectors, MAX_MERGES_PER_RUN, &mut fresh) {
+    for p in lesson_pairs(&nodes, vectors, MOST_PAIRS_PER_RUN, &mut fresh) {
         let [Some(a), Some(b)] = p.ids.map(|id| nodes.get(&id)) else {
             continue;
         };
@@ -923,15 +925,16 @@ fn alike_lessons(
     Ok(made)
 }
 
-fn disputes_of(
+fn alike_memories(
     store: &Store,
     vectors: &[(u64, memb_embed::QuantizedVec)],
     now: u64,
     ttl: u64,
 ) -> Result<Vec<packets::LinkedPacket>, String> {
+    use memb_curator::consolidate::{alike_pairs, AlikePair};
     let nodes = store.load_all_nodes()?;
-    let said = |plan: &memb_curator::consolidate::MergePlan| {
-        let ids: Vec<String> = plan
+    let said = |pair: &AlikePair| {
+        let ids: Vec<String> = pair
             .sources
             .iter()
             .map(|(_, chunk)| chunk.clone())
@@ -939,22 +942,24 @@ fn disputes_of(
         store.with_db(|db| memb_scroll::chunks_by_id(db, &ids))
     };
     // Only pairs not judged yet, whose conversations the store still holds.
-    let mut wanted = |plan: &memb_curator::consolidate::MergePlan| {
-        let seen = store.with_db(|db| links::hash_seen(db, &plan.hash, now, ttl));
-        seen == Ok(false) && said(plan).is_ok_and(|chunks| !chunks.is_empty())
+    let mut wanted = |pair: &AlikePair| {
+        let seen = store.with_db(|db| links::hash_seen(db, &pair.hash, now, ttl));
+        seen == Ok(false) && said(pair).is_ok_and(|chunks| !chunks.is_empty())
     };
-    let (_, disputes) =
-        memb_curator::consolidate::find_pairs(&nodes, vectors, MAX_MERGES_PER_RUN, &mut wanted);
     let mut made = Vec::new();
-    for d in disputes {
-        let (Some(a), Some(b)) = (nodes.get(&d.survivor), nodes.get(&d.duplicate)) else {
+    for d in alike_pairs(&nodes, vectors, MOST_PAIRS_PER_RUN, &mut wanted) {
+        let (Some(a), Some(b)) = (nodes.get(&d.keep), nodes.get(&d.other)) else {
             continue;
         };
         let mut chunks = said(&d)?;
         // The latest first: they say what is true now.
         chunks.sort_by_key(|c| std::cmp::Reverse(c.created_at_ms));
         made.push(packets::pair_packet(
-            packets::PROJECTS_DIFFER,
+            if d.projects_differ {
+                packets::PROJECTS_DIFFER
+            } else {
+                packets::MEMORIES_ALIKE
+            },
             [a, b],
             d.cosine,
             &d.hash,
@@ -1108,7 +1113,7 @@ pub fn run_curate(
     let link_set = store.with_db(|db| links::read_links(db, &ids))?;
     let ttl = ttl_ms(cfg);
     let mut all_packets = packets::build_linked_packets(&staged, &link_set, &all_nodes);
-    match disputed_packets(store, now, ttl) {
+    match alike_packets(store, now, ttl) {
         Ok(more) => all_packets.extend(more),
         Err(reason) => {
             let _ = writeln!(notice, "memb: duplicates were not compared: {reason}");
@@ -1581,63 +1586,8 @@ pub fn threshold_due(store: &Store, now: u64) -> Result<bool, String> {
     Ok(now.saturating_sub(last) >= THRESHOLD_COOLDOWN_MS)
 }
 
-/// Merge plans one routine run may turn into proposals (two proposals each).
-const MAX_MERGES_PER_RUN: usize = 3;
-
-/// Phase 4 graph consolidation: turns near-duplicate knowledge or claim nodes into pending
-/// proposals (an update of the survivor and a retraction of the duplicate), at most
-/// [`MAX_MERGES_PER_RUN`] per run, and never the same pair twice until one of the two
-/// nodes changes. Nothing is applied here: the proposals wait for you like any other, and
-/// `memb proposals rollback` reverses an applied merge. Returns how many merges were proposed.
-pub fn consolidation_pass(
-    store: &Store,
-    cfg: &Config,
-    now: u64,
-    vectors: &[(u64, memb_embed::QuantizedVec)],
-) -> Result<usize, String> {
-    let pending = store
-        .with_db(|db| ledger::list(db, Some(&Status::Pending), 200))?
-        .len();
-    if pending + 2 * MAX_MERGES_PER_RUN > ledger::MAX_PENDING {
-        return Ok(0);
-    }
-    let nodes = store.load_all_nodes()?;
-    let ttl = ttl_ms(cfg);
-    let mut made = 0;
-    let mut fresh = |plan: &memb_curator::consolidate::MergePlan| {
-        store.with_db(|db| links::hash_seen(db, &plan.hash, now, ttl)) == Ok(false)
-    };
-    let (plans, _) =
-        memb_curator::consolidate::find_pairs(&nodes, vectors, MAX_MERGES_PER_RUN, &mut fresh);
-    for plan in plans {
-        let (update, retract) = plan.action_json();
-        // Validated now and again when applied, like every other proposal.
-        let valid = [&update, &retract].iter().all(|json| {
-            serde_json::from_value::<CuratorAction>((*json).clone())
-                .ok()
-                .is_some_and(|action| Proposal::prepare(action, &plan.sources).is_ok())
-        });
-        if !valid {
-            continue;
-        }
-        store.with_db(|db| {
-            ledger::add(db, now, update.clone(), plan.sources.clone())?;
-            ledger::add(db, now, retract.clone(), plan.sources.clone())?;
-            links::record_hashes(db, std::slice::from_ref(&plan.hash), now, ttl)
-        })?;
-        made += 1;
-    }
-    Ok(made)
-}
-
-/// The routine's consolidation step: needs an embedding backend (without one there are no
-/// vectors, so nothing is proposed). Failures never fail the routine.
-pub fn consolidate_routine(store: &Store, cfg: &Config, now: u64) -> usize {
-    match memb_rag::node_vectors(store) {
-        Ok(Some((_tag, vectors))) => consolidation_pass(store, cfg, now, &vectors).unwrap_or(0),
-        _ => 0,
-    }
-}
+/// Pairs of memories, and as many of lessons, that one run asks the curator to compare.
+const MOST_PAIRS_PER_RUN: usize = 3;
 
 /// Layer 1: agents write a summary of each staged chunk that has none yet (at most
 /// `MAX_SUMMARIES_PER_RUN`), then a local embedding of each summary. When there is none
@@ -2353,7 +2303,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicates_of_different_projects_go_to_the_curator_with_their_conversations() {
+    fn memories_that_look_alike_go_to_the_curator_with_their_conversations() {
         let (store, root) = temp_store("disputes");
         let topic = store
             .remember(memb_core::Draft {
@@ -2397,19 +2347,22 @@ mod tests {
         let a = knowledge(&store, "deploys with hcx", topic, &chunks[0]);
         let b = knowledge(&store, "deployed with hcx", topic, &chunks[1]);
         let vectors = [(a, unit(1.0, 0.0)), (b, unit(1.0, 0.01))];
-        assert!(disputes_of(&store, &vectors, 5, DAY_MS).unwrap().is_empty());
+        let found = alike_memories(&store, &vectors, 5, DAY_MS).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].reason, packets::MEMORIES_ALIKE);
+        assert_eq!(found[0].pair, Some([a, b]));
+        let mut plain = found[0].clone();
+        plain.pair = None;
+        let all = [&found[0], &plain, &plain];
+        assert_eq!(for_a_second_look(&[0, 1, 2], &[2], &all), [1]);
+        assert_eq!(found[0].related_nodes[0].id, a, "the one to keep first");
         for (id, project) in [(a, "pier"), (b, "harbour")] {
             let mut patch = memb_core::NodePatch::default();
             let projects = [("projects".to_owned(), json!([project]))];
             patch.properties = Some(projects.into_iter().collect());
             store.update(id, patch).unwrap();
         }
-        assert_eq!(
-            consolidation_pass(&store, &Config::default(), 5, &vectors).unwrap(),
-            0,
-            "code does not merge them"
-        );
-        let found = disputes_of(&store, &vectors, 5, DAY_MS).unwrap();
+        let found = alike_memories(&store, &vectors, 5, DAY_MS).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].reason, packets::PROJECTS_DIFFER);
         let order: Vec<&str> = found[0].chunks.iter().map(|c| &*c.chunk_id).collect();
@@ -2421,7 +2374,7 @@ mod tests {
         store
             .with_db(|db| links::record_hashes(db, &judged, 5, DAY_MS))
             .unwrap();
-        let again = disputes_of(&store, &vectors, 5, DAY_MS).unwrap();
+        let again = alike_memories(&store, &vectors, 5, DAY_MS).unwrap();
         assert!(again.is_empty());
         let _ = std::fs::remove_dir_all(root);
     }
@@ -2487,117 +2440,6 @@ mod tests {
     fn unit(x: f32, y: f32) -> memb_embed::QuantizedVec {
         let n = (x * x + y * y).sqrt();
         memb_embed::QuantizedVec::from_f32(&[x / n, y / n])
-    }
-
-    #[test]
-    fn a_seeded_near_duplicate_pair_is_proposed_once_merged_on_approval_and_the_merge_is_reversible(
-    ) {
-        let (store, root) = temp_store("consolidate");
-        let cfg = Config::default();
-        let topic = store
-            .remember(memb_core::Draft {
-                title: "topic".into(),
-                desc: "t".into(),
-                form: memb_core::Form::Topic,
-                edges: vec![],
-                properties: Default::default(),
-            })
-            .unwrap()
-            .id;
-        let other_topic = store
-            .remember(memb_core::Draft {
-                title: "other".into(),
-                desc: "t".into(),
-                form: memb_core::Form::Topic,
-                edges: vec![],
-                properties: Default::default(),
-            })
-            .unwrap()
-            .id;
-        let a = knowledge(&store, "use redb", topic, "c1");
-        let b = knowledge(&store, "we use redb", other_topic, "c2");
-        let c = knowledge(&store, "something else", topic, "c3");
-        let vectors = vec![
-            (a, unit(1.0, 0.0)),
-            (b, unit(0.99, 0.1)),
-            (c, unit(0.0, 1.0)),
-        ];
-        let now = 5_000_000_000_000u64;
-        assert_eq!(consolidation_pass(&store, &cfg, now, &vectors).unwrap(), 1);
-        let pending = store
-            .with_db(|db| ledger::list(db, Some(&Status::Pending), 50))
-            .unwrap();
-        assert_eq!(
-            pending.len(),
-            2,
-            "an update of the survivor and a retraction of the duplicate"
-        );
-        // Not proposed again for the same pair at the same versions.
-        assert_eq!(
-            consolidation_pass(&store, &cfg, now + 1000, &vectors).unwrap(),
-            0
-        );
-        assert_eq!(
-            store
-                .with_db(|db| ledger::list(db, Some(&Status::Pending), 50))
-                .unwrap()
-                .len(),
-            2
-        );
-        // Nothing changed until the user approves.
-        assert_eq!(
-            store.load_all_nodes().unwrap().get(&b).unwrap().status,
-            memb_core::NodeStatus::Active
-        );
-        let ids: Vec<u64> = pending.iter().map(|p| p.id).collect();
-        for id in &ids {
-            let mut out = Vec::new();
-            let applied = apply_interactive(
-                &store,
-                &cfg,
-                *id,
-                now + 2000,
-                &mut std::io::Cursor::new(format!("APPLY {id}\n")),
-                &mut out,
-            )
-            .unwrap();
-            assert!(applied, "{}", String::from_utf8_lossy(&out));
-        }
-        let nodes = store.load_all_nodes().unwrap();
-        assert_eq!(
-            nodes.get(&b).unwrap().status,
-            memb_core::NodeStatus::Retracted
-        );
-        let survivor = nodes.get(&a).unwrap();
-        assert_eq!(survivor.properties["merged_from"], json!([b]));
-        assert!(
-            survivor.has_edge_to(topic) && survivor.has_edge_to(other_topic),
-            "the duplicate's parent edge moved to the survivor"
-        );
-        let sources = survivor.properties["source_chunks"].as_array().unwrap();
-        assert!(sources.len() >= 2, "provenance of both nodes: {sources:?}");
-        // Reversible: roll both proposals back and the graph is as it was.
-        for id in ids.iter().rev() {
-            let mut out = Vec::new();
-            let done = rollback_interactive(
-                &store,
-                *id,
-                now + 3000,
-                &mut std::io::Cursor::new(format!("ROLLBACK {id}\n")),
-                &mut out,
-            )
-            .unwrap();
-            assert!(done, "{}", String::from_utf8_lossy(&out));
-        }
-        let nodes = store.load_all_nodes().unwrap();
-        assert_eq!(nodes.get(&b).unwrap().status, memb_core::NodeStatus::Active);
-        assert!(!nodes
-            .get(&a)
-            .unwrap()
-            .properties
-            .contains_key("merged_from"));
-        assert_eq!(nodes.get(&a).unwrap().parent_ids(), vec![topic]);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
