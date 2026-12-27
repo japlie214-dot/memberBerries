@@ -1652,6 +1652,50 @@ fn a_chunk_without_a_summary_does_not_stop_the_curation_of_the_rest() {
     assert_eq!(json_line(&out.stdout)["proposals"], json!([1]), "{err}");
 }
 
+/// Two memories that look alike and no new conversation: when no model could judge them, that is a
+/// failure and no finished run, so it is tried again soon.
+#[test]
+fn a_pair_that_nobody_could_judge_is_a_failed_run() {
+    let port = same_meaning_service();
+    let dir = Dir::new(
+        "pairfail",
+        &format!("\n[embeddings]\nport = {port}\nmodel_id = \"synthetic-v1\"\n"),
+    );
+    let topic = dir.seed();
+    let store = dir.store();
+    for title in ["The gate runs before a tag", "No tag without the gate"] {
+        let cited = json!([{"session_id": "sess1", "chunk_id": CHUNK}]);
+        store
+            .remember(Draft {
+                title: title.into(),
+                desc: "The gate comes first".into(),
+                form: Form::Fact,
+                edges: memb_core::edges_to(&[topic]),
+                properties: [("source_chunks".to_string(), cited)].into(),
+            })
+            .unwrap();
+    }
+    store
+        .with_db(|db| memb_scroll::mark_chunks_curated(db, &[CHUNK.to_string()]))
+        .unwrap();
+    drop(store);
+    dir.reply(&json!("only words"));
+    let out = dir.run(&["curate"], "");
+    let err = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("without settling 1 packet(s)"), "{err}");
+    // It comes again, and a model that answers settles it for good.
+    dir.reply(&json!([{"action": "DEFER", "source_chunks": [CHUNK]}]));
+    let out = dir.run(&["curate"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let summary = json_line(&out.stdout);
+    assert_eq!(summary["packets"], 1, "{summary}");
+    let last = dir.given().pop().unwrap();
+    assert_eq!(last["packets"][0]["view"]["reason"], "memories_look_alike");
+    let again = json_line(&dir.run(&["curate"], "").stdout);
+    assert_eq!(again["packets"], 0, "{again}");
+}
+
 /// Nobody can curate: that is said, and nothing expires meanwhile.
 #[test]
 fn without_a_program_that_can_work_as_an_agent_nothing_is_curated_or_lost() {

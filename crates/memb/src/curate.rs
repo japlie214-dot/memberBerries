@@ -1200,7 +1200,8 @@ pub fn run_curate(
             .or_else(|| pass.resume_at.map(|at| come_back(at, now)))
             .unwrap_or_else(|| "no model could judge them".into());
         let progress = !pass.proposals.is_empty() || !pass.settled.is_empty();
-        if !progress && pass.unsettled.iter().any(|&i| sent[i].pair.is_none()) {
+        let lessons = |i: usize| sent[i].reason == packets::LESSONS_ALIKE;
+        if !progress && pass.unsettled.iter().any(|&i| !lessons(i)) {
             return Err(why);
         }
         let _ = writeln!(
