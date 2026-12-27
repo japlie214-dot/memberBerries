@@ -25,7 +25,7 @@ Save only what the user asked for. When you notice something worth keeping that 
 | It is already there | Write nothing; tell the user it is already saved |
 | The user says it is wrong, or to forget it | `retract` that node. If a reply says others depend on it, tell the user which and ask |
 
-4. **Place it.** A fact hangs under a topic: a standing subject such as a project, a tool, a system or a person. Use the topic the search showed; search the project's name if none did. Make a new topic (`form: "topic"`, no edges) only when nothing fits. How the user likes to work in general goes under the topic "About Owner", which every memb has; never make a second one. When a fact belongs to two topics, give it two edges; do not save it twice.
+4. **Place it.** A fact hangs under a topic: a standing subject such as a project, a tool, a system or a person. Use the topic the search showed; search the project's name if none did. Make a new topic (`form: "topic"`, no edges) only when nothing fits; its `desc` says what the thing, or that part of a project, is and does, so that an agent in another project sees whether it could use it. How the user likes to work in general goes under the topic "About Owner", which every memb has; never make a second one. When a fact belongs to two topics, give it two edges; do not save it twice.
 5. **Look at the neighbours.** When what the user said makes a memory you found untrue or out of date, correct that one too, and say so.
 6. **Read the reply.** `close_to` lists memories that may say the same. If one does, `update` it with what is new and `retract` the node you just made.
 7. **Tell the user in one line** what is saved and where, for example: Saved under Pier Console: "Deploy only with hcx" (#125).

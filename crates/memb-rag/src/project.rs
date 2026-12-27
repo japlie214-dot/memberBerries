@@ -139,15 +139,27 @@ pub struct Project {
 
 impl Project {
     pub fn of(cwd: &Path) -> Option<Self> {
-        let label = home_of(cwd).file_name()?.to_str()?.to_owned();
-        let name = words(&label, false).concat();
+        Self::called(home_of(cwd).file_name()?.to_str()?)
+    }
+
+    fn called(label: &str) -> Option<Self> {
+        let name = words(label, false).concat();
         if name.chars().count() < 2 || NO_NAME.contains(&name.as_str()) {
             return None;
         }
         Some(Self {
-            parts: words(&label, true),
-            label,
+            parts: words(label, true),
+            label: label.to_owned(),
             name,
+        })
+    }
+
+    /// Whether a text with these words names the project: whole, or by its beginning, as people
+    /// shorten a name ("parcel" for `parcelBoard`).
+    fn is_named_in(&self, said: &[String]) -> bool {
+        (0..said.len()).any(|i| {
+            opens_with(&said[i..], &self.name)
+                || (said[i].chars().count() >= 4 && self.name.starts_with(said[i].as_str()))
         })
     }
 
@@ -168,10 +180,10 @@ impl Project {
                     continue;
                 }
                 let under = || n.edges.iter().any(|e| ours.contains(&e.to));
-                let title = words(&n.title, false);
                 let yes = match (named(n), &form) {
                     (Some(all), _) => all.iter().any(|p| self.is(p)),
                     (None, Form::Topic) => {
+                        let title = words(&n.title, false);
                         // `project` is the older property of a topic: one name or several.
                         let old = n.properties.get("project");
                         let is_it = |p: &Value| p.as_str().is_some_and(|p| self.is(p));
@@ -186,8 +198,10 @@ impl Project {
                     // A short name ("web", "api") is an ordinary word in the titles of others.
                     (None, Form::Fact) => {
                         under()
-                            || (inside
-                                && (0..title.len()).any(|i| opens_with(&title[i..], &self.name)))
+                            || (inside && {
+                                let title = words(&n.title, false);
+                                (0..title.len()).any(|i| opens_with(&title[i..], &self.name))
+                            })
                     }
                     (None, _) => under(),
                 };
@@ -217,6 +231,57 @@ pub fn known<'a>(nodes: &'a BTreeMap<u64, Node>, cwd: &Path) -> Option<(String, 
         )
     });
     (!all.is_empty()).then_some((project.label, all))
+}
+
+/// The memories that are only about another project than `here`, and so no help for this prompt. How
+/// well one matches does not tell: in a replay of past prompts, useless ones of other projects
+/// matched as well as useful ones. What told was that the prompt names the project. So not among
+/// them are those of a project it names, those of several projects, and those of the person's own
+/// folder, which is no project. Said from that folder, nothing is elsewhere.
+pub fn elsewhere(nodes: &BTreeMap<u64, Node>, here: &Project, prompt: &str) -> BTreeSet<u64> {
+    let own = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .and_then(|home| Project::called(Path::new(&home).file_name()?.to_str()?));
+    elsewhere_from(nodes, here, prompt, own.as_ref())
+}
+
+fn elsewhere_from(
+    nodes: &BTreeMap<u64, Node>,
+    here: &Project,
+    prompt: &str,
+    own: Option<&Project>,
+) -> BTreeSet<u64> {
+    let is_own = |p: &Project| own.is_some_and(|own| own.name == p.name);
+    if is_own(here) {
+        return BTreeSet::new();
+    }
+    let mut others: BTreeMap<String, Project> = BTreeMap::new();
+    for n in nodes.values() {
+        // `project` is the older property of a topic.
+        let older = match n.properties.get("project") {
+            Some(Value::String(one)) => vec![one.as_str()],
+            Some(Value::Array(all)) => all.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        };
+        let said = named(n).unwrap_or_default();
+        for name in said.iter().map(String::as_str).chain(older) {
+            if let Some(p) = Project::called(name).filter(|p| p.name != here.name) {
+                others.entry(p.name.clone()).or_insert(p);
+            }
+        }
+    }
+    let said = words(prompt, false);
+    let mut once = BTreeSet::new();
+    let mut stays = here.members(nodes);
+    for project in others.values() {
+        let ids = project.members(nodes);
+        if is_own(project) || project.is_named_in(&said) {
+            stays.extend(ids);
+        } else {
+            // One that was there already is about several projects.
+            stays.extend(ids.into_iter().filter(|id| !once.insert(*id)));
+        }
+    }
+    &once - &stays
 }
 
 static WORKS_IN: RwLock<Option<Project>> = RwLock::new(None);
@@ -390,6 +455,70 @@ mod tests {
         ] {
             assert!(ids(nothing).is_empty(), "{nothing}");
         }
+    }
+
+    #[test]
+    fn a_memory_of_another_project_waits_until_the_prompt_names_it() {
+        let node = |id: u64, form: &str, title: &str, to: &[u64], more: Value| -> Node {
+            let edges: Vec<Value> = to
+                .iter()
+                .map(|t| serde_json::json!({"to": t, "label": "about"}))
+                .collect();
+            let v = serde_json::json!({"id": id, "title": title, "desc": "d", "form": form, "edges": edges, "properties": more});
+            serde_json::from_value(v).unwrap()
+        };
+        let of = |names: &[&str]| serde_json::json!({ "projects": names });
+        let none = || serde_json::json!({});
+        let nodes: BTreeMap<u64, Node> = [
+            node(1, "topic", "Ferry software", &[], of(&["ferryDesk"])),
+            node(2, "fact", "Tickets are blue", &[1], none()),
+            node(3, "claim", "Except on Sundays", &[2], none()),
+            node(
+                4,
+                "topic",
+                "Lighthouse",
+                &[],
+                serde_json::json!({"project": "lampRoom"}),
+            ),
+            node(5, "fact", "The lamp turns left", &[4], none()),
+            node(
+                6,
+                "fact",
+                "Both sail at noon",
+                &[],
+                of(&["ferryDesk", "lampRoom"]),
+            ),
+            node(7, "fact", "Short answers, please", &[], none()),
+            node(8, "fact", "Likes dark windows", &[], of(&["rosa"])),
+            node(9, "fact", "Belongs to no project", &[1], of(&[])),
+            node(10, "fact", "A rule of the dock", &[], of(&["dockYard"])),
+        ]
+        .into_iter()
+        .map(|n| (n.id, n))
+        .collect();
+        let project = |name: &str| Project::called(name).unwrap();
+        let rosa = project("rosa");
+        let away = |here: &str, prompt: &str| -> Vec<u64> {
+            let ids = elsewhere_from(&nodes, &project(here), prompt, Some(&rosa));
+            ids.into_iter().collect()
+        };
+        assert_eq!(away("dock-yard", "coil the ropes"), [1, 2, 3, 4, 5]);
+        assert_eq!(away("ferryDesk", "coil the ropes"), [4, 5, 10]);
+        // Named, in whatever spelling, or by the beginning of the name.
+        for prompt in [
+            "as in Ferry Desk?",
+            "ferrydesk's colours",
+            "the FERRY does it",
+        ] {
+            assert_eq!(away("dockYard", prompt), [4, 5], "{prompt}");
+        }
+        // Part of a word, and a word of three letters, name nothing.
+        for prompt in ["the ferryman", "fer", "a clamp"] {
+            assert_eq!(away("dockYard", prompt), [1, 2, 3, 4, 5], "{prompt}");
+        }
+        // A project without memories; the person's own folder.
+        assert_eq!(away("brandNew", "hello"), [1, 2, 3, 4, 5, 10]);
+        assert!(away("rosa", "hello").is_empty());
     }
 
     #[test]

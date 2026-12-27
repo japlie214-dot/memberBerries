@@ -862,6 +862,9 @@ fn hook_entry(line: &str) -> Option<Entry> {
     let n = |k: &str| get(k).parse::<u64>().unwrap_or(0);
     let (outcome, took) = (get("outcome"), n("elapsed_ms"));
     let (tone, text) = match outcome {
+        "recall-injected" if n("injected") == 0 && n("hints") > 0 => {
+            ("", "Pointed to another project".to_string())
+        }
         "recall-injected" if n("injected") == 1 => ("", "Recalled 1 memory".to_string()),
         "recall-injected" => ("", format!("Recalled {} memories", n("injected"))),
         "recall-empty" if get("why") == "model-not-ready" => (

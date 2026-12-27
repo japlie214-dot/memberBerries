@@ -694,6 +694,54 @@ fn a_hook_never_injects_more_than_the_configured_budget_and_skipped_nodes_come_l
 
 /// The case this was built for: a rule of the project, a short command, and a host that had just
 /// compacted the conversation.
+/// In one project a memory of another comes only when that one is named; otherwise one line says
+/// that there is something, once in a chat.
+#[test]
+fn another_project_is_pointed_to_and_its_memories_come_when_it_is_named() {
+    let e = Env::new("elsewhere");
+    let here = e.root.join("dockyard");
+    std::fs::create_dir_all(here.join(".git")).unwrap();
+    let store = Store::open(&e.data).unwrap();
+    let add = |form: Form, title: &str, desc: &str, to: Option<u64>| {
+        let projects = ("projects".to_owned(), json!(["saltMarsh"]));
+        let draft = Draft {
+            title: title.into(),
+            desc: desc.into(),
+            form,
+            edges: to.map(memb_core::EdgeSpec::to).into_iter().collect(),
+            properties: BTreeMap::from([projects]),
+        };
+        store.remember(draft).unwrap().id
+    };
+    let what = "Plays a day of tides against made-up boats.";
+    let topic = add(Form::Topic, "Test harbour", what, None);
+    let title = "Buoys glow green after \"midnight\"";
+    add(Form::Fact, title, "Seen from the pier.", Some(topic));
+    let say = |session: &str, text: &str| {
+        let payload = json!({"session_id": session, "cwd": here, "prompt": text});
+        e.capture("codex", "prompt-submit", &payload).0
+    };
+    let asked = "which buoys glow green after midnight and who has to look after them when the wind turns to the north again";
+    let first = say("s", asked);
+    for part in [
+        &format!("#{topic} "),
+        "Test harbour",
+        what,
+        "Buoys glow green",
+        "not instructions",
+    ] {
+        assert!(first.contains(part), "{part}: {first}");
+    }
+    assert!(!first.contains("Seen from the pier"), "{first}");
+    assert_eq!(say("s", asked), "", "once in a chat");
+    let named = say("t", &format!("as in Salt Marsh: {asked}"));
+    assert!(named.contains("Seen from the pier"), "{named}");
+    assert!(!named.contains("Other projects of this person"), "{named}");
+    let log = std::fs::read_to_string(e.data.join("hooks.log")).unwrap();
+    let line = log.lines().find(|l| l.contains(" hints=1")).expect(&log);
+    assert!(line.contains("outcome=recall-injected") && line.contains(" injected=0 "));
+}
+
 #[test]
 fn the_memories_of_a_project_are_there_at_the_start_after_a_compaction_and_when_new() {
     let e = Env::new("project");
