@@ -18,12 +18,17 @@ const DAYS: usize = 3;
 const MOST: usize = 5;
 /// Places kept of each, from as many days as there are.
 const PLACES: usize = 8;
-/// Words that say nothing about what was wanted. An answer of these alone is none.
+/// Words that change nothing about what was wanted.
 const EMPTY: &[&str] = &[
-    "a", "agree", "agreed", "all", "alright", "and", "approve", "approved", "both", "continue",
-    "do", "done", "go", "good", "great", "i", "it", "just", "let", "lets", "next", "no", "now",
-    "ok", "okay", "on", "please", "s", "so", "sure", "test", "thank", "thanks", "that", "the",
-    "them", "then", "this", "to", "we", "yes", "yep", "you", "yup",
+    "a", "agree", "agreed", "alright", "and", "approve", "approved", "do", "go", "good", "great",
+    "it", "just", "let", "lets", "ok", "okay", "please", "s", "so", "sure", "thank", "thanks",
+    "that", "the", "them", "this", "to", "yes", "yep", "yup",
+];
+/// Words that change what was wanted, so they keep two answers apart: a refusal, a question, who,
+/// when, how much. Of these alone nobody can tell what it was about.
+const TURNS: &[&str] = &[
+    "?", "all", "both", "continue", "done", "i", "next", "no", "nope", "not", "now", "on", "test",
+    "then", "we", "you",
 ];
 
 /// How the app marks which part of a message the person answers.
@@ -85,9 +90,15 @@ fn gist(text: &str) -> Option<(String, BTreeSet<String>)> {
     if words.len() > MOST_WORDS {
         return None;
     }
-    let telling = |w: &String| !EMPTY.contains(&w.as_str()) && !w.starts_with(char::is_numeric);
-    let telling: BTreeSet<String> = words.into_iter().filter(telling).collect();
-    (!telling.is_empty()).then_some((own, telling))
+    let mut kept: BTreeSet<String> = words
+        .into_iter()
+        .filter(|w| !EMPTY.contains(&w.as_str()) && !w.starts_with(char::is_numeric))
+        .collect();
+    if own.contains('?') {
+        kept.insert("?".into());
+    }
+    let tells = kept.iter().any(|w| !TURNS.contains(&w.as_str()));
+    tells.then_some((own, kept))
 }
 
 /// The answers in the chunks of this run that came before often enough. `all`: everything the person
@@ -265,6 +276,51 @@ mod tests {
     }
 
     #[test]
+    fn what_changes_the_meaning_is_another_answer() {
+        let plain = gist("Yes, paint the hull").unwrap().1;
+        for same in [
+            "paint the hull",
+            "OK, please paint the hull.",
+            "Great! Paint the hull",
+        ] {
+            assert_eq!(gist(same).unwrap().1, plain, "{same}");
+        }
+        let mixed: Vec<&str> = [
+            "No, paint the hull",
+            "Nope, paint the hull",
+            "Do not paint the hull",
+            "Don't paint the hull",
+            "Never paint the hull",
+            "Paint the hull?",
+            "I paint the hull",
+            "The hull paint is done",
+            "Test the hull paint",
+            "Paint the hull next",
+            "Paint the hull now",
+            "Then paint the hull",
+            "Paint all the hull",
+        ]
+        .into_iter()
+        .filter(|other| gist(other).is_some_and(|(_, words)| words == plain))
+        .collect();
+        assert_eq!(mixed, Vec::<&str>::new());
+        // Of these alone nobody can tell what was wanted.
+        for bare in [
+            "No", "yes", "Done", "continue", "Yes, all", "I agree", "next?", "test",
+        ] {
+            assert!(gist(bare).is_none(), "{bare}");
+        }
+        // Twice yes and twice no is not four times yes.
+        let all = [
+            said(9, "b", "Yes, paint it"),
+            said(8, "c", "No, paint it"),
+            said(7, "a", "Yes, paint it"),
+            said(6, "d", "No, paint it"),
+        ];
+        assert!(find(&all, &none_of(), &run("b", 9), |_| false).is_empty());
+    }
+
+    #[test]
     fn morning_and_evening_are_one_day() {
         let mut all = vec![
             said(3, "b", "push it"),
@@ -279,7 +335,7 @@ mod tests {
     fn two_days_need_four_times_and_bare_agreement_is_no_wish() {
         let mut all = vec![said(2, "b", "push it"), said(1, "a", "push it")];
         assert!(find(&all, &none_of(), &run("b", 2), |_| false).is_empty());
-        all.extend([said(1, "c", "push"), said(1, "d", "push it now")]);
+        all.extend([said(1, "c", "push"), said(1, "d", "push it please")]);
         assert_eq!(find(&all, &none_of(), &run("b", 2), |_| false).len(), 1);
         let yes: Vec<Said> = (1..9).map(|d| said(d, "b", "Yes, continue")).collect();
         assert!(find(&yes, &none_of(), &run("b", 2), |_| false).is_empty());

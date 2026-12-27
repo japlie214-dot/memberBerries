@@ -1536,6 +1536,67 @@ fn a_chain_is_tried_in_order_and_a_packet_is_judged_once() {
     );
 }
 
+/// A repeat names places in chats of other days. Of those the agent saw one answer, not the chat, so
+/// they are still to be read.
+#[test]
+fn a_chat_named_only_as_the_place_of_a_repeat_is_still_to_be_read() {
+    let dir = Dir::new("places", "second_look = false\n");
+    let topic = dir.seed();
+    let day = 86_400_000;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let chat = |name: &str, days_ago: u64| {
+        let limits = ScrollLimits {
+            max_messages: 10,
+            retain_tail: 2,
+            ..ScrollLimits::default()
+        };
+        for i in 0..10 {
+            let (role, said) = match i {
+                4 => (Role::Assistant, "Shall I paint the hull?".to_string()),
+                5 => (Role::User, "Yes, paint the hull".to_string()),
+                _ => (Role::Assistant, format!("The tide of {name}, part {i}")),
+            };
+            let at = now - days_ago * day + i;
+            dir.store()
+                .with_db(|db| {
+                    memb_scroll::append_message_at(db, name, "cc", role, said, true, &limits, at)
+                })
+                .unwrap();
+        }
+        format!("chk_{name}_0000")
+    };
+    let old = [chat("monday", 2), chat("tuesday", 1)];
+    dir.reply(&json!([
+        {"action": "DEFER", "source_chunks": [CHUNK]},
+        {"action": "DEFER", "source_chunks": [old[0]]},
+        {"action": "DEFER", "source_chunks": [old[1]]}
+    ]));
+    let out = dir.run(&["curate"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let new = chat("today", 0);
+    dir.reply(
+        &json!([{"action": "KNOWLEDGE_UPSERT", "title": "The hull was painted on each day so far",
+        "desc": "Has said yes to painting the hull each time.", "parents": [topic],
+        "source_chunks": [new, old[0], old[1]]}]),
+    );
+    let out = dir.run(&["curate"], "");
+    let err = text(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert_eq!(json_line(&out.stdout)["proposals"], json!([1]), "{err}");
+    let ids = [new, old[0].clone(), old[1].clone()];
+    let curated: Vec<bool> = ids
+        .iter()
+        .map(|id| {
+            let of = |db: &_| memb_scroll::chunks_by_id(db, std::slice::from_ref(id));
+            dir.store().with_db(of).unwrap()[0].curated
+        })
+        .collect();
+    assert_eq!(curated, [true, false, false], "{err}");
+}
+
 /// A summary is saved by a call of memb's tool, from a chunk that was read to its end. What an
 /// agent leaves goes to the next one.
 #[test]

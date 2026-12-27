@@ -366,6 +366,13 @@ impl Outcome {
         o
     }
 
+    /// The cited chunks that were evidence of this run. Of a place of a repeat the agent saw one
+    /// answer only, so its chunk is still to be read.
+    pub fn cited_evidence<'a>(&'a self, spec: &'a RunSpec) -> impl Iterator<Item = &'a String> {
+        let given = |id: &str| spec.chunks.iter().any(|c| c.chunk_id == id);
+        self.cited.iter().filter(move |id| given(id))
+    }
+
     /// The packets of `spec` that got a terminal answer: a proposal or a deferral that names
     /// one of their chunks, a merge of their two lessons, or the agent's own `finish` (everything left is judged not worth
     /// a node). The others were not looked at and go to the next model.
