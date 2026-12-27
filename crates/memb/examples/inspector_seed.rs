@@ -27,7 +27,7 @@ const TOPICS: [(&str, &str); 7] = [
         "Tide heights and berth times, read from the harbour office every ten minutes.",
     ),
     (
-        "Owner preferences",
+        "About Owner",
         "How the owner likes answers, reviews and commits.",
     ),
     (

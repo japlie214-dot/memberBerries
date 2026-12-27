@@ -1525,6 +1525,12 @@ fn first_run_with(r: &Resolved, timing: &LockTiming) -> Option<String> {
             )),
         }
     }
+    let owner = memb_store::Store::open(&r.root).and_then(|s| s.owner_topic());
+    if let Err(e) = owner {
+        lines.push(format!(
+            "  - the topic About Owner could not be made ({e}); the daemon tries again when it starts"
+        ));
+    }
     lines.push("  - session capture is ON: the host hooks record your conversations in this folder (off: `memb config set scroll.capture false`; per session: MEMB_NO_MEMORY=1)".into());
     lines.push("  - daily curation is ON when agy, opencode, claude or a configured program is found: it reads the conversation text with its model and proposes nodes, and every proposal waits for your approval (off: `memb config set curator.daemon_enabled false`)".into());
     lines.push("  - in Claude Code memb gives each chat a few lessons and sees whether they are followed; a chat over 100,000 tokens in which half of them are broken is compacted by itself (only count: `memb config set attention.compact false`; what it saw: `memb attention report`; off: `memb config set attention.enabled false`)".into());
@@ -3568,6 +3574,12 @@ x = 1
             "{notice}"
         );
         assert!(root.join("config.toml").is_file() && root.join(MARKER).is_file());
+        let nodes = memb_store::Store::open(&root)
+            .unwrap()
+            .load_all_nodes()
+            .unwrap();
+        let titles: Vec<&str> = nodes.values().map(|n| n.title.as_str()).collect();
+        assert_eq!(titles, [memb_store::owner::TITLE]);
         assert!(first_run_if_needed(&r).is_none(), "once only");
         // A folder the user chose (MEMB_DATA_DIR) or the old store is left exactly as it is.
         let env = Resolved {

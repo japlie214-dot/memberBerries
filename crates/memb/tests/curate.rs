@@ -242,8 +242,8 @@ fn curation_end_to_end_makes_pending_proposals_and_applies_only_on_confirmation(
     );
     assert_eq!(
         dir.store().load_all_nodes().unwrap().len(),
-        1,
-        "nothing was written to the nodes"
+        2,
+        "only the topic of the test and About Owner"
     );
 
     // The chunk was handled: another run has nothing to send.
@@ -260,7 +260,7 @@ fn curation_end_to_end_makes_pending_proposals_and_applies_only_on_confirmation(
     // A wrong confirmation changes nothing.
     let out = dir.run(&["proposals", "apply", "1"], "yes\n");
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(dir.store().load_all_nodes().unwrap().len(), 1);
+    assert_eq!(dir.store().load_all_nodes().unwrap().len(), 2);
     assert_eq!(
         text(&dir.run(&["proposals", "--status", "pending"], "").stdout)
             .lines()
@@ -272,7 +272,7 @@ fn curation_end_to_end_makes_pending_proposals_and_applies_only_on_confirmation(
     let out = dir.run(&["proposals", "apply", "1"], "APPLY 1\n");
     assert!(out.status.success(), "{}", text(&out.stderr));
     let nodes = dir.store().load_all_nodes().unwrap();
-    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes.len(), 3);
     let created = nodes
         .values()
         .find(|n| n.title == "Release checklist")
@@ -289,7 +289,7 @@ fn curation_end_to_end_makes_pending_proposals_and_applies_only_on_confirmation(
         "{}",
         text(&again.stderr)
     );
-    assert_eq!(dir.store().load_all_nodes().unwrap().len(), 2);
+    assert_eq!(dir.store().load_all_nodes().unwrap().len(), 3);
 
     // An update is applied in place and stamped with the same provenance.
     assert!(dir
@@ -845,7 +845,7 @@ fn auto_apply_applies_within_limits_and_every_edit_can_be_rolled_back_by_proposa
         text(&out.stderr)
     );
     let nodes = dir.store().load_all_nodes().unwrap();
-    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes.len(), 3, "with About Owner");
     let created = nodes
         .values()
         .find(|n| n.title == "Release checklist")
@@ -885,7 +885,7 @@ fn auto_apply_applies_within_limits_and_every_edit_can_be_rolled_back_by_proposa
     // Rollback needs the typed confirmation, then reverses the edit.
     let out = dir.run(&["proposals", "rollback", "1"], "yes\n");
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(dir.store().load_all_nodes().unwrap().len(), 2);
+    assert_eq!(dir.store().load_all_nodes().unwrap().len(), 3);
     let out = dir.run(&["proposals", "rollback", "1"], "ROLLBACK 1\n");
     assert!(out.status.success(), "{}", text(&out.stderr));
     let after = dir.store().load_all_nodes().unwrap();
@@ -1040,7 +1040,7 @@ fn the_kill_switch_and_cascade_rule_hold_back_automatic_edits() {
             .values()
             .filter(|n| n.status == memb_core::NodeStatus::Active)
             .count(),
-        3
+        4
     );
     assert!(dir.run(&["proposals", "resume"], "").status.success());
     // The model cannot flip the switch from inside a curation session.
@@ -1138,8 +1138,8 @@ fn real_codex_summarizes_and_proposes_through_memb_curate() {
     }
     assert_eq!(
         dir.store().load_all_nodes().unwrap().len(),
-        1,
-        "curation changed no node"
+        2,
+        "only the topic of the test and About Owner"
     );
     let _ = topic;
 }
@@ -1210,8 +1210,8 @@ fn real_opencode(tag: &str, model: &str, variant: &str) {
     assert_eq!(summary["summarized"], 1, "{summary}");
     assert_eq!(
         dir.store().load_all_nodes().unwrap().len(),
-        1,
-        "curation changed no node"
+        2,
+        "only the topic of the test and About Owner"
     );
 }
 
@@ -1362,8 +1362,8 @@ fn real_agy_summarizes_and_proposes_through_memb_curate() {
     assert_eq!(chunk[0].explicit_signal, Some(true));
     assert_eq!(
         dir.store().load_all_nodes().unwrap().len(),
-        1,
-        "curation changed no node"
+        2,
+        "only the topic of the test and About Owner"
     );
     let _ = topic;
 }
@@ -1742,5 +1742,9 @@ fn the_daemon_curates_with_an_agent_and_applies_nothing() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     let store = dir.store();
     assert_eq!(dir_proposals(&store), 1, "{}", text(&out.stderr));
-    assert_eq!(store.load_all_nodes().unwrap().len(), 1, "only the topic");
+    assert_eq!(
+        store.load_all_nodes().unwrap().len(),
+        2,
+        "the topic and About Owner"
+    );
 }

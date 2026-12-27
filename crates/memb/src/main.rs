@@ -1657,6 +1657,11 @@ fn daemon_run(cli_mirror_root: Option<&Path>) -> Result<(), String> {
         }
     }
     daemon_log(&daemon_banner(&store, &cfg, mirror_root));
+    if let Err(reason) = store.owner_topic() {
+        daemon_log(&format!(
+            "memb: the topic About Owner could not be made: {reason}"
+        ));
+    }
     start_inspector(&store, &cfg);
     start_masking(&store, &cfg);
     keep_embedding_model(&store, &cfg);

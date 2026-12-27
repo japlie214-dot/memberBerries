@@ -45,7 +45,7 @@ def src(*sessions):
 def base(m):
     t = {"pier": m.remember("topic", "Pier Console", "The ferry operator console.", {"projects": ["pier-console"]}),
          "dock": m.remember("topic", "Dock Tools", "The toolbox of the dock crew.", {"projects": ["dock-tools"]}),
-         "me": m.remember("topic", "Owner preferences", "What the owner likes and how the owner works.")}
+         "me": m.remember("topic", "About Owner", "What the owner likes and how the owner works.")}
     return t
 
 

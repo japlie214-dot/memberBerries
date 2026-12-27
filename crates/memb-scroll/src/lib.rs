@@ -104,6 +104,62 @@ pub struct SessionMeta {
 pub const COMPACTED: &str =
     "[The agent's summary of the conversation so far, written when the host compacted it]\n";
 
+/// Something the person wrote, with the end of what the assistant had written just before.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Said {
+    pub chunk_id: String,
+    pub session_id: String,
+    pub ts_ms: u64,
+    pub before: String,
+    pub text: String,
+}
+
+/// Every message of the person in the kept chunks, the newest first and each once.
+pub fn all_said(db: &Database) -> Result<Vec<Said>, String> {
+    let r = db.begin_read().map_err(|e| e.to_string())?;
+    let table = match r.open_table(CHUNKS_TABLE) {
+        Ok(table) => table,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut found: Vec<Said> = Vec::new();
+    for entry in table.iter().map_err(|e| e.to_string())? {
+        let (_, raw) = entry.map_err(|e| e.to_string())?;
+        let chunk: ScrollChunk = serde_json::from_slice(raw.value()).map_err(|e| e.to_string())?;
+        let mut before = String::new();
+        for m in chunk.messages {
+            if m.role != Role::User {
+                let skip = m.content.chars().count().saturating_sub(SAID_BEFORE_CHARS);
+                before = m.content.chars().skip(skip).collect();
+                continue;
+            }
+            let before = std::mem::take(&mut before);
+            if is_host_notice(&m.content) {
+                continue;
+            }
+            found.push(Said {
+                chunk_id: chunk.chunk_id.clone(),
+                session_id: chunk.session_id.clone(),
+                ts_ms: m.ts_ms,
+                before,
+                text: m.content,
+            });
+        }
+    }
+    // Chunks of one chat share messages; the copy that knows what came before is the one kept.
+    found.sort_by(|a, b| {
+        (b.ts_ms, &b.session_id, !b.before.is_empty()).cmp(&(
+            a.ts_ms,
+            &a.session_id,
+            !a.before.is_empty(),
+        ))
+    });
+    found.dedup_by(|a, b| a.ts_ms == b.ts_ms && a.session_id == b.session_id);
+    Ok(found)
+}
+
+const SAID_BEFORE_CHARS: usize = 200;
+
 /// Keeps the name of the folder a session works in.
 pub fn set_session_folder(db: &Database, session_id: &str, folder: &str) -> Result<(), String> {
     let w = db.begin_write().map_err(|e| e.to_string())?;
