@@ -1310,6 +1310,9 @@ fn the_conversations_of_two_memories_that_look_alike_serve_only_that_question() 
     assert!(!run.events().contains("harbour"), "no text in the log");
     let (ok, err) = a.tool("propose", json!({"action":"UPDATE","id":run.fact,"patch":{"desc":"The gate of a release holds every rope"},"source_chunks":[CHUNK]}));
     assert!(!err, "{ok}");
+    // A later update of another part leaves the words of the first in place.
+    let (ok, err) = a.tool("propose", json!({"action":"UPDATE","id":run.fact,"patch":{"title":"Release gate and tag"},"source_chunks":[CHUNK]}));
+    assert!(!err, "{ok}");
     let (told, err) = a.tool("propose", retract.clone());
     assert!(
         err && told.contains("harbour") && !told.contains("rope"),

@@ -1083,7 +1083,7 @@ impl Curator {
         let (Some(stays), Some(goes)) = (nodes.get(&stays), nodes.get(goes)) else {
             return Ok(());
         };
-        let mut kept = format!("{} {}", stays.title, stays.desc);
+        let (mut title, mut desc) = (stays.title.clone(), stays.desc.clone());
         // What this run has queued for it counts as written.
         for q in self.queued.iter().filter(|q| !q.withdrawn) {
             let change = self.store.with_db(|db| ledger::get(db, q.id))?;
@@ -1091,15 +1091,11 @@ impl Curator {
                 continue;
             };
             if action["action"] == "UPDATE" && action["id"] == json!(stays.id) {
-                let new = |k: &str, old: &str| {
-                    let text = action["patch"][k].as_str();
-                    text.unwrap_or(old).to_owned()
-                };
-                kept = format!(
-                    "{} {}",
-                    new("title", &stays.title),
-                    new("desc", &stays.desc)
-                );
+                for (key, text) in [("title", &mut title), ("desc", &mut desc)] {
+                    if let Some(new) = action["patch"][key].as_str() {
+                        *text = new.to_owned();
+                    }
+                }
             }
         }
         // Short words count too: "not", a time, a name of three letters.
@@ -1110,7 +1106,7 @@ impl Curator {
                 .map(str::to_owned)
                 .collect()
         };
-        let kept = every(&kept);
+        let kept = every(&format!("{title} {desc}"));
         let gone = every(&format!("{} {}", goes.title, goes.desc));
         let lost: Vec<String> = gone.difference(&kept).take(40).cloned().collect();
         let key = format!("lost|{}|{}", goes.id, lost.join(" "));
