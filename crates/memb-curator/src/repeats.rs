@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Longer answers are hardly ever given twice in the same words.
 const MOST_WORDS: usize = 8;
+/// And no more than this many characters, as signs and some scripts have length without words.
+const MOST_CHARS: usize = 80;
 /// So often in all, on more than one day, or on so many days.
 const TIMES: usize = 4;
 const DAYS: usize = 3;
@@ -24,6 +26,8 @@ const EMPTY: &[&str] = &[
     "them", "then", "this", "to", "we", "yes", "yep", "you", "yup",
 ];
 
+/// How the app marks which part of a message the person answers.
+const REPLY: &str = "<!-- reply";
 const OPENS: &str = "<system-reminder>";
 const CLOSES: &str = "</system-reminder>";
 
@@ -58,18 +62,21 @@ fn gist(text: &str) -> Option<(String, BTreeSet<String>)> {
     // The host puts reminders before and after what was typed.
     let mut typed = text.to_owned();
     while let Some(from) = typed.find(OPENS) {
-        let to = typed[from..]
-            .find(CLOSES)
-            .map(|at| from + at + CLOSES.len());
-        typed.replace_range(from..to.unwrap_or(typed.len()), "\n");
+        let Some(to) = typed[from..].find(CLOSES) else {
+            break;
+        };
+        typed.replace_range(from..from + to + CLOSES.len(), "\n");
     }
     // All of it counts: a short line before a long text is no short answer.
     let own = typed
         .lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with(['>', '<']))
+        .filter(|l| !l.is_empty() && !l.starts_with('>') && !l.starts_with(REPLY))
         .collect::<Vec<_>>()
         .join(" ");
+    if own.chars().count() > MOST_CHARS {
+        return None;
+    }
     let words: Vec<String> = own
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -234,15 +241,25 @@ mod tests {
     #[test]
     fn a_long_message_is_no_repeat_of_its_first_line() {
         let log = "the mast creaks in the wind\n".repeat(200);
-        for more in [
-            log.as_str(),
-            "but only the left side, and not before the varnish is dry",
-        ] {
+        let counted: Vec<String> = [
+            log.clone(),
+            "but only the left side, and not before the varnish is dry".into(),
+            "-".repeat(3000),
+            "█░ ".repeat(40),
+            "帆柱".repeat(60),
+            "<p>the mast creaks in the wind</p>\n".repeat(5),
+            format!("<system-reminder>\n{log}"),
+        ]
+        .into_iter()
+        .filter(|more| {
             let all: Vec<Said> = [(9, "b"), (8, "b"), (5, "a")]
                 .map(|(day, chat)| said(day, chat, &format!("paint it\n\n{more}")))
                 .into();
-            assert!(find(&all, &none_of(), &run("b", 9), |_| false).is_empty());
-        }
+            !find(&all, &none_of(), &run("b", 9), |_| false).is_empty()
+        })
+        .map(|more| more.chars().take(20).collect())
+        .collect();
+        assert_eq!(counted, Vec::<String>::new());
         // Two short lines are one short answer.
         assert_eq!(gist("Yes\npaint it").unwrap().0, "Yes paint it");
     }
