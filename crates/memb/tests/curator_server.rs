@@ -7,6 +7,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use memb_core::{Draft, Form};
 use memb_curator::agentic::{RunChunk, RunPacket, RunSpec};
+use memb_curator::repeats::Repeat;
 use memb_scroll::{Role, ScrollLimits};
 use memb_store::Store;
 use serde_json::{json, Value};
@@ -45,6 +46,15 @@ fn node(store: &Store, form: Form, title: &str, parent: Option<u64>) -> u64 {
 
 impl Run {
     fn new(name: &str, max_proposals: usize, expires_in_ms: i64) -> Self {
+        Self::with_repeats(name, max_proposals, expires_in_ms, &[])
+    }
+
+    fn with_repeats(
+        name: &str,
+        max_proposals: usize,
+        expires_in_ms: i64,
+        repeats: &[Repeat],
+    ) -> Self {
         let root = std::env::temp_dir().join(format!("memb-cursrv-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -97,6 +107,7 @@ impl Run {
             }],
             earlier: None,
             summarize: false,
+            repeats: repeats.to_vec(),
         };
         let dir = root.join("curator-run");
         std::fs::create_dir_all(&dir).unwrap();
@@ -1316,4 +1327,74 @@ fn a_summary_is_saved_once_and_only_of_a_chunk_that_was_read_to_its_end() {
         .unwrap()
         .unwrap();
     assert_eq!(read["summary"], "- Releases need the gate\n- two lines");
+}
+
+/// "Yes, paint it" looks like something of one day until memb shows how often it came.
+#[test]
+fn a_run_does_not_end_before_a_repeat_was_looked_at() {
+    let old = "chk_boat0_0000";
+    let place = |id: &str, chat: &str| RunChunk {
+        chunk_id: id.into(),
+        session_id: chat.into(),
+    };
+    let repeat = Repeat {
+        key: "repeat:paint:2".into(),
+        said: "yes, paint it".into(),
+        times: 4,
+        days: 4,
+        folders: [("harbour".to_string(), 4)].into(),
+        places: vec![
+            json!({"day": "2026-12-20", "chunk_id": old, "assistant_before": "Shall I paint the hull?"}),
+        ],
+        chunks: vec![place(CHUNK, "sess1"), place(old, "boat0")],
+    };
+    let run = Run::with_repeats("repeats", 5, 60_000, &[repeat]);
+    let mut a = run.agent();
+    let (packets, _) = a.tool("curator_packets", json!({}));
+    assert!(
+        packets.contains("repeated_by_the_person") && packets.contains("Shall I paint the hull?"),
+        "{packets}"
+    );
+    a.tool(
+        "defer",
+        json!({"chunk_ids": [CHUNK], "reason": "not_durable"}),
+    );
+    let (why, refused) = a.tool("finish", json!({}));
+    assert!(
+        refused && why.contains("yes, paint it") && why.contains(old),
+        "{why}"
+    );
+    let fact = |sources: Value| {
+        json!({"action": "KNOWLEDGE_UPSERT", "title": "Harbour go-ahead", "desc": "Has said yes to every publication of the harbour so far; ask once whether they may go out by themselves.",
+            "parents": [run.topic], "source_chunks": sources})
+    };
+    let (why, refused) = a.tool("propose", fact(json!([CHUNK, "chk_boat9_0000"])));
+    assert!(refused && why.contains("source_chunks"), "{why}");
+    let (queued, refused) = a.tool("propose", fact(json!([CHUNK, old])));
+    assert!(!refused, "{queued}");
+    assert!(!a.tool("finish", json!({})).1);
+}
+
+#[test]
+fn a_run_asks_once_about_a_repeat_and_takes_no_for_an_answer() {
+    let repeat = Repeat {
+        key: "repeat:look:1".into(),
+        said: "look again".into(),
+        times: 3,
+        days: 3,
+        folders: Default::default(),
+        places: Vec::new(),
+        chunks: vec![RunChunk {
+            chunk_id: CHUNK.into(),
+            session_id: "sess1".into(),
+        }],
+    };
+    let run = Run::with_repeats("repeats-no", 5, 60_000, &[repeat]);
+    let mut a = run.agent();
+    a.tool(
+        "defer",
+        json!({"chunk_ids": [CHUNK], "reason": "not_durable"}),
+    );
+    assert!(a.tool("finish", json!({})).1);
+    assert!(!a.tool("finish", json!({})).1);
 }

@@ -427,6 +427,32 @@ impl Store {
             .map_err(text)
     }
 
+    /// The number of the node with this ULID, when the store has it.
+    pub(crate) fn number_of(db: &Database, uid: &str) -> Result<Option<u64>, String> {
+        let r = db.begin_read().map_err(text)?;
+        for entry in r
+            .open_table(NODE_UIDS)
+            .map_err(text)?
+            .iter()
+            .map_err(text)?
+        {
+            let (id, u) = entry.map_err(text)?;
+            if u.value() == uid {
+                return Ok(Some(id.value()));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn rename_uid(db: &Database, id: u64, uid: &str) -> Result<(), String> {
+        let w = db.begin_write().map_err(text)?;
+        w.open_table(NODE_UIDS)
+            .map_err(text)?
+            .insert(id, uid)
+            .map_err(text)?;
+        w.commit().map_err(text)
+    }
+
     /// What a [`Store::replace_file`] that was cut off left behind. Only under the store lock.
     pub(crate) fn drop_leftover(&self) {
         let _ = fs::remove_file(self.incoming_path());

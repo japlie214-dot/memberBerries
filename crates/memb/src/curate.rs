@@ -82,6 +82,8 @@ fn sweep_stale_runs(dir: &std::path::Path) {
 /// What an agentic pass settled.
 #[derive(Debug, Default)]
 pub struct AgenticPass {
+    /// Repeats an agent has judged.
+    repeats: Vec<String>,
     /// Ledger ids of the proposals the agents queued.
     pub proposals: Vec<u64>,
     /// Chunks those proposals cite.
@@ -628,6 +630,7 @@ impl Models {
                 let mut spec =
                     ag::RunSpec::from_packets(&run_id, &token, now_ms(now), &todo, &projects);
                 spec.earlier = second.take().map(|(_, earlier)| earlier);
+                spec.repeats = repeats_for(store, &spec.chunks, now)?;
                 let mut prompt = ag::build_agent_prompt(todo.len(), ag::MAX_PROPOSALS_PER_RUN);
                 let mut deadline = ag::RUN_DEADLINE_SECS;
                 if !first {
@@ -667,6 +670,10 @@ impl Models {
                 }
                 pass.proposals.extend(seen.proposals.iter().copied());
                 pass.cited.extend(seen.cited.iter().cloned());
+                if seen.finished {
+                    pass.repeats
+                        .extend(spec.repeats.iter().map(|r| r.key.clone()));
+                }
                 for reason in seen.deferred.values().filter(|_| first) {
                     *pass.deferred.entry(reason.clone()).or_default() += 1;
                 }
@@ -1003,6 +1010,21 @@ impl Summary {
 /// chunks and between chunks and nodes, evidence packets, then one model call for the
 /// packets it has not already judged. Chunks that meet none of the three Phase 3 rules
 /// are in no packet and stay staged until the staging limit.
+/// What the person keeps answering in these chunks and elsewhere, unless it was judged already.
+fn repeats_for(
+    store: &Store,
+    run: &[memb_curator::agentic::RunChunk],
+    now: u64,
+) -> Result<Vec<memb_curator::repeats::Repeat>, String> {
+    store.with_db(|db| {
+        let said = memb_scroll::all_said(db)?;
+        let folders = memb_scroll::session_folders(db)?.into_iter().collect();
+        // An entry that is too old is dropped with those of the packets.
+        let judged = |key: &str| links::hash_seen(db, key, now, u64::MAX) == Ok(true);
+        Ok(memb_curator::repeats::find(&said, &folders, run, judged))
+    })
+}
+
 pub fn run_curate(
     store: &Store,
     cfg: &Config,
@@ -1018,6 +1040,10 @@ pub fn run_curate(
     if !dry_run && !models.any_agent() {
         // Before anything expires: nobody could have curated it.
         return Err(NO_AGENT.into());
+    }
+    if !dry_run {
+        // The curator is told that it is there. Without it a run is still worth its while.
+        let _ = store.owner_topic();
     }
     let (expired_chunks, expired_proposals) = expire_old(store, cfg, now)?;
     let mut staged_now = 0;
@@ -1181,7 +1207,7 @@ pub fn run_curate(
     // The model judged these packets: an identical packet is not sent again until it
     // changes or the entry expires. Only chunks that a saved proposal cites leave staging;
     // the rest were deferred and stay staged until the staging limit.
-    let hashes: Vec<String> = pass.settled;
+    let hashes: Vec<String> = pass.settled.into_iter().chain(pass.repeats).collect();
     store.with_db(|db| links::record_hashes(db, &hashes, now, ttl))?;
     cited.sort();
     cited.dedup();

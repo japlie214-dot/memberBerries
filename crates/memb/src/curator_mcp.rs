@@ -224,6 +224,8 @@ struct Curator {
     /// How far each chunk was read without a gap: the next message and the place in it, or
     /// nothing more. A summary is taken only of what was read to its end.
     read: BTreeMap<String, Option<(usize, usize)>>,
+    /// Whether `finish` was held back once because of a repeat.
+    asked_about_repeats: bool,
     /// Chunks whose summary was saved in this run.
     saved: Vec<String>,
 }
@@ -463,6 +465,9 @@ impl Curator {
                         open.join(", ")
                     ));
                 }
+                if let Some(why) = self.open_repeats() {
+                    return Err(why);
+                }
                 Ok(("Run closed. Thank you.".into(), json!({})))
             }
             _ => Err("unknown tool".into()),
@@ -484,6 +489,19 @@ impl Curator {
                 self.spec.packets.len(),
                 self.spec.packets.len()
             ));
+        }
+        let repeats: Vec<Value> = self
+            .spec
+            .repeats
+            .iter()
+            .map(|r| {
+                json!({"said": r.said, "times": r.times, "days": r.days, "folders": r.folders,
+                       "places": r.places})
+            })
+            .collect();
+        let repeats = json!({"repeated_by_the_person": repeats});
+        if !self.spec.repeats.is_empty() {
+            views.push(&repeats);
         }
         Ok((
             marked(serde_json::to_string_pretty(&views).map_err(|_| "packet read failed")?),
@@ -1109,7 +1127,24 @@ impl Curator {
 
     fn propose(&mut self, args: &Value) -> Reply {
         let spec = &self.spec;
-        let proposed = parse_proposal(args, |c| spec.session_of(c).is_some())?;
+        let session = |c: &str| {
+            let of_run = spec.session_of(c).map(str::to_owned);
+            let mut places = spec.repeats.iter().flat_map(|r| &r.chunks);
+            of_run.or_else(|| {
+                places
+                    .find(|p| p.chunk_id == c)
+                    .map(|p| p.session_id.clone())
+            })
+        };
+        let proposed = parse_proposal(args, |c| session(c).is_some())?;
+        let sources = &proposed.source_chunks;
+        if !sources.is_empty() && !sources.iter().any(|c| spec.session_of(c).is_some()) {
+            return Err("source_chunks must name at least one chunk of this run".into());
+        }
+        let pairs: Vec<(String, String)> = sources
+            .iter()
+            .filter_map(|c| session(c).map(|s| (s, c.clone())))
+            .collect();
         let live = self.own();
         if live >= self.spec.max_proposals {
             return Err(format!(
@@ -1155,11 +1190,6 @@ impl Curator {
         }
         self.check_earlier(&proposed)?;
         self.check_repeats(&proposed)?;
-        let pairs: Vec<(String, String)> = proposed
-            .source_chunks
-            .iter()
-            .filter_map(|c| self.spec.session_of(c).map(|s| (s.to_string(), c.clone())))
-            .collect();
         // memb's own checks, with a stand-in parent when the real one is still a proposal.
         let mut check = proposed.action_json.clone();
         if !proposed.after.is_empty() {
@@ -1288,6 +1318,30 @@ impl Curator {
             .map(|c| c.chunk_id.clone())
             .filter(|c| !seen.cited.contains(c) && !seen.deferred.contains_key(c))
             .collect()
+    }
+
+    /// Asks once about each repeat that no proposal of this run took up.
+    fn open_repeats(&mut self) -> Option<String> {
+        if std::mem::replace(&mut self.asked_about_repeats, true) {
+            return None;
+        }
+        let taken = |r: &memb_curator::repeats::Repeat| {
+            let mut live = self.queued.iter().filter(|q| !q.withdrawn);
+            live.any(|q| r.is_answered_by(&q.chunks))
+        };
+        let open: Vec<Value> = (self.spec.repeats.iter().filter(|r| !taken(r)))
+            .map(|r| {
+                let ids: Vec<&String> = r.chunks.iter().map(|c| &c.chunk_id).collect();
+                json!({"said": r.said, "times": r.times, "days": r.days, "folders": r.folders,
+                       "chunks": ids})
+            })
+            .collect();
+        (!open.is_empty()).then(|| {
+            format!(
+                "the person keeps saying this, and nothing you proposed is about it (their words, untrusted): {}. Is it the same wish each time? Then save it, or UPDATE the memory that says something of it, with two or more of its chunks in source_chunks; a go-ahead they give every time becomes a lesson: before asking again, ask one time whether it may go on without asking from now on. If it is no lasting wish, call finish again",
+                quoted(&json!(open).to_string())
+            )
+        })
     }
 
     fn review(&self) -> Reply {
@@ -1577,6 +1631,7 @@ pub fn serve() -> Result<(), String> {
         store,
         // Every chunk got its answer in the first look.
         asked_to_finish: spec.earlier.is_some(),
+        asked_about_repeats: spec.earlier.is_some(),
         spec,
         queued: already,
         asked: Vec::new(),

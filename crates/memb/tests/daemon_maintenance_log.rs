@@ -73,7 +73,7 @@ fn scheduled_outcome(fail_mirror: bool, prefix: &str) -> String {
         let line = rx
             .recv_timeout(end.saturating_duration_since(Instant::now()))
             .expect("daemon did not report a scheduled outcome");
-        if line.contains("memb: backup made: 0 node(s) of 1 pocket(s), ") {
+        if line.contains("memb: backup made: 1 node(s) of 1 pocket(s), ") {
             backup_line = format!("{line}\n");
         }
         if line.contains("memb: routine ") {

@@ -8,6 +8,7 @@ pub mod ledger;
 pub mod links;
 pub mod packets;
 pub mod quota;
+pub mod repeats;
 
 use memb_core::{Draft, Form, NodePatch};
 use memb_embed::QuantizedVec;

@@ -5,6 +5,15 @@ One iteration is one version. Before a new package is built, the number goes up
 entry for the new version). While the version is below 1.0.0: **minor** = an iteration that
 adds or changes behaviour, **patch** = an iteration of fixes only. 1.0.0 is the release gate (T014). Commits that change only evidence or wiki text and ship in no package do not need their own number.
 
+## 0.72.0 (2026-12-27)
+
+memb notices what you keep saying, and keeps it as an ordinary memory.
+
+- **The same wish on several days becomes a memory.** "Yes, paint it" on Monday says nothing about Tuesday, so memb used to pass it over, however often it came. memb now counts, without a model, the short answers that keep coming in your chats (on three days, or four times on two), puts them before the curator, and asks about each once before it may finish. What is a lasting wish is saved with the places where you said it. A longer wish in other words each time is still only noticed when you say that you repeat it. You can search, correct and undo it like any other memory.
+- **A habit of saying yes is not a permission.** When you have agreed every time, for example to each release of a project, memb saves a lesson: before asking you again, an assistant asks one time whether it may go on without asking. Only your own words make it a permission.
+- **The curator no longer guesses "he" or "she".** It writes "the owner" or "they".
+- **Every memb has the topic "About Owner".** What is about you, and how you like work done in every project, hangs under it, for the curator and for `remember` alike. If you have a topic "Owner preferences" from before, rename it to "About Owner" first, and it becomes this one. It is the same topic on each of your machines.
+
 ## 0.71.0 (2026-12-26)
 
 Every lesson that memb brings can be checked, and three new ones keep the chat free and short, and failures in sight.
