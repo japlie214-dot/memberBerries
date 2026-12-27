@@ -1251,6 +1251,18 @@ mod tests {
     }
 
     #[test]
+    fn a_pointer_to_another_project_is_not_told_as_nothing_recalled() {
+        let told = |injected: u32, hints: &str| {
+            let line = format!("300 host=cc event=prompt-submit outcome=recall-injected stage=recall captured=1 matched=0 injected={injected} elapsed_ms=90 why= ids=7 lines=0 already=0 lessons=0{hints}");
+            hook_entry(&line).unwrap().text
+        };
+        assert_eq!(told(0, " hints=1"), "Pointed to another project");
+        assert_eq!(told(2, " hints=1"), "Recalled 2 memories");
+        // A line from before there were pointers.
+        assert_eq!(told(1, ""), "Recalled 1 memory");
+    }
+
+    #[test]
     fn titles_lose_their_wrapping_and_lines_keep_every_word() {
         assert_eq!(
             tidy_title("<pasted_content id=\"e7\"> ## Summary **Your ask:** 2 < 3"),
