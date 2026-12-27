@@ -1069,6 +1069,63 @@ impl Curator {
     }
 
     /// In a second look: a proposal that may say what the first look queued is asked about once.
+    /// Before one of two memories that look alike goes: which words stand in it alone? The agent is
+    /// shown them once, as a model that joins two texts overlooks a name or a condition.
+    fn check_nothing_is_lost(&mut self, p: &Proposed) -> Result<(), String> {
+        let memb_curator::CuratorAction::Retract { id: goes, .. } = &p.action else {
+            return Ok(());
+        };
+        let mut pairs = self.spec.packets.iter().filter_map(|k| k.pair);
+        let Some([stays, _]) = pairs.find(|pair| pair[1] == *goes) else {
+            return Ok(());
+        };
+        let nodes = self.nodes()?;
+        let (Some(stays), Some(goes)) = (nodes.get(&stays), nodes.get(goes)) else {
+            return Ok(());
+        };
+        let mut kept = format!("{} {}", stays.title, stays.desc);
+        // What this run has queued for it counts as written.
+        for q in self.queued.iter().filter(|q| !q.withdrawn) {
+            let change = self.store.with_db(|db| ledger::get(db, q.id))?;
+            let Some(action) = change.map(|c| c.action) else {
+                continue;
+            };
+            if action["action"] == "UPDATE" && action["id"] == json!(stays.id) {
+                let new = |k: &str, old: &str| {
+                    let text = action["patch"][k].as_str();
+                    text.unwrap_or(old).to_owned()
+                };
+                kept = format!(
+                    "{} {}",
+                    new("title", &stays.title),
+                    new("desc", &stays.desc)
+                );
+            }
+        }
+        // Short words count too: "not", a time, a name of three letters.
+        let every = |text: &str| -> std::collections::BTreeSet<String> {
+            text.to_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| w.chars().count() >= 3 || w.chars().any(char::is_numeric))
+                .map(str::to_owned)
+                .collect()
+        };
+        let kept = every(&kept);
+        let gone = every(&format!("{} {}", goes.title, goes.desc));
+        let lost: Vec<String> = gone.difference(&kept).take(40).cloned().collect();
+        let key = format!("lost|{}|{}", goes.id, lost.join(" "));
+        if lost.is_empty() || self.asked.contains(&key) {
+            return Ok(());
+        }
+        self.asked.push(key);
+        Err(format!(
+            "these words stand only in the memory you retract (untrusted text): {}. If one of them is a name, a number, a condition or anything else that node {} does not say, UPDATE node {} first so that it does, or leave both and defer. If they are only another wording, propose the RETRACT again as it is",
+            quoted(&lost.join(", ")),
+            stays.id,
+            stays.id
+        ))
+    }
+
     fn check_earlier(&mut self, p: &Proposed) -> Result<(), String> {
         use memb_curator::CuratorAction as A;
         let Some(earlier) = self.spec.earlier.as_ref() else {
@@ -1192,6 +1249,7 @@ impl Curator {
             }
         }
         self.check_earlier(&proposed)?;
+        self.check_nothing_is_lost(&proposed)?;
         self.check_repeats(&proposed)?;
         // memb's own checks, with a stand-in parent when the real one is still a proposal.
         let mut check = proposed.action_json.clone();

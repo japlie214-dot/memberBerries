@@ -1270,7 +1270,12 @@ fn a_second_look_knows_the_first_and_does_not_repeat_it() {
 fn the_conversations_of_two_memories_that_look_alike_serve_only_that_question() {
     let run = Run::new("alike", 8, 600_000);
     let store = Store::open(&run.root).unwrap();
-    let twin = node(&store, Form::Fact, "The gate of a release", Some(run.topic));
+    let twin = node(
+        &store,
+        Form::Fact,
+        "The gate of a harbour holds every rope 30 days",
+        Some(run.topic),
+    );
     let other = node(&store, Form::Fact, "Harbour dues", Some(run.topic));
     drop(store);
     let file = run.root.join("curator-run").join("r1.json");
@@ -1290,10 +1295,27 @@ fn the_conversations_of_two_memories_that_look_alike_serve_only_that_question() 
             "{told}"
         );
     }
-    let (ok, err) = a.tool(
-        "propose",
-        json!({"action":"RETRACT","id":twin,"source_chunks":[CHUNK]}),
+    // What only the second says is named before it goes, until the first says it or the agent has
+    // looked at it.
+    let retract = json!({"action":"RETRACT","id":twin,"source_chunks":[CHUNK]});
+    let (told, err) = a.tool("propose", retract.clone());
+    assert!(
+        err && told.contains("stand only in the memory you retract"),
+        "{told}"
     );
+    assert!(
+        told.contains("harbour") && told.contains("rope") && told.contains("30"),
+        "{told}"
+    );
+    assert!(!run.events().contains("harbour"), "no text in the log");
+    let (ok, err) = a.tool("propose", json!({"action":"UPDATE","id":run.fact,"patch":{"desc":"The gate of a release holds every rope"},"source_chunks":[CHUNK]}));
+    assert!(!err, "{ok}");
+    let (told, err) = a.tool("propose", retract.clone());
+    assert!(
+        err && told.contains("harbour") && !told.contains("rope"),
+        "{told}"
+    );
+    let (ok, err) = a.tool("propose", retract);
     assert!(!err, "{ok}");
     // The same conversation as evidence of its own is read for everything it holds.
     drop(a);
