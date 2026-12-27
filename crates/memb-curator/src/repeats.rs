@@ -63,10 +63,13 @@ fn gist(text: &str) -> Option<(String, BTreeSet<String>)> {
             .map(|at| from + at + CLOSES.len());
         typed.replace_range(from..to.unwrap_or(typed.len()), "\n");
     }
+    // All of it counts: a short line before a long text is no short answer.
     let own = typed
         .lines()
         .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with(['>', '<']))?;
+        .filter(|l| !l.is_empty() && !l.starts_with(['>', '<']))
+        .collect::<Vec<_>>()
+        .join(" ");
     let words: Vec<String> = own
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -77,7 +80,7 @@ fn gist(text: &str) -> Option<(String, BTreeSet<String>)> {
     }
     let telling = |w: &String| !EMPTY.contains(&w.as_str()) && !w.starts_with(char::is_numeric);
     let telling: BTreeSet<String> = words.into_iter().filter(telling).collect();
-    (!telling.is_empty()).then(|| (own.to_owned(), telling))
+    (!telling.is_empty()).then_some((own, telling))
 }
 
 /// The answers in the chunks of this run that came before often enough. `all`: everything the person
@@ -226,6 +229,22 @@ mod tests {
             days[..4],
             ["1970-01-10", "1970-01-09", "1970-01-08", "1970-01-07"]
         );
+    }
+
+    #[test]
+    fn a_long_message_is_no_repeat_of_its_first_line() {
+        let log = "the mast creaks in the wind\n".repeat(200);
+        for more in [
+            log.as_str(),
+            "but only the left side, and not before the varnish is dry",
+        ] {
+            let all: Vec<Said> = [(9, "b"), (8, "b"), (5, "a")]
+                .map(|(day, chat)| said(day, chat, &format!("paint it\n\n{more}")))
+                .into();
+            assert!(find(&all, &none_of(), &run("b", 9), |_| false).is_empty());
+        }
+        // Two short lines are one short answer.
+        assert_eq!(gist("Yes\npaint it").unwrap().0, "Yes paint it");
     }
 
     #[test]
