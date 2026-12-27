@@ -86,7 +86,7 @@ pub struct AgenticPass {
     repeats: Vec<String>,
     /// Ledger ids of the proposals the agents queued.
     pub proposals: Vec<u64>,
-    /// Chunks those proposals cite.
+    /// Chunks of the evidence that those proposals cite.
     pub cited: Vec<String>,
     /// Hashes of the packets an agent settled (proposed from or deferred).
     pub settled: Vec<String>,
@@ -669,7 +669,7 @@ impl Models {
                         .collect();
                 }
                 pass.proposals.extend(seen.proposals.iter().copied());
-                pass.cited.extend(seen.cited.iter().cloned());
+                pass.cited.extend(seen.cited_evidence(&spec).cloned());
                 if seen.finished {
                     pass.repeats
                         .extend(spec.repeats.iter().map(|r| r.key.clone()));
